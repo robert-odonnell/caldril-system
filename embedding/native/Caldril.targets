@@ -1,0 +1,21 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <CaldrilNative>$(MSBuildThisFileDirectory)</CaldrilNative>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(CaldrilNative)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(CaldrilNative)lib\win-x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>caldril_embed.lib;caldril_compiler.lib;caldril_host.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CheckCaldrilNative" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(Platform)'!='x64'" Text="This Caldril package requires Windows x64."/>
+  </Target>
+  <Target Name="CopyCaldrilEngines" AfterTargets="Build">
+    <Copy SourceFiles="$(CaldrilNative)..\..\runtimes\win-x64\native\caldril_compiler.dll;$(CaldrilNative)..\..\runtimes\win-x64\native\caldril_host.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -2,7 +2,7 @@
   "stages": [
     ["rdpg.build", "shapes.build", "vm.build", "hosting.build"],
     ["compiler.build"],
-    ["package.build"],
+    ["package.build", "embedding.build"],
     ["wasm.build"],
     ["repo.validate-registry", "verify.selector", "intrinsics.check", "conformance.test", "ids.check", "vm.test", "vm.fuzz-seeds", "compiler.test[compiler]", "compiler.test[backend]", "compiler.test[rmod]", "compiler.test[guard]", "compiler.test[typescript]", "compiler.test[corpus]", "compiler.test[grammarcheck]", "rdpg.test", "shapes.test", "hosting.test", "sdk.test", "examples.test", "wasm.test", "compiler.fuzz"],
     ["native-wasm.parity"]
@@ -47,6 +47,9 @@
     [["eng/fixtures/wasm-sdk/**", "eng/write-sdk-manifest.py", "eng/build-linux.sh", "scripts/sdk/**", "components/caldril-vm/CMakeLists.txt", "components/caldril-vm/cmake/**", "components/caldril-vm/sdk/**", "components/caldril-vm/include/**", "components/caldril-vm/src/stdhost/**", "components/caldril-vm/src/tools/browser/**", "components/caldril-vm/tests/fuzz/seeds/library.rmod", "components/caldril-vm/tests/fuzz/seeds/lib/Std.rmod", "components/caldril-vm/tests/fuzz/seeds/lib/Prelude.rmod"], ["sdk.test"]]
   ],
   "rules": [
+    [[".github/workflows/packages.yml"], ["embedding.build", "sdk.test", "examples.test"]],
+    [["components/caldril-com", "components/caldril-dev"], ["@all"]],
+    [["embedding/**", "scripts/embedding/**", "components/caldril-compiler/src/csharp/tools/Caldril.Compiler.Native/**"], ["embedding.build"]],
     [["components/caldril-compiler", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Exercism/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/HostPrograms/**"], ["compiler.test[corpus]"]],
     [["spec/60-contracts-and-host-profiles/service-wire-vectors.json"], ["@docs", "hosting.test", "wasm.test"]],
     [["LICENSE", "**/LICENSE", "spec/**", "engineering/**", ".kn/**", "**/*.md", "**/README.html"], ["@docs"]],

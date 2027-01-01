@@ -1,10 +1,17 @@
 # Builds the packaged toolchain (rl run package.build) for Linux and Windows, compiles and runs the examples with it, builds
 # and runs a C++ and a .NET host against its SDK, and attaches the archives to the run. Start it by hand, or push a tag v<version>: a tag also makes a draft release with the
-# archives, which a person reviews and publishes. It runs no test suites.
+# archives, which a person reviews and publishes. The Caldril-NuGet artifact
+# is tested on both platforms and left for manual upload.
 name: packages
 
 on:
   workflow_dispatch:
+    inputs:
+      nuget_version:
+        description: Version of the Caldril embedding package
+        required: true
+        type: string
+        default: 0.1.0-preview.1
   push:
     tags: ['v*']
 
@@ -79,6 +86,16 @@ jobs:
       - name: Build and run hosts against the SDK
         run: bash eng/test-host-sdk.sh
 
+      - name: Build the native embedding libraries
+        shell: pwsh
+        run: ./scripts/embedding/build.ps1 -Mode native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: embedding-${{ matrix.rid }}-assets
+          path: embedding/out/assets/${{ matrix.rid }}/
+          if-no-files-found: error
+          retention-days: 2
+
       - name: Pack
         run: |
           [[ "$(ls bin/sdk/nuget/*.nupkg | wc -l)" -eq 7 ]] || { echo "::error::the SDK packages are not all there"; exit 1; }
@@ -97,9 +114,72 @@ jobs:
           path: archives/
           if-no-files-found: error
 
+  embedding-package:
+    needs: package
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: git submodule update --init --depth 1 components/caldril-{compiler,contracts,rdpg,shapes,vm}
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: embedding-win-x64-assets
+          path: embedding/out/assets/win-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: embedding-linux-x64-assets
+          path: embedding/out/assets/linux-x64
+      - name: Pack one NuGet file for both platforms
+        id: pack
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.nuget_version }}
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Substring(1) } else { $env:REQUESTED_VERSION }
+          ./scripts/embedding/build.ps1 -Mode pack -Version $version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Caldril-NuGet
+          path: embedding/out/feed/*.nupkg
+          if-no-files-found: error
+
+  embedding-consumers:
+    needs: embedding-package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025-vs2026]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: git submodule update --init --depth 1 components/caldril-compiler
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Install the Linux C++ toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
+          sudo apt-get install -y gcc-15 g++-15 ninja-build zlib1g-dev
+      - uses: actions/download-artifact@v8
+        with:
+          name: Caldril-NuGet
+          path: embedding/out/feed
+      - name: Run .NET, Native AOT, C and C++ hosts from the package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.embedding-package.outputs.version }}
+        run: ./scripts/embedding/build.ps1 -Mode test -Version $env:PACKAGE_VERSION
+
   draft-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: [package, embedding-consumers]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -107,6 +187,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: archives
+          pattern: '*-x64'
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}

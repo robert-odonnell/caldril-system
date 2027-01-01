@@ -25,7 +25,7 @@ missing=()
 
 note() { printf '  %-28s %s\n' "$1" "$2"; }
 
-apt_packages=(build-essential gcc-15 g++-15 ninja-build cmake git curl ca-certificates python3 unzip xz-utils wget gnupg lsb-release)
+apt_packages=(build-essential gcc-15 g++-15 ninja-build cmake zlib1g-dev git curl ca-certificates python3 unzip xz-utils wget gnupg lsb-release)
 apt_missing=()
 compiler_missing=""
 for package in "${apt_packages[@]}"; do

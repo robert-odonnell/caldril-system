@@ -4,6 +4,10 @@ Try the [TypeScript playground](https://caldril.dev/) to compile a program in yo
 run it with a chosen instruction limit and download the resulting `.rmod` file.
 The [developer guide](https://caldril.dev/guide) shows how to run it locally.
 
+To run guest TypeScript inside a .NET, C or C++ app, see the
+[Caldril embedding package](embedding/README.md). One NuGet file includes the compiler,
+standard library and VM for Windows x64 and Linux x64.
+
 This repository contains the Caldril system described by [`spec`](spec/README.html):
 
 - [`vm`](components/caldril-vm/README.md) is the standalone RMOD v10 runtime and toolchain written
@@ -189,6 +193,7 @@ prints the commands it runs, so it doubles as documentation of them; `--help`
 |---|---|---|
 | `setup.linux`, `setup.windows` | `scripts/setup/linux.sh`, `scripts/setup/windows.ps1` | install (Linux) or check (Windows) the toolchain |
 | `vm.build`, `vm.test` | `scripts/vm/{build,test}` | build the VM with a preset, run CTest |
+| `embedding.build` | `scripts/embedding/build` | build the native libraries, pack Caldril or test the package with clean hosts |
 | `vm.fuzz`, `vm.fuzz-seeds` | `scripts/vm/{fuzz,fuzz-seeds}` | mutate real modules against the loader, under the sanitizer preset if asked; recompile its seeds ([hardening](engineering/vm-loader-hardening.html)) |
 | `compiler.test`, `rdpg.test`, `shapes.test`, `hosting.test` | `scripts/<component>/test` | the .NET suites; all but `shapes.test` take `--filter` |
 | `dev.build` | `scripts/dev/build` | the development layout of `bin`, from Debug outputs |
@@ -289,6 +294,25 @@ rdpg, shapes, the compiler and the hosting library against it, then the packaged
 gate, and finally `eng/test-host-sdk.sh`, which builds a native and a .NET host and a program using
 the compiler packages against the SDK alone, and `scripts/sdk/test.sh`, which does the same for an
 Emscripten host. `Rdpg.Framework.Tests` targets .NET Framework and runs on Windows only.
+
+## Embed TypeScript in your app
+
+See the [.NET, C and C++ examples](embedding/README.md). To build the `Caldril` NuGet
+package from the same checkout on Windows and Linux, follow these steps.
+
+1. Run `rl run embedding.build -- --mode native` on each x64 platform. The compiler uses
+   Native AOT. Linux needs GCC 15 and the zlib development headers. Windows needs the
+   x64 Visual C++ tools.
+2. Bring both output directories together under `embedding/out/assets/`, keeping
+   `win-x64/` and `linux-x64/` separate. Run `rl run embedding.build -- --mode pack`.
+3. Copy the same `.nupkg` to `embedding/out/feed/` on both platforms. Run
+   `rl run embedding.build -- --mode test` on each one. This restores an empty consumer
+   cache, runs the packaged examples, checks service grants and budgets, then publishes
+   and runs a Native AOT host.
+
+Use the same `--version` for pack and test to override `0.1.0-preview.1`. The
+`packages` workflow also builds and tests this file. Download the `Caldril-NuGet`
+artifact after both consumer jobs pass. NuGet publication is manual.
 
 ## Host SDK
 

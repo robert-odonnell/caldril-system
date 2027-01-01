@@ -376,6 +376,21 @@
       ]
     },
     {
+      "id": "embedding.build",
+      "title": "Build and check the Caldril embedding package",
+      "description": "Build the native compiler and VM for this host, pack both platforms into a single NuGet file or run clean .NET, C and C++ consumers from that file.",
+      "ps1": "scripts/embedding/build.ps1",
+      "sh": "scripts/embedding/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet", "pwsh", "cmake", "ninja", "msvc", "gcc-15"],
+      "longRunning": true,
+      "tags": ["build", "hosting"],
+      "options": [
+        { "name": "mode", "type": "enum", "values": ["native", "pack", "test"], "default": "native" },
+        { "name": "version", "type": "string", "default": "0.1.0-preview.1" }
+      ]
+    },
+    {
       "id": "package.build",
       "title": "Build the packaged toolchain into bin/",
       "description": "Replaces bin/ with caldril-compile (a native program on Linux, a self-contained single file on Windows) and caldril-index (a self-contained single file), caldril-disassemble, caldril-run, caldril-trace, caldril-debug, the caldril_host shared library and bin/std (the TypeScript runtime library, Caldril.TypeScript.Runtime.rhil): eng/build-windows.ps1 on Windows, eng/build-linux.sh on Linux. Build the browser bundle after it, not before. This is the CI path (the fresh-clone gate, repo.build and repo.verify run it): it rebuilds everything in Release and replaces bin/. For the edit-build-test loop use dev.build. Both platforms pack the compiler libraries, including Caldril.Hil, Caldril.Shapes and Rdpg.Runtime, and Caldril.Hosting into bin/sdk/nuget. Both platforms package the native CMake host SDK and its provenance in bin/sdk, and Linux the Emscripten one. The Release Emscripten SDK built on Linux requires the wasm-tools workload.",

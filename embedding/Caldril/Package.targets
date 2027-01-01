@@ -1,0 +1,46 @@
+<Project>
+  <PropertyGroup>
+    <Bundle>$(MSBuildThisFileDirectory)../out</Bundle>
+    <Assets>$(Bundle)/assets</Assets>
+    <CompilerRoot>$(Components)/caldril-compiler/src/csharp</CompilerRoot>
+    <Examples>$(MSBuildThisFileDirectory)../examples</Examples>
+  </PropertyGroup>
+
+  <!-- A consumer needs just this package, even with a completely empty global
+       cache. Keep the generator out of the runtime dependency graph. -->
+  <ItemGroup>
+    <None Include="../README.md;../../LICENSE;$(CompilerRoot)/Caldril.TypeScript.Frontend/THIRD-PARTY-NOTICES.md"
+          Pack="true" PackagePath="/" />
+    <None Include="$(Components)/caldril-vm/third_party/unicode-17.0.0/LICENSE" Pack="true" PackagePath="notices/unicode/" />
+    <None Include="$(Components)/caldril-vm/third_party/ieee754/LICENSE" Pack="true" PackagePath="notices/ieee754/" />
+    <None Include="../Caldril.Bindings/bin/$(Configuration)/netstandard2.0/Caldril.Bindings.dll"
+          Pack="true" PackagePath="analyzers/dotnet/cs/" />
+    <None Include="bin/$(Configuration)/$(TargetFramework)/Caldril.Hosting.dll" Pack="true" PackagePath="lib/$(TargetFramework)/" />
+    <None Update="Caldril.targets" Pack="true" PackagePath="buildTransitive/" />
+    <None Include="$(Assets)/win-x64/native/caldril_compiler.dll;$(Assets)/win-x64/native/caldril_host.dll"
+          Pack="true" PackagePath="runtimes/win-x64/native/" />
+    <None Include="$(Assets)/linux-x64/native/libcaldril_compiler.so;$(Assets)/linux-x64/native/libcaldril_host.so"
+          Pack="true" PackagePath="runtimes/linux-x64/native/" />
+    <None Include="$(Assets)/win-x64/notices/LICENSE.TXT;$(Assets)/win-x64/notices/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/dotnet/win-x64/" />
+    <None Include="$(Assets)/linux-x64/notices/LICENSE.TXT;$(Assets)/linux-x64/notices/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/dotnet/linux-x64/" />
+    <None Include="../native/CaldrilConfig.cmake;../native/Caldril.targets" Pack="true" PackagePath="build/native/" />
+    <None Include="../native/include/caldril.h;../native/include/caldril.hpp;$(CompilerRoot)/tools/Caldril.Compiler.Native/caldril_compiler.h"
+          Pack="true" PackagePath="build/native/include/" />
+    <None Include="$(Assets)/win-x64/lib/caldril_embed.lib;$(Assets)/win-x64/lib/caldril_host.lib;$(Assets)/win-x64/lib/caldril_compiler.lib"
+          Pack="true" PackagePath="build/native/lib/win-x64/" />
+    <None Include="$(Assets)/linux-x64/lib/libcaldril_embed.a" Pack="true" PackagePath="build/native/lib/linux-x64/" />
+    <None Include="$(Bundle)/tool/caldril-servicegen.dll;$(Bundle)/tool/caldril-servicegen.deps.json;$(Bundle)/tool/caldril-servicegen.runtimeconfig.json"
+          Pack="true" PackagePath="tools/net10.0/any/" />
+    <None Include="$(Examples)/contracts/catalog.json" Pack="true" PackagePath="examples/contracts/" />
+    <None Include="$(Examples)/native/app.c;$(Examples)/native/app.cpp;$(Examples)/native/CMakeLists.txt;$(Bundle)/generated/catalog.h;$(Bundle)/generated/catalog.ts"
+          Pack="true" PackagePath="examples/native/" />
+    <None Include="$(Examples)/dotnet/Program.cs;$(Bundle)/generated/Example.csproj" Pack="true" PackagePath="examples/dotnet/" />
+  </ItemGroup>
+
+  <Target Name="RequireCompleteCaldrilBundle" BeforeTargets="GenerateNuspec">
+    <Error Condition="'%(None.Pack)' == 'true' and !Exists('%(None.FullPath)')"
+           Text="Missing %(None.FullPath). Stage both native builds and run the embedding.build pack step." />
+  </Target>
+</Project>

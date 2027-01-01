@@ -1,0 +1,16 @@
+{
+  "service": "catalog",
+  "className": "Catalog",
+  "kind": 16,
+  "version": 1,
+  "errors": [],
+  "operations": [
+    {
+      "name": "price",
+      "op": 1,
+      "rights": ["read"],
+      "request": [{ "name": "sku", "type": "string" }],
+      "response": [{ "name": "price", "type": "i32" }]
+    }
+  ]
+}
