@@ -11,7 +11,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../lib/common.ps1')
 
 $root = Get-RillRoot
-$embed = Join-Path $root 'embedding'
+$embed = Join-Path $root 'components/caldril-embedding'
+if (!(Test-Path -LiteralPath "$embed/Caldril/Caldril.csproj")) {
+    throw 'Initialize the embedding SDK with git submodule update --init components/caldril-embedding.'
+}
 $out = Join-Path $embed 'out'
 $feed = Join-Path $out 'feed'
 $compiler = Join-Path $root 'components/caldril-compiler'
@@ -67,7 +70,7 @@ function Build-NativeAssets {
     Invoke-Logged dotnet @('build', "$embed/Caldril/Caldril.csproj", '-c', 'Release') $compiler
     Invoke-Logged dotnet (@('publish', "$project/Caldril.Compiler.Native.csproj", '-r', $rid, '-c', 'Release',
         '-m:1', '-o', $publish) + $nativeFlags) $compiler
-    Invoke-Logged cmake @('-S', "$embed/native", '-B', $cmake, '-G', 'Ninja Multi-Config', '-DBUILD_TESTING=OFF')
+    Invoke-Logged cmake @('-S', "$embed/native", '-B', $cmake, '-G', 'Ninja Multi-Config')
     Invoke-Logged cmake @('--build', $cmake, '--config', 'Release', '--target', 'caldril_embed', '--parallel', '3')
     Invoke-Logged cmake @('--install', $cmake, '--prefix', $stage, '--config', 'Release', '--component', 'CaldrilEmbedding')
     if ($IsWindows) {
@@ -94,8 +97,11 @@ function New-EmbeddingPackage {
         Get-Content -LiteralPath $stamp -Raw | ConvertFrom-Json
     }
     if ($inputs[0].interface -ne (Get-InterfaceStamp) -or $inputs[0].interface -ne $inputs[1].interface -or
-        $inputs[0].declarations -ne $inputs[1].declarations -or $inputs[0].standardLibrary -ne $inputs[1].standardLibrary) {
+        $inputs[0].declarations -ne $inputs[1].declarations) {
         throw 'The native builds disagree. Rebuild both from the same checkout.'
+    }
+    if ($inputs[0].standardLibrary -ne $inputs[1].standardLibrary) {
+        throw 'The standard libraries differ. Rebuild both platforms from the same revision with matching line endings in Caldril.TypeScript.Runtime/Library.'
     }
     Invoke-Logged dotnet @('publish', "$serviceGen/Caldril.ServiceGen.csproj", '-c', 'Release', '--no-self-contained',
         '-p:UseAppHost=false', '-o', "$out/tool") $compiler

@@ -29,6 +29,12 @@ test('a document anywhere selects the documentation checks, even under a more sp
     }
 });
 
+test('the embedding pin, its sources and the system launcher select the embedding build', () => {
+    for (const path of ['components/caldril-embedding', 'components/caldril-embedding/native/src/embed.cpp',
+        'components/caldril-embedding/Caldril/Caldril.csproj', 'scripts/embedding/build.ps1'])
+        fixture([path], ['embedding.build']);
+});
+
 test('the runtime library reaches its transitive consumers and cross-VM checks', () => {
     const reached = [...ts, ...browser, 'vm.test', 'vm.fuzz-seeds', 'hosting.build', 'hosting.test',
         'examples.test', 'compiler.test[rmod]', 'compiler.test[compiler]', 'compiler.test[backend]', 'compiler.test[guard]',

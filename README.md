@@ -5,7 +5,7 @@ run it with a chosen instruction limit and download the resulting `.rmod` file.
 The [developer guide](https://caldril.dev/guide) shows how to run it locally.
 
 To run guest TypeScript inside a .NET, C or C++ app, see the
-[Caldril embedding package](embedding/README.md). One NuGet file includes the compiler,
+[Caldril embedding package](https://github.com/robert-odonnell/caldril-embedding). One NuGet file includes the compiler,
 standard library and VM for Windows x64 and Linux x64.
 
 This repository contains the Caldril system described by [`spec`](spec/README.html):
@@ -20,6 +20,8 @@ This repository contains the Caldril system described by [`spec`](spec/README.ht
   an object's members, and which of them a copy, a listing or a check may show.
 - [`contracts`](components/caldril-contracts/README.md) declares the intrinsic table and the world-service
   contracts, from which the compiler's and the VM's copies are generated.
+- [`embedding`](components/caldril-embedding) contains the .NET, C and C++ SDK, its examples
+  and the tests for the [Caldril NuGet package](https://www.nuget.org/packages/Caldril/).
 - [`caldril-com`](components/caldril-com/README.md) hosts the project overview at [caldril.com](https://caldril.com/).
 - [`caldril-dev`](components/caldril-dev/README.md) contains the [playground, guides and execution explorer](https://caldril.dev/).
 
@@ -297,15 +299,25 @@ Emscripten host. `Rdpg.Framework.Tests` targets .NET Framework and runs on Windo
 
 ## Embed TypeScript in your app
 
-See the [.NET, C and C++ examples](embedding/README.md). To build the `Caldril` NuGet
-package from the same checkout on Windows and Linux, follow these steps.
+The [.NET, C and C++ examples](https://github.com/robert-odonnell/caldril-embedding/tree/main/examples)
+are in `components/caldril-embedding`. After pulling this change in an existing checkout,
+run `git submodule update --init components/caldril-embedding`.
+
+To build the `Caldril` NuGet package, use the same system revision and the same
+line endings on Windows and Linux. The compiler embeds the standard library's
+source text. For fresh build checkouts, the following command keeps the original
+line endings on both platforms.
+
+```sh
+git -c core.autocrlf=false clone --recurse-submodules https://github.com/robert-odonnell/caldril-system.git
+```
 
 1. Run `rl run embedding.build -- --mode native` on each x64 platform. The compiler uses
    Native AOT. Linux needs GCC 15 and the zlib development headers. Windows needs the
    x64 Visual C++ tools.
-2. Bring both output directories together under `embedding/out/assets/`, keeping
+2. Bring both output directories together under `components/caldril-embedding/out/assets/`, keeping
    `win-x64/` and `linux-x64/` separate. Run `rl run embedding.build -- --mode pack`.
-3. Copy the same `.nupkg` to `embedding/out/feed/` on both platforms. Run
+3. Copy the same `.nupkg` to `components/caldril-embedding/out/feed/` on both platforms. Run
    `rl run embedding.build -- --mode test` on each one. This restores an empty consumer
    cache, runs the packaged examples, checks service grants and budgets, then publishes
    and runs a Native AOT host.

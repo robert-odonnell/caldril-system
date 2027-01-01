@@ -26,3 +26,7 @@
 	path = components/caldril-dev
 	url = https://github.com/robert-odonnell/caldril-dev.git
 	branch = main
+[submodule "components/caldril-embedding"]
+	path = components/caldril-embedding
+	url = https://github.com/robert-odonnell/caldril-embedding.git
+	branch = main

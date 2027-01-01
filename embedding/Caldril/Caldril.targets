@@ -1,7 +1,0 @@
-<Project>
-  <Target Name="ValidateCaldrilArchitecture" BeforeTargets="PrepareForBuild">
-    <Error Condition="('$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'win-x64' and '$(RuntimeIdentifier)' != 'linux-x64')
-                      or ('$(PlatformTarget)' != '' and '$(PlatformTarget)' != 'AnyCPU' and '$(PlatformTarget)' != 'x64')"
-           Text="Caldril includes win-x64 and linux-x64 engines. Select x64 Windows or x64 Linux with glibc." />
-  </Target>
-</Project>

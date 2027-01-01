@@ -49,7 +49,7 @@
   "rules": [
     [[".github/workflows/packages.yml"], ["embedding.build", "sdk.test", "examples.test"]],
     [["components/caldril-com", "components/caldril-dev"], ["@all"]],
-    [["embedding/**", "scripts/embedding/**", "components/caldril-compiler/src/csharp/tools/Caldril.Compiler.Native/**"], ["embedding.build"]],
+    [["components/caldril-embedding", "components/caldril-embedding/**", "scripts/embedding/**", "components/caldril-compiler/src/csharp/tools/Caldril.Compiler.Native/**"], ["embedding.build"]],
     [["components/caldril-compiler", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Exercism/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/HostPrograms/**"], ["compiler.test[corpus]"]],
     [["spec/60-contracts-and-host-profiles/service-wire-vectors.json"], ["@docs", "hosting.test", "wasm.test"]],
     [["LICENSE", "**/LICENSE", "spec/**", "engineering/**", ".kn/**", "**/*.md", "**/README.html"], ["@docs"]],
