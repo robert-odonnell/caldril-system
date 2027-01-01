@@ -39,6 +39,10 @@ jobs:
           version="$([[ $GITHUB_REF == refs/tags/v* ]] && echo "${GITHUB_REF_NAME#v}" || git rev-parse --short=12 HEAD)"
           echo "NAME=caldril-$version-${{ matrix.rid }}" >> "$GITHUB_ENV"
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
       - name: Install the Linux toolchain
         if: runner.os == 'Linux'
         run: |
