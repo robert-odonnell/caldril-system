@@ -55,9 +55,9 @@ Changes to the TypeScript profile, VM or ABI need a rationale in the Caldril
 specification. Keep application-specific policy in the host.
 
 - **Scripts**: every developer command is a PowerShell 7 / bash pair listed in
-  [`scripts/registry.json`](scripts/registry.json), following caldril-launcher's
-  [registry conventions](https://github.com/Cloud-Disruptor/caldril-launcher/blob/main/REGISTRY.md). `rl`, the launcher, is a prerequisite like CMake,
-  installed from [Cloud-Disruptor/caldril-launcher](https://github.com/Cloud-Disruptor/caldril-launcher) into `~/.local/bin`; changes to
+  [`scripts/registry.json`](scripts/registry.json), following roberts-launcher's
+  [registry conventions](https://github.com/robert-odonnell/roberts-launcher/blob/main/REGISTRY.md). `rl`, the launcher, is a prerequisite like CMake,
+  installed from [robert-odonnell/roberts-launcher](https://github.com/robert-odonnell/roberts-launcher) into `~/.local/bin`; changes to
   it go there. After changing scripts: `rl run repo.validate-registry` must report 0 errors.
 - **Where to build on Linux**: use the Linux file system in WSL (Ubuntu 24.04),
   for example `~/src/caldril-system`. `scripts/setup/linux.sh` installs GCC 15,

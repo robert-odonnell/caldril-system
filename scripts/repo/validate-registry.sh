@@ -12,7 +12,7 @@ OPTIONS=(
 rl_parse "$@"
 
 rl_require pwsh "Install PowerShell 7 (scripts/setup/linux.sh)."
-rl_require rl "Install rl from Cloud-Disruptor/caldril-launcher (scripts/setup/linux.sh says how)."
+rl_require rl "Install rl from robert-odonnell/roberts-launcher (scripts/setup/linux.sh says how)."
 command=(pwsh -NoProfile -File "$RL_ROOT/scripts/repo/validate-registry.ps1")
 [[ -z "$opt_registry" ]] || command+=(-Registry "$opt_registry")
 [[ -z "$opt_strict" ]] || command+=(-Strict)

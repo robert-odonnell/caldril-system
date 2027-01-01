@@ -1,4 +1,4 @@
-# Shared helpers for scripts/<group>/<verb>.sh (caldril-launcher's REGISTRY.md).
+# Shared helpers for scripts/<group>/<verb>.sh (roberts-launcher's REGISTRY.md).
 #
 # A script declares its options in an OPTIONS table, one "flag|type|help|values"
 # entry each, then calls rl_parse "$@":

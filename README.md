@@ -44,7 +44,7 @@ is a separate WebAssembly build.
 | .NET | the SDK `components/caldril-compiler/global.json` accepts (10.0.301 or a later 10.0 feature band); packing the compiler libraries, as `package.build` and `toolchain.install` do on clean trees, needs 10.0.400 or later | the same, from `dotnet-install.sh` |
 | Browser VM | Emscripten 3.1.56 from the `wasm-tools` workload | the same release, from the workload's Linux packs |
 | Scripts and checks | PowerShell 7, Node 24 | PowerShell 7, Node 24, bash |
-| Script launcher | `rl`, from [caldril-launcher](https://github.com/Cloud-Disruptor/caldril-launcher) | the same |
+| Script launcher | `rl`, from [roberts-launcher](https://github.com/robert-odonnell/roberts-launcher) | the same |
 
 Both C++ toolchains build C++20 with warnings as errors and with the
 floating-point flags named explicitly (`/fp:precise`; `-ffp-contract=off
@@ -175,7 +175,7 @@ establish API compatibility.
 Every developer task has a PowerShell 7 script and a bash script with the same
 options under [`scripts`](scripts), listed in
 [`scripts/registry.json`](scripts/registry.json) as the launcher's
-[registry conventions](https://github.com/Cloud-Disruptor/caldril-launcher/blob/main/REGISTRY.md) describe. Each script
+[registry conventions](https://github.com/robert-odonnell/roberts-launcher/blob/main/REGISTRY.md) describe. Each script
 prints the commands it runs, so it doubles as documentation of them; `--help`
 (bash) or `Get-Help` (PowerShell) shows its options. The main ones:
 
@@ -200,7 +200,7 @@ prints the commands it runs, so it doubles as documentation of them; `--help`
 | `verify.affected` | `scripts/verify/affected` | the checks a change needs; `-- --list` only shows them |
 | `repo.validate-registry` | `scripts/repo/validate-registry` | check the registry against the scripts |
 
-[`rl`](https://github.com/Cloud-Disruptor/caldril-launcher), the launcher, runs any of them by id with
+[`rl`](https://github.com/robert-odonnell/roberts-launcher), the launcher, runs any of them by id with
 bash-style options on either platform (`rl run vm.test --config release`), lists
 and explains them (`rl list`, `rl show vm.test`), and checks the registry
 (`rl validate`). It is a prerequisite like CMake: build and install it from its own

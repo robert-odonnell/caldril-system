@@ -67,7 +67,7 @@ if command -v rl >/dev/null 2>&1; then
   have_rl=1
   note "rl" "$(rl --version)"
 else
-  note "rl" "missing (clone Cloud-Disruptor/caldril-launcher, run scripts/launcher/install.sh --add-to-path)"
+  note "rl" "missing (clone robert-odonnell/roberts-launcher, run scripts/launcher/install.sh --add-to-path)"
   missing+=(rl)
 fi
 
@@ -166,7 +166,7 @@ if [[ -z "$have_workload" ]]; then
 fi
 
 if [[ -z "$have_rl" ]]; then
-  echo "rl: clone https://github.com/Cloud-Disruptor/caldril-launcher and run its scripts/launcher/install.sh --add-to-path." >&2
+  echo "rl: clone https://github.com/robert-odonnell/roberts-launcher and run its scripts/launcher/install.sh --add-to-path." >&2
 fi
 
 echo

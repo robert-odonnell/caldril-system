@@ -1,4 +1,4 @@
-# Shared helpers for scripts/<group>/<verb>.ps1 (caldril-launcher's REGISTRY.md).
+# Shared helpers for scripts/<group>/<verb>.ps1 (roberts-launcher's REGISTRY.md).
 # Dot-source it after the script's param block:  . (Join-Path $PSScriptRoot '../lib/common.ps1')
 
 Set-StrictMode -Version Latest

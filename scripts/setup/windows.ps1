@@ -87,7 +87,7 @@ $rl = Get-Command 'rl' -ErrorAction SilentlyContinue
 if ($rl) { Show-Item 'rl' "$(& rl --version) ($($rl.Source))" }
 else {
     Show-Item 'rl' 'missing'
-    $missing.Add('rl (clone Cloud-Disruptor/caldril-launcher, run scripts/launcher/install.ps1 -AddToPath)')
+    $missing.Add('rl (clone robert-odonnell/roberts-launcher, run scripts/launcher/install.ps1 -AddToPath)')
 }
 
 if ($missing.Count -gt 0) {

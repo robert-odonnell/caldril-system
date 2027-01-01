@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/Cloud-Disruptor/caldril-launcher/main/registry.schema.json",
+  "$schema": "https://raw.githubusercontent.com/robert-odonnell/roberts-launcher/main/registry.schema.json",
   "schemaVersion": 1,
   "name": "caldril-system",
   "description": "The Caldril compiler (C#/.NET 10), rdpg, the VM (C++20: Visual C++ on Windows, GCC 15 on Linux, Emscripten 3.1.56 for the browser) and its hosts.",

@@ -11,7 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../lib/common.ps1')
 
-# Checks scripts/registry.json as caldril-launcher's REGISTRY.md describes: the
+# Checks scripts/registry.json as roberts-launcher's REGISTRY.md describes: the
 # schema; unique ids; that every referenced file exists; that each .ps1
 # declares exactly the registry's parameters (PowerShell AST) and each .sh
 # exactly its flags (its OPTIONS table); and that .sh files are
@@ -39,7 +39,7 @@ function Get-Entry($Table, [string] $Key, $Default = $null) {
 # adds caldril-system's conventions (bash headers, rl_parse, modes, parameter and flag types).
 $rl = Get-Command 'rl' -ErrorAction SilentlyContinue
 if (-not $rl) {
-    $errors.Add("rl is not installed (scripts/setup checks for it; build it from Cloud-Disruptor/caldril-launcher)")
+    $errors.Add("rl is not installed (scripts/setup checks for it; build it from robert-odonnell/roberts-launcher)")
 }
 else {
     $rlOutput = & $rl.Source validate --registry $Registry 2>&1
