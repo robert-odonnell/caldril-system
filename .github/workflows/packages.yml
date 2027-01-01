@@ -1,5 +1,5 @@
-# Builds the packaged toolchain (rl run package.build) for Linux and Windows, compiles and runs the examples with it, and
-# attaches the archives to the run. Start it by hand, or push a tag v<version>: a tag also makes a draft release with the
+# Builds the packaged toolchain (rl run package.build) for Linux and Windows, compiles and runs the examples with it, builds
+# and runs a C++ and a .NET host against its SDK, and attaches the archives to the run. Start it by hand, or push a tag v<version>: a tag also makes a draft release with the
 # archives, which a person reviews and publishes. It runs no test suites.
 name: packages
 
@@ -75,6 +75,9 @@ jobs:
               --allow clock:invoke,delegate --allow fs:read,write </dev/null) | tee "$out/$example.txt"
             [[ -s "$out/$example.txt" ]] || { echo "::error::$example printed nothing"; exit 1; }
           done
+
+      - name: Build and run hosts against the SDK
+        run: bash eng/test-host-sdk.sh
 
       - name: Pack
         run: |

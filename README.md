@@ -292,22 +292,25 @@ Emscripten host. `Rdpg.Framework.Tests` targets .NET Framework and runs on Windo
 
 ## Host SDK
 
-A host embeds Caldril through `bin/sdk`, which the Linux package build writes. It needs
+A host embeds Caldril through `bin/sdk`, which the package build writes. It needs
 none of the components' sources:
 
 | Path | Contents |
 |---|---|
 | `include/caldril/` | the Host ABI headers: `caldril_host.h`, `caldril_native.h`, `caldril_stdhost.h`, `services.h`, and `caldril_browser_host.h` for a WebAssembly host |
-| `lib/libcaldril_host.so`, `lib/librill_stdhost.a` | the Host ABI, and the standard world services (console, file system, clock, arguments) |
-| `lib/wasm/` | the same for a WebAssembly host, built with Emscripten: the VM, Host ABI and standard-service archives, and the browser host object |
+| `lib/libcaldril_host.so`, `lib/librill_stdhost.a` | on Linux, the Host ABI, and the standard world services (console, file system, clock, arguments) |
+| `bin/caldril_host.dll`, `lib/caldril_host.lib`, `lib/rill_stdhost.lib` | the same on Windows, for 64-bit Visual C++ |
+| `lib/wasm/` | in the Linux package only, the same for a WebAssembly host, built with Emscripten: the VM, Host ABI and standard-service archives, and the browser host object |
 | `lib/cmake/CaldrilHost/` | `find_package(CaldrilHost 5.0 CONFIG REQUIRED PATHS <caldril-system>/bin/sdk)`, versioned by the Host ABI; then link `Caldril::caldril_host` or `Caldril::rill_stdhost`, or under Emscripten call `rill_vm_browser_module` |
-| `caldril-sdk.json` | the caldril-system and caldril-vm commits it was built from and whether either tree was modified, the Host ABI version, the Emscripten version, and every file in the SDK |
-| `nuget/Caldril.Hosting.<version>.nupkg` | Caldril.Hosting with `libcaldril_host.so` under `runtimes/linux-x64/native`: add `bin/sdk/nuget` as a package source |
+| `caldril-sdk.json` | the caldril-system and caldril-vm commits it was built from and whether either tree was modified, the Host ABI version, the Emscripten version on Linux, and every file in the SDK |
+| `nuget/Caldril.Hosting.<version>.nupkg` | Caldril.Hosting with the native library of the system it was built on, under `runtimes/<rid>/native`: add `bin/sdk/nuget` as a package source |
 | `nuget/Caldril.TypeScript.Frontend`, `Caldril.Backend`, `Caldril.Rmod.Assembler`, `Caldril.Hil`, `Caldril.Shapes`, `Rdpg.Runtime` | the compiler as .NET libraries; reference `Caldril.TypeScript.Frontend` and the rest follow at exact versions |
 
 The Linux libraries are built with GCC 15 and use its C++ runtime, though the Host ABI is C: a
 host that links `libcaldril_host.so` or `librill_stdhost.a` builds with GCC 15 or later, so that its
 libstdc++ has the symbols they need. GCC 13's does not, and such a link fails.
+On Windows, `rill_stdhost.lib` is built in Release with the DLL runtime, so a host that links it builds with
+`/MD`, and `caldril_host.dll` goes beside the host's executable.
 
 A program the host runs is compiled with `bin/caldril-compile`, or in process with the compiler packages, and
 loads beside `bin/std`. The compiler packages do not carry `std`: a caller passes the `bin/std` of the

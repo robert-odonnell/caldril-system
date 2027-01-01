@@ -339,6 +339,20 @@ if (-not (Test-Path -LiteralPath $runtimeLibrary -PathType Leaf)) {
     throw "Artifact staging did not produce '$runtimeLibrary'."
 }
 
+# The host SDK: headers, caldril_host and the standard services for 64-bit Visual C++, with the CMake package.
+$sdkRoot = Join-Path $binRoot "sdk"
+Invoke-NativeCommand -FilePath "cmake.exe" -Arguments @(
+    "--install", (Join-Path $vmRoot "out\build\windows-msvc"), "--config", $Configuration,
+    "--component", "CaldrilHostSDK", "--prefix", $sdkRoot)
+foreach ($requiredFile in @(
+    "bin/caldril_host.dll", "lib/caldril_host.lib", "lib/rill_stdhost.lib",
+    "include/caldril/caldril_host.h", "include/caldril/caldril_native.h", "include/caldril/caldril_stdhost.h", "include/caldril/services.h",
+    "lib/cmake/CaldrilHost/CaldrilHostConfig.cmake", "lib/cmake/CaldrilHost/CaldrilHostConfigVersion.cmake")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot $requiredFile) -PathType Leaf)) {
+        throw "The host SDK is missing '$requiredFile'."
+    }
+}
+
 $nugetOutput = Join-Path $binRoot "sdk/nuget"
 # The package's files carry the VM commit's time (PackCompiler.proj says why). Its version names
 # the caldril-vm commit, so it is packed only from a clean caldril-vm tree (CONTRACT-HOST-010(5)).
@@ -378,6 +392,30 @@ else {
     Write-Warning "compiler packages not built: caldril-compiler, caldril-shapes or caldril-rdpg has uncommitted changes"
 }
 
-Write-Host "The Emscripten host SDK is built by package.build on Linux only. This build includes the SDK NuGet packages."
+# The same record as eng/write-sdk-manifest.py writes on Linux, without the Emscripten version.
+$hostHeader = Get-Content -LiteralPath (Join-Path $sdkRoot "include/caldril/caldril_host.h") -Raw
+$abiVersion = @("MAJOR", "MINOR" | ForEach-Object {
+    if ($hostHeader -notmatch "(?m)^#define RILL_ABI_VERSION_$_\s+(\d+)u") { throw "Missing Host ABI $_ version in caldril_host.h." }
+    $Matches[1]
+}) -join "."
+$sourceState = {
+    param([string] $Directory)
+    [ordered]@{
+        commit = [string](git -C $Directory rev-parse HEAD)
+        dirty = [bool](git -C $Directory status --porcelain --ignore-submodules=none)
+    }
+}
+$sdkFiles = [string[]](@(Get-ChildItem -LiteralPath $sdkRoot -Recurse -File |
+    ForEach-Object { [IO.Path]::GetRelativePath($sdkRoot, $_.FullName).Replace("\", "/") }) + "caldril-sdk.json")
+[Array]::Sort($sdkFiles, [StringComparer]::Ordinal)
+$manifest = [ordered]@{
+    "caldril-system" = & $sourceState $repositoryRoot
+    "caldril-vm" = & $sourceState $vmRoot
+    hostAbiVersion = $abiVersion
+    files = $sdkFiles
+} | ConvertTo-Json -Depth 4
+[IO.File]::WriteAllText((Join-Path $sdkRoot "caldril-sdk.json"), $manifest.Replace("`r`n", "`n") + "`n")
+
+Write-Host "The Emscripten host SDK is built by package.build on Linux only. This build includes the Visual C++ host SDK and the NuGet packages."
 Write-Host "Build artifacts copied to $binRoot"
 Remove-Item -LiteralPath $stagingRoot -Recurse -Force

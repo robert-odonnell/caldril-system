@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Builds and runs native and .NET hosts against bin/sdk, then compiles and runs
-# a TypeScript program with the .NET compiler packages. Run after eng/build-linux.sh.
+# a TypeScript program with the .NET compiler packages. Run after the package build;
+# on Windows in Git Bash, where CMake finds Visual C++ itself.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+windows=""
+case "$(uname -s)" in MINGW*|MSYS*) windows=1; root="$(cygpath -m "$root")" ;; esac
 bin="$root/bin"
 sdk="$bin/sdk"
 vm="$root/components/caldril-vm"
@@ -15,9 +18,10 @@ run() {
   "$@"
 }
 
-[[ -f "$sdk/lib/cmake/CaldrilHost/CaldrilHostConfig.cmake" ]] || { echo "error: no host SDK in $sdk: run eng/build-linux.sh first" >&2; exit 1; }
+[[ -f "$sdk/lib/cmake/CaldrilHost/CaldrilHostConfig.cmake" ]] || { echo "error: no host SDK in $sdk: run package.build first" >&2; exit 1; }
 
 work="$(mktemp -d)"
+[[ -z "$windows" ]] || work="$(cygpath -m "$work")"
 trap 'rm -rf "$work"' EXIT
 
 # Native: the conformance program, outside the VM's tree, finding only the SDK.
@@ -30,14 +34,24 @@ project(rill_sdk_consumer LANGUAGES C CXX)
 find_package(CaldrilHost 5.0 CONFIG REQUIRED)
 add_executable(conformance abi/caldril_host_conformance.c)
 set_target_properties(conformance PROPERTIES LINKER_LANGUAGE CXX BUILD_RPATH "$ORIGIN")
+if(MSVC)
+  target_compile_definitions(conformance PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(conformance PRIVATE /utf-8)
+endif()
 target_link_libraries(conformance PRIVATE Caldril::rill_stdhost)
 add_custom_command(TARGET conformance POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:Caldril::caldril_host>" "$<TARGET_FILE_DIR:conformance>")
 EOF
-run cmake -S "$work/native" -B "$work/native/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_CXX_COMPILER=g++-15 "-DCMAKE_PREFIX_PATH=$sdk"
-run cmake --build "$work/native/build"
-run "$work/native/build/conformance"
+if [[ -n "$windows" ]]; then
+  run cmake -S "$work/native" -B "$work/native/build" -A x64 "-DCMAKE_PREFIX_PATH=$sdk"
+  run cmake --build "$work/native/build" --config Release
+  run "$work/native/build/Release/conformance.exe"
+else
+  run cmake -S "$work/native" -B "$work/native/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_CXX_COMPILER=g++-15 "-DCMAKE_PREFIX_PATH=$sdk"
+  run cmake --build "$work/native/build"
+  run "$work/native/build/conformance"
+fi
 
 # .NET: the Greeter host with a package reference in place of its project reference, restored
 # from bin/sdk/nuget into a private package folder. The version is the packed one, which names
