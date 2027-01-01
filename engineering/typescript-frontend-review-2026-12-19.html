@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>TypeScript front-end review, 19 December 2026</title>
+<article id="C4DPXRW08Q" data-kind="log">
+<section id="KPJ2JJ9BRF" data-kind="section">
+<h1>TypeScript front-end review, 19 December 2026</h1>
+<p>An independent review of the TypeScript front end at caldril-system <code>66ccfad7</code>, with the components at their pins and microsoft/TypeScript at <code>502a981</code>, run on 19 December 2026 from fresh checkouts.
+The reviewer worked from the owner's review brief: what the front end gets wrong, what the upstream comparisons measure badly, and what can safely be left alone.
+It changed no tracked file.
+Its evidence (the 12,834-row inventory, observation tables, probes, logs and scripts) is kept outside the repository; this document cites those files by name.</p>
+<p><strong>Hold a release that promises checked TypeScript.</strong>
+A valid enum initialized to <code>1e21</code> prints <code>NaN</code>.
+The same integer written in decimal and hex produces different values.
+A field of type <code>4</code> reads as <code>0</code> during construction, and a method declared to return <code>1</code> returns <code>2</code>. I reproduced each on native and WebAssembly with the shipping compiler.
+All four upstream comparison suites passed.</p>
+<p>The measurements still have value for tracking the checker port.
+Of 6,918 files marked fully matched by <strong>both</strong> type and error runners, 6,001 were refused by the product.
+Of the 917 emitted, 168 had additional checker diagnostics that never reached the caller.
+Many involve unused declarations.
+I would gate releases on small executable contracts and retain the upstream comparisons as separate evidence.</p>
+<p>Reproduction and scope · Inventory (evidence: <code>inventory.jsonl</code>) · Observation decisions (evidence: <code>observations.jsonl</code>) · Measurement audit · Exceptional cases and controls · Diagnostic trial · Validation (evidence: <code>validation</code>)</p>
+<section id="DWBZ5WGATR" data-kind="section">
+<h2>Release findings</h2>
+<p>The contract is the pinned profile (<code>engineering/typescript-evolution/phase-3/03-profile.html</code>), including its promise at lines 50–53 to refuse or check unsound operations.
+<code>F</code> denotes Caldril.TypeScript.Frontend (<code>components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend</code>), <code>L</code> its <code>Lowering</code> directory.
+Probe names index the exact sources and dual-VM outcomes in witnesses.jsonl (evidence: <code>witnesses.jsonl</code>).
+Confidence is high for the examples below.
+Counts refer to this selection or explicitly named experiments.
+The reductions overlap and give no population prevalence estimate.</p>
+<section id="0P63HWA3RE" data-kind="section">
+<h3>1. Fix two silent numeric conversions</h3>
+<pre><code data-lang="ts">enum E { X = 1e21 }
+console.log(E.X, 1e21)
+console.log(0x20000000000003, 9007199254740995)</code></pre>
+<ul>
+<li><strong>Exponent sign.</strong>
+The first line of output should repeat <code>1e+21</code>.
+Both VMs print <code>NaN 1e+21</code>.
+<code>F/Ast/AstBuilder.cs:3127–3130</code> turns <code>1E+21</code> into <code>1e++21</code>.
+The checker parses that as NaN, pools distinct literals and miscomputes the enum.
+Direct expressions use the source spelling.
+Even <code>const a:1e21=2e21</code> compiles.
+Replacing only <code>E</code> with <code>e</code> in a scratch build restored the constant and rejected the assignment.
+All 42 numeric nodes printed as <code>NaN</code> across nine compared files changed, including four differences in one emitted file.</li>
+<li><strong>Radix rounding.</strong>
+Both arguments on the last line denote the same integer.
+They print <code>9007199254740994 9007199254740996</code>.
+The second is the nearest even binary64 result.
+<code>AstBuilder.cs:3114</code> and <code>L/Lowerer.Expressions.cs:1076</code> both cast a large <code>BigInteger</code> directly.
+This also refuses the correct literal type.
+Use a common correctly rounded conversion for checker and emitter.
+Test the four bases, midpoints, immediate neighbors and enum constants.
+Two selected octal fixtures contain this issue but are refused for other reasons.</li>
+</ul>
+<p>These violate §§5 and 9 even without a bad annotation, assertion or mutation.
+The combined program (evidence: <code>headline/test.ts</code>) and independent repeat (evidence: <code>cli-repeat.log</code>) use the unmodified CLI.
+Controlled experiments include disassembly, a second CLI build for each isolated change and boundary checks.</p>
+</section>
+<section id="T9ZGSB4N7M" data-kind="section">
+<h3>2. Stop discarding errors before emission</h3>
+<pre><code data-lang="ts">class C { static m(): 1 { return 2 } }
+console.log(C.m())</code></pre>
+<p><code>wrongStatic</code> prints <code>2</code>. So does the getter equivalent <code>wrongGet</code> and a call through an imported class.
+An ordinary instance method gets TS2322.
+The checker <strong>already produced</strong> TS2322 for both bad bodies.
+Disassembly (evidence: <code>ir/wrongStatic-8.rmod.txt</code>) shows <code>F64_CONST 2</code> followed by <code>RET</code>.
+Empty or conditionally returning getters can hit <code>FellOffEnd</code>, and a static generic return of <code>null</code> can hit <code>NullDeref</code>.
+No assertion occurs in these sources.</p>
+<p>The early walk in <code>L/CheckerTypes.Check.cs:399–420</code> skips members it does not handle (<code>L/AstQueries.cs:172–189</code>).
+The late diagnostic pass at <code>:578–587</code> admits only a few codes.
+Out of 1,034 emitted upstream units, <strong>191 files, 184 distinct texts, 467 diagnostics</strong> were seen there with no earlier report.
+These include 47 implicit-any diagnostics in 37 files, 10 TS2378 and four TS2322.
+This is a measured validation gap.
+It takes a reduction to establish runtime impact.</p>
+<p><code>export default function(){return 1} export default function(){return 2}</code> loses two TS2393 diagnostics.
+Both loaders reject duplicate ordinary function identity.
+One such failure occurred among the 1,034 (<code>exportDefaultInterfaceAndTwoFunctions.ts</code>).
+Keep VM-LOAD-004 and <code>components/caldril-vm/src/runtime/vm/module_image.cpp:5236</code> intact.</p>
+<p><strong>Correction.</strong>
+Complete strict checking of user declarations and all emitted bodies before lowering.
+Merge applicable diagnostics by source, span, code and cause, preserving the more precise profile refusal.
+Start with return, missing-return, invalid implementation, implicit-any and constraint checks.
+Audit exemptions explicitly.
+Test each negative above, an unused bad interface, and ordinary, static, getter and imported positive controls.
+Require every emitted fixture to load.</p>
+</section>
+<section id="44BWWB78JT" data-kind="section">
+<h3>3. Keep uninitialized fields out of values</h3>
+<pre><code data-lang="ts">class C { v: 4 = 4; constructor(x: 4 = this.v) { console.log(x) } }
+new C()</code></pre>
+<p><code>earlyParam</code> prints <code>0</code>. Calling a method in the default does too.
+<code>earlyLiteral</code> passes <code>super.m()</code> as the argument to <code>super(...)</code>, reading the base's <code>x:4=4</code> and printing <code>0</code>. One selected case, <code>superPropertyAccessInSuperCall01.ts</code>, exposes the missing TS17011 check without observing that value.
+A direct <code>this.m()</code> argument is rejected with TS17009.
+Moving the call after <code>super(4)</code> prints <code>4</code> twice.
+A forward read from an ordinary field initializer traps correctly.</p>
+<p>Profile §10, lines 1410–13, explicitly forbids reading representation zero and specifies a named <code>NullDeref</code> for early reads.
+The language should also pin default-argument timing.
+<code>L/Lowerer.FieldInitialization.cs:165–205</code> scans initializers and body statements, skipping the entire base call.
+<code>L/Lowerer.Classes.cs:324–356</code> evaluates its arguments before construction.
+Reject receiver-dependent early <code>super</code> access, include defaults and argument expressions in the analysis, and guard reads before storage.
+Test direct, method, derived and post-initialization cases above.
+A body-only check misses this family.</p>
+</section>
+<section id="Z0E5SHN9K9" data-kind="section">
+<h3>4. Close two independent routes to impossible literal values</h3>
+<pre><code data-lang="ts">const r: IteratorResult&lt;number&gt; = {value: 2, done: true}
+const s: 1 = r.value
+function one(x: 1) { console.log(x) }
+one(s)</code></pre>
+<ul>
+<li><strong>Library default.</strong>
+<code>iterRead</code> and the type-import version <code>importIter</code> print <code>2</code>. Assigning a numeric completion to a string traps <code>TypeMismatch</code>.
+Inference without an annotation can correctly refuse <code>any</code>.
+The default in <code>F/Library/lib.profile.d.ts:758,830</code> still admits it under an explicit destination.
+Representing it with unknown storage (<code>L/CheckerTypes.Shapes.cs:156–160,521</code>, <code>CheckerTypes.Check.cs:237–249</code>) leaves the checker free to approve the assignment.
+Use <code>unknown</code> for unspecified completion, audit public defaults and reject any surviving semantic <code>any</code> at a user declaration, read, argument, callback or result before conversion.
+Test local and imported aliases, an explicit numeric completion, and narrowed <code>unknown</code>.
+Keep the contextual inference and evolving-variable controls.</li>
+<li><strong>Lost refinements.</strong>
+<code>function f(n:number){console.log(n as 1)} f(2)</code> prints <code>2</code>. An asserted <code>1|2</code> receiving <code>3</code> reaches the end of an exhaustive switch.
+String, boolean, enum and object-tag cases also fail.
+A lying predicate, assertion function and narrowed overload result pass <code>2</code> as <code>1</code>. So do a captured write and mutation through an alias, without any user assertion.
+§§2.1, 3 and 11 require the promised type to hold.
+<code>L/Lowerer.Unions.cs:543–584</code> can finish conversion when representations coincide.
+Check membership on the once-evaluated value before dropping the refinement, or refuse an untestable target.
+Invalidate refinements across possible writes.
+Preserve the explicit phantom-brand exception.
+Regress with <code>wrongSingleEval</code>, <code>switchFinite</code>, <code>predUse</code>, <code>predAssert</code>, <code>overLit2</code>, <code>closureMut</code> and <code>refineObject</code> beside their passing controls.
+Clarify when predicates must be checked.
+Tests currently rely on a later read, whereas §3 promises to check the result itself.</li>
+</ul>
+</section>
+<section id="CC47QK5ZBD" data-kind="section">
+<h3>5. Two ordinary profile programs hit internal errors</h3>
+<p>Four files, two causes.
+<code>constructor(public x:number,public y:number=x){}</code> loses the earlier parameter.
+A <code>switch(k)</code> on <code>T extends "a"|"b"</code> generates a backend-invalid comparison.
+§§2.1, 5 and 11 support the underlying operations.
+Bind parameter aliases before defaults and use the same constraint-aware comparison as an equivalent <code>if</code>.
+Require outputs <code>7</code> and <code>1 2</code> with no internal diagnostics.
+All 19 files with internal errors include other invalid or unsupported sources that should fail earlier.</p>
+</section>
+</section>
+<section id="JF84MDD1EQ" data-kind="section">
+<h2>What the 9,198 cases measure</h2>
+<p>12,834 candidates gave 3,636 first-reason exclusions and 9,198 selected files.
+Every runner visited all 9,198 and compared 8,630, with 496 grammar and 72 adapter skips, zero observed aborts, exceptions, timeouts or unchecked retries.
+Counts below exclude skipped units.
+“Strict” requires a nonempty match and zero differences, misses, extras or unattempted observations in that runner's main comparison.</p>
+<table>
+<thead>
+<tr><th>Runner</th><th align="right">Matched</th><th align="right">Different</th><th align="right">Missing</th><th align="right">Extra</th><th align="right">Unattempted</th><th align="right">Reported full</th><th align="right">Strict</th></tr>
+</thead>
+<tbody>
+<tr><td>Binder</td><td align="right">291,046</td><td align="right">634</td><td align="right">0</td><td align="right">8</td><td align="right">58,891</td><td align="right">undefined</td><td align="right">3,990</td></tr>
+<tr><td>Flow</td><td align="right">2,496</td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">15,164</td><td align="right">undefined</td><td align="right">342</td></tr>
+<tr><td>Types</td><td align="right">459,091</td><td align="right">9,451</td><td align="right">0</td><td align="right">579</td><td align="right">141</td><td align="right">7,680</td><td align="right">7,452</td></tr>
+<tr><td>Errors</td><td align="right">23,494</td><td align="right">305</td><td align="right">396</td><td align="right">566</td><td align="right">2,277</td><td align="right">7,621</td><td align="right">3,631</td></tr>
+</tbody>
+</table>
+<p>Flow attempted something in only 1,042 files.
+Type agreement is 459,091/468,542 attempted lines, including 50,002 matches in a single negative stress case.
+Error agreement is 23,494/24,761 attempted observations including extras.
+3,990 of the error runner's full files have empty expected lists.
+These are useful excess-error controls.
+Keep them visible separately.</p>
+<p><strong>Change the labels now.</strong>
+The type runner counts 152 files with extras as full.
+The error reader loses six pretty-printed headers in three files.
+Forty binder parser labels disagree with the pinned parser.
+Of 1,250 TS1xxx unattempted diagnostics, 980 are on parser-clean inputs.
+The harness blames 1,447 type differences on refused library declarations while reporting zero blanked declarations.
+Forced checker failure can score full on an empty error list, with zero natural instances observed.
+Measurement audit gives the denominators, disputed cases, alternatives and tests to add.</p>
+<table>
+<thead>
+<tr><th>Revisited file</th><th align="right">Type matches / expected</th><th align="right">Primary diagnostics</th><th>Judgement at this pin</th></tr>
+</thead>
+<tbody>
+<tr><td><code>largeControlFlowGraph.ts</code></td><td align="right">50,002/50,002</td><td align="right">1/1</td><td>TS2563 complexity limit reproduced. Keep as a termination test.</td></tr>
+<tr><td><code>inferTypes1.ts</code></td><td align="right">411/421</td><td align="right">14/14</td><td>Function displays including omitted <code>infer</code>. Reduced inference rejects wrong input. Remaining equivalence unproved.</td></tr>
+<tr><td><code>promisePermutations.ts</code></td><td align="right">958/970</td><td align="right">32/33</td><td>Completed. Eight function and four object differences, one TS2769 chain. New coverage in the historical comparison.</td></tr>
+<tr><td><code>temporal.ts</code></td><td align="right">5,353/6,597</td><td align="right">0/5</td><td>1,244 qualification differences, five TS2339 text deltas. The upstream-library checker resolves <code>Instant.from</code>. The profile lacks <code>Temporal</code>.</td></tr>
+<tr><td><code>exhaustiveSwitchStatements1.ts</code></td><td align="right">380/382</td><td align="right">2/3</td><td>Printer-only change clears both types and the misleading TS2367.</td></tr>
+<tr><td><code>controlFlowComputedPropertyNames.ts</code></td><td align="right">101/107</td><td align="right">empty, full</td><td>Same change clears six <code>keyof</code> displays.</td></tr>
+</tbody>
+</table>
+<p>All six are refused by the product for reasons recorded in the inventory.
+Generalizing these measurements to product compatibility would miss the most important defects.</p>
+</section>
+<section id="4256MHN8MP" data-kind="section">
+<h2>Can a developer recover?</h2>
+<p><strong>Often, if the compiler stops them.</strong>
+In 12 blind tasks, all compiled within three attempts.
+Only 11 passed the hidden behaviour check.
+<code>xs[1] ?? -1</code> compiled immediately and trapped on empty input.
+In three paired fresh sessions, improved wording saved one attempt on shared array storage.
+Raw outcomes, diagnostic table and verified fixes include the nullish fallback and the copy that broke sharing.</p>
+<p>186/186 Programs matched.
+Of 113 Exercism originals, 54 matched including one empty driver.
+With adaptations, 100/113 matched including the same empty driver.
+All 21 HostPrograms originals were refused and all 15 profile ports passed.
+Across 339 focused builds and replays, 236 emitted images agreed on both VMs, including 32 runtime or load stops.
+The separate checks support retaining dense-array bounds, invariant storage, checked <code>unknown</code>, strict variance and typed <code>result&lt;T&gt;</code> projection.
+The single Exercism output mismatch reproduced exactly on Node.</p>
+</section>
+<section id="Y8PE3C19C2" data-kind="section">
+<h2>Decision</h2>
+<ol>
+<li><strong>Fix first</strong> numeric literal conversion, the emission gate, early field reads, library <code>any</code> and erased refinements.
+Make the minimal negative and positive examples release tests on both VMs.
+Fix the two valid-program lowering failures next.</li>
+<li><strong>Improve measurement and recovery</strong> with explicit completion states, a separate strict score, parser-backed labels, an actual library-resolution check, the <code>keyof</code> printer fix, and advice that preserves sharing.
+Add a separate project lane for eligible multi-file fixtures.</li>
+<li><strong>Defer</strong> broad baseline string cleanup, environment-specific Node compatibility, expensive exercise tuning and exact emulation of every upstream configuration.
+<strong>Leave alone</strong> the loader rejection, checked array bounds, readonly storage restrictions and typed result error conversion.</li>
+<li><strong>Unknowns</strong> include the semantics of most residual type pairs, the reachability of many discarded declaration errors, coverage beyond the tested module boundaries and how human developers would respond.
+None of the aggregate results establishes safety for an arbitrary program.</li>
+</ol>
+<p>The strongest objection to tightening the emission gate is that wholesale forwarding of checker diagnostics would reject working generators for disabled options, irrelevant library assumptions or an unfinished checker path.
+The 467 observations include many unused declarations.
+Ship the narrow blockers first, run the broader set in comparison mode, then document and test each exemption.
+The cost of that review is justified by calls that already consume impossible values.</p>
+</section>
+<section id="XXK31VHTG4" data-kind="section">
+<h2>What the comparisons support</h2>
+<p>Raw binder (evidence: <code>raw/binder.txt</code>), flow (evidence: <code>raw/flow.txt</code>), types (evidence: <code>raw/types.txt</code>), errors (evidence: <code>raw/errors.txt</code>).
+All paths to runners below start in the test project (<code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests</code>).
+All numbers except the explicitly historical paragraph are fresh runs.
+Verification (evidence: <code>verification</code>) rebuilds the totals, including the numbers of records physically captured on each side.</p>
+<section id="MKY2YGB0P0" data-kind="section">
+<h3>Who enters</h3>
+<p><code>Binding/UpstreamCorpus.cs:29–159</code> enumerates compiler and conformance <code>*.ts</code> under <code>tsc/testdata/tests/cases</code>.
+This excludes JS and TSX before counting.
+Selection (evidence: <code>selection.jsonl</code>) independently indexes baseline header paths, directives and the first disqualifying reason.
+All first-reason counts (evidence: <code>selection.txt</code>) include the long tail the binder report omits.</p>
+<table>
+<thead>
+<tr><th>Gate in order</th><th align="right">Files lost</th></tr>
+</thead>
+<tbody>
+<tr><td>Declaration files</td><td align="right">40</td></tr>
+<tr><td>First option outside the binder's neutral list is <code>filename</code></td><td align="right">1,168</td></tr>
+<tr><td>Other first option outside that list</td><td align="right">2,368</td></tr>
+<tr><td>Triple-slash reference</td><td align="right">9</td></tr>
+<tr><td>Other line terminator</td><td align="right">4</td></tr>
+<tr><td>No indexed symbols</td><td align="right">47</td></tr>
+<tr><td>Total excluded</td><td align="right">3,636</td></tr>
+<tr><td>Selected from 12,834</td><td align="right">9,198</td></tr>
+</tbody>
+</table>
+<p>The other-options group includes 809 <code>allowjs</code>, 278 <code>notypesandsymbols</code>, 199 <code>experimentaldecorators</code>, 169 <code>moduleresolution</code>, 162 <code>noimplicitreferences</code> and 156 <code>checkjs</code>.
+These are labels for the first gate.
+For example, 2,922 candidates contain <code>filename</code>.
+Among excluded files, 2,984 have an indexed symbol baseline.
+“Neutral” describes the original lexical task.
+Some options change checking or libraries.
+Using the same eligibility rule for all four runners makes them comparable at file level and discards potential error-only coverage.</p>
+<p>Remove option lines and leading blanks, normalize CRLF, prefer an unsuffixed symbols file, otherwise take ordinal first filename.
+Sort by SHA-256 of relative path.
+This yields 8,609 distinct normalized texts.
+There are 13,000 indexed symbols configurations on candidates, 9,384 on selected files.
+The type and error readers take adjacent baselines and merge source directives with variant overrides.
+Options (evidence: <code>detail/units.jsonl</code>) are inputs to those readers.
+Each runner implements a subset.
+For example <code>Checking/TypeBaselineComparison.cs:141–164</code> uses target for libraries, copies specific strictness and access flags, and omits many emit and module settings.
+Production uses the profile's fixed strict options and libraries.</p>
+<section id="222WGFZHWX" data-kind="section">
+<h4>Projects deserve their own test</h4>
+<p>Reconstructing 707 simple flat projects with multiple distinct <code>.ts</code> filenames and otherwise neutral options produced <strong>27 emissions and 680 refusals</strong>.
+In 287 projects a separate edit added <code>.ts</code> to relative <code>from</code> or <code>import</code> names for which the exact file existed.
+This changed 24 refusals to emissions, including <code>commonjsSafeImport</code> and <code>declarationMapsMultifile</code>.
+All 51 images loaded and exited on both VMs.
+They gave no output oracle.
+The splitter drops the prefix, uses the last file as entry, and does not reconstruct global scripts, virtual roots, aliases, all configuration choices or separately published modules.
+An emission can be vacuous.
+Keep these figures outside the original scores.</p>
+<p>Add a lane for unmodified module fixtures with explicit entry points, separate adapted cases and checked import graphs.
+Include a provider compiled to RMOD and an independent client under §§8.1 and 8.7, as well as one-project imports.
+Test live bindings, identity across re-exports, initialization once, type-only cycles, colliding locals, unresolved targets, readonly mutation and malformed export contracts.
+The existing B0/B2 matrix slice and ProjectTests passed here.
+They are a better starting point than treating every <code>filename</code> as permanently unsupported.</p>
+</section>
+</section>
+<section id="39Z4C2WPGD" data-kind="section">
+<h3>What got checked</h3>
+<p>Each runner had 8,630 compared files (8,086 distinct normalized texts).
+All four skipped the same 568.
+The grammar rejected 496.
+The remaining 72 include 21 decorators, 20 <code>with</code>, 10 dynamic import or <code>import.meta</code>, five <code>ForEmptyHead</code> and smaller adapter refusals, listed separately in each report.
+A separate section/header read estimates 19,297 symbols, 34,726 type lines and 4,539 diagnostic headers in the skipped units.
+Those potential observations are outside even the “all lines” counts.
+A skip gives no verdict on individual constructs.
+All 568 were refused by the shipping compile.</p>
+<table>
+<thead>
+<tr><th>Runner</th><th align="right">Attempted by runner's score</th><th align="right">Files with no attempt</th><th>Files with difference / missing / extra / unattempted</th><th align="right">Files with any difference, missing or extra</th><th align="right">Distinct texts among those</th></tr>
+</thead>
+<tbody>
+<tr><td>Binder</td><td align="right">291,680</td><td align="right">298</td><td>173 / 0 / 7 / 4,341</td><td align="right">178</td><td align="right">177</td></tr>
+<tr><td>Flow</td><td align="right">2,496</td><td align="right">7,588</td><td>0 / 0 / 0 / 3,901</td><td align="right">0</td><td align="right">0</td></tr>
+<tr><td>Types</td><td align="right">468,542</td><td align="right">99</td><td>918 / 0 / 268 / 37</td><td align="right">1,084</td><td align="right">1,039</td></tr>
+<tr><td>Errors</td><td align="right">24,761</td><td align="right">4,385</td><td>163 / 176 / 132 / 652</td><td align="right">432</td><td align="right">419</td></tr>
+</tbody>
+</table>
+<p>Files overlap across columns.
+A missing type node counts as unattempted.
+Binder, flow and type denominators sum matches and differences.
+Errors add missing and extra.
+Expected totals are 350,571 symbols, 17,660 flow opportunities as defined by the runner, 468,683 type lines and 26,472 diagnostic entries.
+Actuals independently captured comprise 469,121 type records and 24,365 primary diagnostics.
+Flow is a recomputation of decisions from binder facts, without a comparable graph baseline.</p>
+<ul>
+<li><strong>Binder.</strong>
+155,212 declaration names and 135,834 references matched.
+Of 634 differences, 441 have reported library merges in a trial without libraries, 142 share declaration coordinates but differ in display, six lack aligned candidates, and 45 are same-name position, resolution or symbol differences.
+For the 441 add an actual checker-backed merge comparison.
+Do not charge all 441 to lexical binding.
+Require the same coordinates before excusing display.
+Preserve the 45 and eight extras for locator and resolution work.
+Of the 58,891 unattempted, 24,966 are non-identifiers, 23,361 members, 9,734 global or undeclared, 830 other positions.
+See <code>Binding/BinderBaselineComparison.cs</code>.</li>
+<li><strong>Flow.</strong>
+<code>Binding/FlowBaselineComparison.cs:13–41</code> considers eight codes across five families.
+65 unreachable, 785 getter, 1,617 missing return, 26 fallthrough and three label observations match.
+2,351 represent agreement on absence of a diagnostic.
+Of 15,164 unattempted, 15,142 concern missing returns, including 12,544 with no annotation and implicit returns checking off.
+Only 342 files have a positive observation count with no unattempted decisions.
+The getter example in the review demonstrates why this score cannot certify enforcement.</li>
+<li><strong>Types.</strong>
+459,091/468,542 = 97.98% pooled.
+Averaging the ratio per file with an attempt gives 97.46% over 8,531 files.
+Removing <code>largeControlFlowGraph</code> gives 409,089/418,540 = 97.74%.
+Its 50,002 matches are 30,000 <code>0</code>, 20,000 <code>any</code> and two arrays.
+This is one important complexity-limit test.
+The 4,592 compared files with an errors file gave 296,038 matches, 5,529 differences, 358 extras and 138 unattempted.
+The 4,038 without gave 163,053, 3,922, 221 and three.
+A negative case such as an invalid key can be a strong test of successful narrowing or diagnostics.</li>
+<li><strong>Errors.</strong>
+23,494/24,761 = 94.88% pooled.
+Equal file weighting gives 92.50% over 4,245 files with an attempt.
+3,631/4,589 nonempty and 3,990/4,041 empty baselines were full.
+395 files had only unattempted expectations.
+3,178 of the full empty cases were refused in production.
+Distinguish compatible absence of diagnostics, refusal by policy, a missed check and a changed language contract.
+Of 305 primary differences, 254 differ in message, 46 in chain and five in position.
+Of 396 missing, 14 are codes passed through flow seams.
+TS2339 alone accounts for 272/566 extras.
+Track each separately.</li>
+<li><strong>Limits of grouping.</strong>
+9,451 type differences reduce to 2,332 distinct rendered expected/actual pairs.
+Repeated pairs and distinct texts are deduplication keys, not bug counts.
+The release examples identify separate mechanisms — exponent normalization, integer rounding, filtered validation, construction, library defaults, erased refinements, stale narrowing, switch comparison and default-parameter binding.
+In particular, four valid internal-error files reduce to two mechanisms.
+A single universal defect count would be spurious.</li>
+</ul>
+</section>
+<section id="SV26MVX6K3" data-kind="section">
+<h3>Falsification tests and reclassifications</h3>
+<p><strong>False full after failure — confirmed in isolation, zero naturally observed.</strong>
+Injected faults used <code>genericArray1.ts</code> with 13 type records and no expected errors (results (evidence: <code>detail/faults.jsonl</code>)).
+<code>Checking/ErrorBaselineComparison.cs:185–208</code> catches a checker exception, substitutes an empty list and awards full equality.
+A forced error-runner timeout became a skip.
+<code>TypeBaselineComparison.cs:78–103,169–234</code> awarded full credit after a failed precheck and after a timed-out precheck followed by an unchecked walk.
+The precheck timer uses half the case budget.
+With a two-second case budget, a 1.3-second delay produced the explicit “walked unchecked” trace.
+An interrupted walk after one record left 12 unattempted and failed full equality.
+A failure after capturing everything needed remains a risk.
+Add terminal states for timeout, exception, partial walk, unchecked retry and completed comparison.
+Only the last should qualify.
+Both comparison classes define <code>HasFailures</code> by searching skip keys for “failure” (<code>:406</code> and <code>:81</code>).
+A timeout alone therefore need not fail a suite that still clears its floor.
+Gate on completion even for zero expectations and test each injection.</p>
+<p><strong>Extras — confirmed on real data.</strong>
+Appending an actual record still scored full on 13/13.
+Full type scoring at <code>:229–234</code> ignores extras.
+Of 7,680 full, 152 have 299 extras, 97 have no expected lines, and 21 have both.
+Subtract their union to get 7,452 strict.
+Require symmetric equality for a strict column while retaining a separate expected-line metric.
+Related information is also outside full error scoring (<code>ErrorBaselineComparison.cs:281–306</code>).
+1,730/1,779 agreed.
+49 differ in 23 files, including 42 in 19 full files.
+A separate trace (evidence: <code>related/changes.jsonl</code>) shows absent related information on 44 matched primaries, including 32 TS2528 duplicate-default errors.
+The other five preserve locations and differ in quoting or qualification.
+Publish a secondary score and test a missing related span.</p>
+<p><strong>Occurrence pairing — synthetic distortion, no measured exact gain.</strong>
+The type matcher (<code>:237–287</code>) advances in order on line and source text.
+Given actual <code>x:a, x:b</code> and expected <code>x:b</code> it assigns a mismatch and an extra.
+56,373 real matched-or-different observations in 2,434 files have repeated source text on the same line, including 477 mismatches in 94 files.
+Matching exact line/text/type multisets irrespective of order produced zero extra matches.
+Of 141 unattempted lines, 140 had no such text there.
+One had a consumed or earlier candidate (<code>dependentDestructuredVariablesNoCrash3.ts</code>).
+Preserve occurrence and node spans.
+Avoid automatic reordering that can hide a semantic swap.</p>
+<p><strong>Diagnostic pairing — ambiguous, no demonstrated count loss.</strong>
+<code>ErrorBaselineComparison.cs:216–278</code> reserves exact code, place and text, then tries same code and place, then same code and head.
+After exacts, 14 choices in four files had alternatives.
+Maximum matching on those same edges added zero pairs.
+Some attributions could still move between span and wording.
+Test duplicate heads across positions and keep both spans and chains.
+Separately, <code>ErrorBaseline.cs:78–98</code> assumes plain headers.
+After stripping ANSI and reading pretty syntax, three files (evidence: <code>headers.jsonl</code>) contributed six lost headers, corresponding to six extras.
+None scored full.
+Support both header forms and fail loudly on a nonempty, unreadable baseline.
+Do not count continuation lines in the annotated body as independent headers.</p>
+<p><strong>TS1xxx — parser attribution disproved.</strong>
+<code>Binding/BinderBaselineComparison.cs:43–48,271–277</code> searches for a prefix anywhere in the errors file.
+Of 462 grammar failures labelled syntax, 437 actually had parser diagnostics and 25 had none.
+Of 32 labelled as upstream parses, 15 had parser diagnostics and 17 had none.
+The two with no error baseline had none (<code>parser768531</code>, <code>fileWithNextLine2</code>, including the deliberate U+0085 source restriction).
+Change 40 labels.
+For compared files the error runner labels 1,250 unattempted entries “parser or grammar”.
+Only 270 in 51 files matched the pinned parser by code and exact location.
+980 in 235 files were parser-clean, including TS1212, TS1100 and TS1344.
+This disproves a parser inference.
+Grammar, strict-mode and semantic checks remain possible.
+The remaining 1,010 unported entries and 17 library entries have independent causes.
+Use parser evidence and leave the later phase unassigned until traced.
+Regression pair a real parser TS1121 with a parser-clean strict-mode TS1212.</p>
+<p><strong>A message constant is weak coverage evidence.</strong>
+<code>ErrorBaselineComparison.cs:40–44,262–270</code> derives “ported” from reflected checker messages.
+TS2536 has 28 missing and zero matches, TS7023 has 14 missing and zero matches.
+<code>type Bad&lt;T,K&gt;=T[K]</code> produced no diagnostic in the upstream-library microcheck or unused profile alias.
+<code>Good&lt;T,K extends keyof T&gt;</code> works and returns 3 in <code>goodIndexUse</code>.
+Test declaration-time invalid indexing before use and count a code as observed only on a validated path.</p>
+<p><strong>Variant dependence — confirmed.</strong>
+Reran every one of the 186 other configurations on 120 selected files through both checker comparisons.
+25 alternatives on 21 files changed type expectations without changing count vectors or full status.
+41 on 34 files changed error expectations, 40 on 34 changed counts, 13 on ten flipped full status (<code>arrayIterationLibES5TargetDifferent</code> with <code>nolib=true</code> is one).
+Keep the deterministic single choice for continuity, publish configuration keys and track the alternatives separately.
+Changing a baseline configuration alone is no evidence of a compiler regression.</p>
+<p><strong>New coverage — confirmed as a reporting problem in a dated note.</strong>
+<code>05b-checker-relater.html:51–66</code> records 467,511 to 468,481 attempted, with a previous timeout completing.
+It includes 12 <code>promisePermutations</code> differences in a list of 30 “matched before” losses while expressly stating the case was newly compared.
+Remove those 12 from that claim.
+At most 18 listed losses remain candidates for like-for-like regression.
+On today's data withholding and restoring that file adds exactly 970 attempts, 958 matches and 12 differences, changing zero shared observations.
+Today's denominator differs from both historical ones.
+No old individual dump was used to certify the other 18. Match configuration, completed status, source occurrence and expected record before comparing.
+Report gains in coverage separately.</p>
+</section>
+<section id="5V1YZPHGHK" data-kind="section">
+<h3>Rendered types versus semantics</h3>
+<p><code>Checking/TypeBaselineComparison.cs:295–326</code> tests a namespace regex before other categories.
+The run records <strong>zero</strong> blanked library declarations.
+Replace all 1,447 “adapter refused” labels in 14 files.
+1,436 differ only by removing a known namespace qualifier.
+Eleven retain further differences.
+A name match does not establish symbol identity.
+In <code>temporal.ts</code> all 1,244 differ only by qualification.
+The reduced client in micro.jsonl (evidence: <code>micro.jsonl</code>) resolves <code>Temporal.Instant.from</code> as a callable with <code>from</code> symbol returning <code>Instant</code>, accepts the string, rejects <code>false</code> with TS2345 and assignment to number with TS2322.
+This supports a display explanation for that API.
+Check actual refusal records and declaration identities when attributing the rest.
+The profile compiler separately reports TS2304.
+Keep Temporal outside the product unless demand justifies a library decision.</p>
+<p>The report's “ours any” bucket has 2,099 differences.
+Nine more exact <code>any</code> renders are routed elsewhere.
+The checker flags say <code>Any</code> for 2,055 in 239 files and <code>Union</code> for 53 in 21 files.
+None of those 2,055 mismatches occurred in emitted files.
+This says nothing about matching <code>any</code>, contextually hidden <code>any</code> or defaulted library arguments.
+For 53 <code>keyof</code> displays, <code>F/Checking/TypePrinter.cs:312–354</code> changes the union to its origin in <code>u</code> but tests the original <code>t</code> for <code>Index</code>.
+Printer-only experiment (evidence: <code>printer.sh</code>) routes the index origin through printing.
+On the same 21 files, 168 differences fell to 86 and matches rose from 3,562 to 3,644.
+All 53 stopped printing <code>any</code>, 52 exactly matched, and <code>correlatedUnions.ts</code> retained <code>keyof ArgMap</code> versus an expanded object.
+Eleven primary diagnostic differences fell to zero (75 to 86 matches).
+Node positions, kinds and flags were unchanged.
+One generated private symbol name differed between runs.
+Stable equality of all symbol IDs across processes is not assumed.</p>
+<p>The two named control-flow cases are resolved at the display layer.
+<code>key</code>, <code>keyUse</code> and <code>keyBad</code> exercise return, narrow and reject.
+Fix index-origin printing and require a negative key test with a useful expected domain.
+Keep investigating genuine <code>Any</code> paths independently.</p>
+<p><code>inferTypes1</code> has three plain missing <code>infer</code> markers plus rest expansion and other conditional displays.
+<code>05c-checker-inference.html:42</code> already described the rest case.
+<code>inferBad</code> and the conditional-type microprobe reject incompatible assignments.
+<code>promisePermutations</code> still has repeated overload type parameter names and shorter chain elaboration at 160:21.
+A reduced incompatible promise assignment is rejected.
+Those controls distinguish some display drift from actual acceptance.
+They cannot establish all relations.
+<code>stringMappingSpecialCasing</code> is a separate concrete counterexample to projecting port results onto the profile.
+Eight type differences use invariant case conversion in the port.
+<code>F/Checking/Checker.TypeNodes.cs:2562–2586</code> selects <code>UnicodeCase.Map</code> under profile assignability.
+<code>specialCase</code>, <code>caseScalar</code>, <code>caseWrong</code> and <code>caseRun</code> verify expansion, dotted i, final sigma and a rejected wrong literal per §6 P-9.
+Leave that production mapping alone.</p>
+</section>
+</section>
+<section id="PRYVYFH70C" data-kind="section">
+<h2>Reproduction, evidence and limits</h2>
+<p>All relative paths start in this output directory.
+The principal report is REVIEW.md.
+Measurements give the counting rules and historical comparison.
+Execution notes give the contract judgements, individual exceptions and controls.
+Diagnostics gives the agent trial.</p>
+<section id="417KSFZ39V" data-kind="section">
+<h3>Pins and authority</h3>
+<p>I read the system instructions in <code>CLAUDE.md</code>, used the knowledge service for discovery and checked the owning files.
+The safety criterion is that a permitted program cannot silently rely on an unchecked representation assumption.
+I used the current pinned rules, sources and expected outputs.
+No tracked file, baseline, checkout pin, knowledge record or remote was changed.
+Initial state (evidence: <code>state</code>) includes status, module pointers, local remote-tracking refs and tool versions.
+End state (evidence: <code>end-state</code>) repeats the checkout checks.</p>
+<table>
+<thead>
+<tr><th>Checkout</th><th>Revision</th></tr>
+</thead>
+<tbody>
+<tr><td>caldril-system, detached</td><td><code>66ccfad777684a092e793b6376e9d4ea12363ae1</code></td></tr>
+<tr><td>components/caldril-compiler</td><td><code>1d278939a699e9c33efd28569a0df1f1a0c103f8</code></td></tr>
+<tr><td>components/caldril-contracts</td><td><code>00a53b3c6ee834a0150373f4c2db24d64ef8d8ef</code></td></tr>
+<tr><td>components/caldril-rdpg</td><td><code>6bb0bf6b3a8834c7e8c25adf04a17aa0223dac94</code></td></tr>
+<tr><td>components/caldril-vm</td><td><code>44d1cba903760ebe7d8b82efe2e6162eb2fd4504</code></td></tr>
+<tr><td>microsoft/TypeScript at <code>RILL_TS_UPSTREAM</code></td><td><code>502a981024b79219b447ed5f376a529df50118e3</code></td></tr>
+</tbody>
+</table>
+<p>The system and submodules started clean.
+RDPG's local <code>origin/main</code> differed (<code>9cc87e3f4bcfb8376c1fb9064b66f1dda1b7fe04</code>).
+No result uses it.
+The TypeScript SHA matches <code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Binding/UpstreamCorpus.cs:13</code>.
+Its availability check verifies directories only, so the git check matters.
+System path is <code>/work/worktrees/caldril-system/ts-review</code>.
+Upstream is <code>/work/worktrees/TypeScript/ts-review</code>.</p>
+<p>Linux x86-64, Ubuntu 26.04, .NET SDK 10.0.404, runtime 10.0.15, xUnit v3 3.2.2, CMake 4.2.3, native Release GNU 13.4.0 per build log (evidence: <code>native.log</code>) (default system g++ reports 15.2.0), Emscripten 3.1.56 from .NET packs per Wasm log (evidence: <code>wasm.log</code>), Node 24.22.3, Go 1.27.0, Python 3.14.4.
+The Node control tests an exercise against its own driver.
+It supplies no general Caldril semantics.</p>
+<ul>
+<li>Profile (<code>engineering/typescript-evolution/phase-3/03-profile.html</code>) §§1–3, 5–6, 8.1, 8.6–8.7 and 9–12 define supported TS.
+The document calls itself a draft.
+I treated it as the operative profile per the brief.
+Fixed restrictions, features awaiting implementation and undeclared library names are separate.
+Architecture (<code>engineering/typescript-evolution/phase-3/01-new-compiler.html</code>) is dated design evidence.
+<code>TypeScriptCompiler.cs:396–458</code> in the frontend (<code>components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend</code>) is the actual handoff from checked source to lowering.
+The same underlying VM cannot restore a type proof that RMOD no longer carries.</li>
+<li>Language and boundary checks use LANG-TYPES (<code>spec/10-language/04-type-system.html</code>), Std results (<code>spec/20-standard-library/04-results-and-optional-values.html</code>), Std parse codes (<code>spec/20-standard-library/03-strings-and-formatting.html</code>), RMOD (<code>spec/60-contracts-and-host-profiles/02-rmod.html</code>), opcode contract (<code>spec/60-contracts-and-host-profiles/03-opcode-contract.html</code>) and VM load (<code>spec/50-virtual-machine/04-loading-and-linking.html</code>).
+<code>VM-LOAD-004</code> and <code>F64_CONST</code> are especially useful for attributing the loader and numeric failures.
+Comparison runners load upstream declaration files.
+Production compiles use <code>Library/lib.profile.d.ts</code>, the system's Std, Prelude and TypeScript runtime as applicable.</li>
+</ul>
+</section>
+<section id="ENY3V3X5VX" data-kind="section">
+<h3>Commands</h3>
+<p>The scripts contain the full build flags, environment exports, harness substitutions, test class names, program texts and analyzers.
+Use Bash from this directory.
+The two Python checks read the saved evidence.
+The optional full repetition creates a new child directory here and prints its name.</p>
+<pre><code data-lang="bash">cd /tmp/claude-1000/-work-caldril-caldril-system/a4ec512b-69b8-55be-bfc2-1dadff50af72/scratchpad/ts-review/output
+source env.sh
+python3 verify.py
+python3 validate.py
+# Full rebuild and repetition in a new subdirectory
+bash reproduce.sh</code></pre>
+<p>Two shorter independent rechecks also ran from fresh child directories.
+The analysis replay (evidence: <code>replay-analysis.sh</code>) regenerated 13 JSONL files from the pinned inputs and stored captures, including the complete inventory and observations.
+All 13 were byte-identical (evidence: <code>analysis-replay.log</code>).
+The CLI replay (evidence: <code>replay-cli.sh</code>) recompiled the lead example and all 33 recheck programs, then executed every successful image on both VMs.
+Its log (evidence: <code>cli-repeat.log</code>) confirms the outputs, stops and refusals.
+Run either with Bash from here.</p>
+<p>reproduce.sh (evidence: <code>reproduce.sh</code>) orders the commands for a clean replay.
+It copies scripts and recorded blind submissions into that new directory.
+It uses the two exact checkouts above, the indicated SDKs, local or restored build dependencies and access to the pinned Go toolchain download.
+Run it once per fresh repetition.
+Running individual append-mode scripts in this recorded directory could mix runs.
+The following standalone reproducer for the lead example uses the prepared, unmodified CLI and VM.
+It refreshes headline (evidence: <code>headline/</code>).
+Use <code>bash replay-cli.sh</code> for a fresh directory instead.</p>
+<pre><code data-lang="bash">source env.sh
+bash headline.sh
+# For exact original CLI logs without rebuilding
+cat headline/test.ts headline/native headline/wasm.jsonl
+cat recheck/cli-codes recheck.log
+python3 show.py probe8</code></pre>
+<section id="VVEE2XZD13" data-kind="section">
+<h4>Measurement sequence</h4>
+<ol>
+<li>env.sh (evidence: <code>env.sh</code>) clears inherited <code>RILL_TS_*</code> before setting <code>RILL_TS_UPSTREAM</code> and all three sample sizes to <code>all</code>. first.sh (evidence: <code>first.sh</code>) captures revision state, copies the pinned sources without Git metadata into <code>base</code>, builds the untouched Release test assembly, and runs BinderBaselineTests, FlowBaselineTests, TypeBaselineTests and ErrorBaselineTests as separate processes.
+<code>reports raw</code> sets distinct BINDER, FLOW, TYPES and ERRORS report paths plus TYPES_PROGRESS and TYPES_CASES.
+No filter, offset, no-check flag, example override or experimental timeout was active.
+Flow uses BINDER_SAMPLE.
+The checker backstop was 30 minutes per case (<code>HangBackstop.cs</code>).
+The all-case floors in their respective test classes are 99% of 291,680, 99% of 2,496, 97.5% of 468,542 and 94% of 24,761.
+A green class only establishes its assertions.</li>
+<li>The raw reports (evidence: <code>raw/</code>) record 9,198 attempted files in every class.
+The type progress file was written before each case.
+The original type and error runners checkpoint reports every 500 cases. vm.sh (evidence: <code>vm.sh</code>) builds caldril-run, caldril-debug and browser VM using the pinned CMake presets and the build recipe in <code>eng/build-wasm.sh:118–172</code>. corpora.sh (evidence: <code>corpora.sh</code>) runs the unchanged three corpus classes plus the listed focused tests and captures XML, native images and dumps. linked.sh (evidence: <code>linked.sh</code>) runs the B0/B2 comparison slice and project/field initialization tests separately.
+No record flags.
+Only these tests and the specified independent probes were run.
+There was no compiler cutover or full repository verification.</li>
+<li>buildaudit.sh (evidence: <code>buildaudit.sh</code>), instrument.py (evidence: <code>instrument.py</code>) and Audit.cs (evidence: <code>Audit.cs</code>) construct a separate <code>tests/Audit</code> assembly.
+It uses the same frontend as the raw suite.
+Each case gets a fresh comparison with examples retained, capturing the expected and actual records before the usual pairing.
+Injection sites are inactive unless a named fault is selected.
+The test wrapper retains nonzero exits and allows the low instruction stop in the upstream smoke pass. run.sh (evidence: <code>run.sh</code>) selects each mode.
+<code>units</code>, the four runner modes and <code>prod0</code>, <code>prod1</code>, <code>prod2</code> cover the whole ordered selection.
+Production shards use zero-based index modulo three.
+Every result is flushed.
+To resume a detail runner, keep complete JSONL lines and issue <code>bash run.sh types</code> (or the relevant runner or production shard) in the repetition.
+Those modes skip completed paths.
+For <code>units</code>, probes, variants, faults and original classes, restart the affected output in a fresh directory to avoid duplicate appends. inventory.py (evidence: <code>inventory.py</code>) checks raw totals, per-file type mismatch counts and progress order. verify.py (evidence: <code>verify.py</code>) separately sums the inventory against raw report text, observation rows, captured record lengths and execution logs.</li>
+<li>parse.sh (evidence: <code>parse.sh</code>) copies the pinned Go internal packages into scratch and builds parser.go (evidence: <code>parser.go</code>) there.
+The helper calls the upstream <code>parser.ParseSourceFile</code> with TS script kind on the harness's normalized content and reads <code>SourceFile.Diagnostics()</code>.
+Match the UTF-8 byte position to one-based UTF-16 line and column before joining by diagnostic code.
+Parser-clean means no diagnostics from that API.
+It says nothing about a later grammar, strictness or semantic check. eligibility.py (evidence: <code>eligibility.py</code>) independently rebuilds eligibility and configuration paths using the pinned neutral-option set. micro.py (evidence: <code>micro.py</code>) and supplements.sh (evidence: <code>supplements.sh</code>) set up alternative configurations, parser/comparator controls, project manifests and injected faults.
+Only the injected run sets the type/error timeouts to two/one seconds.
+The final evidence is <code>detail/faults.jsonl</code>.
+Earlier setup trials named <code>initial-*</code> or <code>cold-*</code> are excluded.
+For microcases read <code>detail.actual</code> only.
+Their reused upstream path supplies libraries and options, with unrelated expected text.</li>
+<li>accepted.py (evidence: <code>accepted.py</code>) prepares a native execution for each successful profile compile. adapt.py (evidence: <code>adapt.py</code>) rewrites only the matched import specifiers for the separate project experiment. sampled.py (evidence: <code>sampled.py</code>) compiles exclusion controls. filter.sh (evidence: <code>filter.sh</code>) builds a disposable copy that logs late diagnostics before applying the unchanged code filter. again.sh (evidence: <code>again.sh</code>) isolates the 1,034 reruns and checks that they still emit.
+Identical source texts are joined only after verifying that repeated diagnostic blocks agree.
+<code>prior</code> tests inclusion in the initial diagnostic snapshot.
+None was already present in this successful cohort. printer.sh (evidence: <code>printer.sh</code>) restores that file and changes only index-origin printing for its 21 comparisons. related.sh (evidence: <code>related.sh</code>) traces the 23 secondary-information cases in a separate copy of the test assembly. exponent.sh (evidence: <code>exponent.sh</code>) and radix-test.sh (evidence: <code>radix-test.sh</code>) each start from unmodified production source, with independent alternate binaries and no changes to the original references. radix.py (evidence: <code>radix.py</code>) supplies the radix controls.
+No tally from an alternate build replaces a raw result.</li>
+<li>probes.py (evidence: <code>probes.py</code>), more.py (evidence: <code>more.py</code>), third.py (evidence: <code>third.py</code>), fourth.py (evidence: <code>fourth.py</code>), rerun.py (evidence: <code>rerun.py</code>), sixth.py (evidence: <code>sixth.py</code>), seventh.py (evidence: <code>seventh.py</code>) and eighth.py (evidence: <code>eighth.py</code>) generate the eight named batches.
+<code>TypeScriptCompiler.Compile</code> takes one normalized script under the stable name <code>program.ts</code>.
+This discards upstream per-test options.
+<code>Toolchain.CompileProjectAsync</code> takes the supplied virtual files with a selected main and profile libraries.
+A project-level test may behave differently from that script.
+Native runs use <code>Toolchain.RunImageAsync</code> with console, 200,000 instructions for the upstream sweep and the normal billion-instruction default for focused projects. replay.sh (evidence: <code>replay.sh</code>) uses the system parity adapter with results retained, Node-hosted Wasm, Std, Prelude and each image's reference set.
+Its stock adapter permits console and spawn.
+No witness needs spawn. dis.sh (evidence: <code>dis.sh</code>) collects caldril-debug output at selected breakpoints, which may be absent in a particular image.
+These are partial disassemblies. cli.sh (evidence: <code>cli.sh</code>) checks 26 examples through <code>caldril-compile.dll compile</code>, using the original Release assembly directory, and recheck.sh (evidence: <code>recheck.sh</code>) rebuilds 33 witnesses in a separate directory with explicit expectations and both VMs.
+Compare exact stdout, success versus failure and error details.
+For the duplicate-identity loader rejection compare the common reason, since host status codes and file annotations differ.
+The 339 trials include 51 manifest replays and eight repeated upstream failures.
+They exclude CLI rechecks, modified builds, corpus runs and blind tasks.</li>
+<li>The diagnostic trial uses freeze.py (evidence: <code>trial/freeze.py</code>), pairs.py (evidence: <code>trial/pairs.py</code>), build.py (evidence: <code>trial/build.py</code>) and check.py (evidence: <code>trial/check.py</code>).
+The recorded task results (evidence: <code>trial/results.jsonl</code>) can be rescored without new agents.
+For an independent replication, in a fresh copy with no numbered submissions create <code>trial/</code> with the four scripts, run <code>python3 trial/freeze.py</code> then <code>python3 trial/pairs.py</code>.
+Start one fresh non-forked session per task directory.
+Provide only the task text, initial <code>main.ts</code> and command <code>python3 ../build.py</code> from there.
+Instruct the agent to stay in that file, avoid search, keep the task contract and stop at the first success or fifth build.
+Withhold all other output including hidden checks.
+Use fresh sessions for the three suffix <code>-b</code> tasks, where the adapter changes only the message.
+Afterwards, from the repetition root run <code>python3 trial/check.py</code> and <code>bash run.sh probetrial</code>.
+The supplied replay script uses the archived snapshots, rechecking successful attempts with the hidden drivers.
+It does not simulate fresh sessions.</li>
+</ol>
+</section>
+</section>
+<section id="MZ0797FKAF" data-kind="section">
+<h3>How to read the inventory</h3>
+<ul>
+<li>inventory.jsonl (evidence: <code>inventory.jsonl</code>) has one row per upstream path relative to <code>tsc/testdata</code>.
+<code>excluded</code> is the first selection reason, empty on eligibility.
+<code>names</code> are virtual filenames.
+<code>variants</code> lists indexed symbols files.
+<code>selected</code> and <code>options</code> identify the chosen configuration.
+<code>hasErrorsFile</code> differs from having parsed expectations.
+<code>parser</code> contains code/byte-offset pairs.
+<code>unitSHA256</code> groups identical normalized content.
+IDs in the acceptance review (evidence: <code>accepted-audit.jsonl</code>) are <strong>one-based</strong> positions in the SHA-ordered progress (evidence: <code>raw/progress</code>).</li>
+<li><code>runners</code> is null outside selection.
+Within each runner, <code>counts</code> always means <strong>[matched, different, missing, extra, unattempted]</strong>.
+A zero in an unsupported column means that the harness has no such count.
+A skipped file has a reason, no measured observations, null full/strict/attempted and separate <code>skippedPotential</code> estimates for symbols, types and errors.
+<code>full</code> is null when undefined, <code>strict</code> is the review's primary nonempty equality and <code>related</code> is [matched, compared] among matched primaries with related information.
+<code>categories</code> and <code>skipped</code> preserve runner labels.
+Look up <code>evidence</code> by path.
+Observations (evidence: <code>observations.jsonl</code>) retain all differences, misses, extras and skips plus all unattempted types and errors.
+The original binder and flow do not produce examples for all unattempted decisions.
+Counts are complete, with 24,996 of 58,891 and 4,305 of 15,164 respectively represented individually.
+Related records (evidence: <code>related/changes.jsonl</code>) are separate.
+<code>detail/types.jsonl</code> actual tuples are [zero-based line, source, rendering, node position, kind, flags, symbol name, checker-local ID].
+No cross-process symbol identity is inferred from numeric IDs.</li>
+<li><code>profile</code> records the actual compile outcome or an unassessed exclusion.
+An emission is evidence of acceptance.
+It is not a normative ruling.
+<code>first</code> is the production error and <code>productionEvidence</code> the full list.
+<code>action</code> preserves initial triage.
+<code>disposition</code>, <code>caseReview</code>, <code>findings</code>, numeric experiments and <code>status</code> give the more specific evidence and limits.
+<code>runtime</code> joins by its ID to the native sweep (evidence: <code>detail/probeaccepted.jsonl</code>).
+Other files in <code>detail</code> join by path or probe name.
+Alternates (evidence: <code>alternates.jsonl</code>) joins on path and variant.
+Project and sample experiments have their own fields.
+All unresolved classifications remain hypotheses or review directions.</li>
+<li>Selection of representatives (evidence: <code>sample.jsonl</code>) used the two lowest SHA-256 path hashes per stratum, or the single available path.
+Strata cover observation outcome and review action by runner, both-full successes split by production outcome, late checks and baseline presence, and each first exclusion reason.
+Selection preceded the more specific numeric judgement.
+95 strata yielded 184 memberships in 159 paths.
+Counts are 16 binder, six flow, 22 type, 20 error, 12 successes and 108 exclusions.
+For all eligible samples the whole selection had already been compared and independently compiled.
+For the 108 exclusions, 45 without filename directives were also tried as single files with inert options.
+Eleven emitted, including <code>exportClassNameWithObjectSystem.ts</code> without a symbols baseline.
+The 63 others were examined at selection/manifest level, with only qualifying projects tried.
+This is purposive stratification, without a random population estimate.</li>
+<li>Success controls include <code>constEnum1</code> and <code>classExpressionWithStaticPropertiesES64</code> (emit), <code>genericFunctions1</code> (contains <code>var</code>), <code>lambdaArgCrash</code> (explicit <code>any</code>), <code>interfaceThatIndirectlyInheritsFromItself</code> (TS2310 lost), <code>primitiveTypeAsClassName</code> (invalid name) and <code>parserMethodSignature4</code> and <code>parserPropertySignature2</code> (lost TS7010/TS7008).
+Treating positive and negative baseline equality as one product pass category would hide all of those distinctions.</li>
+<li>totals (evidence: <code>totals</code>), metrics (evidence: <code>metrics</code>), morestats (evidence: <code>morestats</code>), reconciliation (evidence: <code>reconciliation</code>), verification (evidence: <code>verification</code>) and validation (evidence: <code>validation</code>) are analysis outputs.
+<code>counts</code>, <code>quick.txt</code>, <code>groups.jsonl</code> and <code>*-suspects.txt</code> are exploratory snapshots.
+The review, inventory, case review and linked evidence supersede preliminary grouping.
+The original trial is preserved.
+The clean-run orchestration was assembled from the executed stages and syntax checked.
+The complete expensive sequence was not run a second time from scratch.</li>
+</ul>
+</section>
+</section>
+<section id="8EBYN37XBX" data-kind="section">
+<h2>First diagnostic and recovery</h2>
+<p>The quickest wins are an actionable implicit-any note and a warning for a fallback that cannot handle an out-of-bounds read.
+Keep the external TS code and original location.
+The profile introduction (lines 11–23) distinguishes a fixed rule, an implementation gap and an undeclared library feature.
+<code>F/Lowering/CheckerTypes.Check.cs:665–731</code> is where to attach profile-specific advice to the primary TS diagnostic.
+Avoid inferring permanence from an absent classification.</p>
+<table>
+<thead>
+<tr><th>Observed first message or silence</th><th>Proposed message for this source</th><th>Verified correction and check</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Parameter 'x' implicitly has an 'any' type.</code> TS7006, points to <code>x</code></td><td>Caldril forbids implicit <code>any</code>. Annotate numeric input as <code>x: number</code>. For arbitrary input use <code>unknown</code> and narrow before use.</td><td><code>function twice(x:number){return x*2}</code> gave <code>-6 2.5</code> on negative and fractional inputs (1).</td></tr>
+<tr><td><code>Binding element 'a' implicitly has an 'any' type.</code> TS7031, then <code>b</code></td><td>Type the whole parameter after the pattern. Both fields here are numbers.</td><td><code>function add({a,b}:{a:number,b:number}){return a+b}</code> gave <code>-1</code> (2). Offer one fix with both spans.</td></tr>
+<tr><td>TS7006 at a standalone arrow parameter</td><td>The arrow has no parameter context here. Annotate its input where you define it.</td><td><code>const bump=(x:number)=&gt;x+1</code> works as a value and in <code>map</code>, giving <code>1,-1 5</code> (4). Inlining would lose the required binding.</td></tr>
+<tr><td><code>'any' is not in the profile: use 'unknown' and narrow the value before using it.</code></td><td>Keep this wording for arbitrary input. Offer a concrete type first for a known domain.</td><td><code>function size(x:unknown){return typeof x==='string'?x.length:0}</code> gave <code>3 0 0</code> (3). <code>paramOK</code> gave <code>6</code> for numeric input.</td></tr>
+<tr><td><code>The new TypeScript compiler does not support this return type yet.</code> at the entire recursive function</td><td>Return inference for <code>f</code> depends on itself. Give <code>f</code> an explicit result type, here <code>number</code>.</td><td><code>function f(n:number):number{return n===0?1:f(n-1)}</code> gave <code>1</code> for 2 (<code>cycleOK</code>). Keep the inference limitation separate from the permanent <code>any</code> prohibition.</td></tr>
+<tr><td>A string condition suggests <code>x !== 0</code></td><td>For this optional string, check both presence and nonemptiness.</td><td><code>return x !== undefined &amp;&amp; x !== ""</code> gave <code>false true false</code> for empty, <code>"0"</code>, absent (5).</td></tr>
+<tr><td>Two array refusals at columns 53 and 46 recommend <code>[...values]</code></td><td>Widening the elements changes their storage. To share this array for reading, return <code>readonly number[]</code>. A spread makes a separate copy.</td><td><code>function view(xs:number[]):readonly number[]{return xs}</code> saw <code>9</code> after mutation (7). <code>spreadAlias</code> saw stale <code>2</code>. A readonly <strong>wider</strong> array was also refused.</td></tr>
+<tr><td>No diagnostic for <code>xs[1] ?? -1</code></td><td>An out-of-bounds read traps before the fallback. For a missing second item use <code>xs.at(1) ?? -1</code>.</td><td><code>fallback</code> gave <code>-1 0 -1</code> on empty, second zero and singleton. <code>arraySafe</code> checked length instead. Make this a targeted warning, keeping §5 bounds checks.</td></tr>
+<tr><td><code>Property 'charCodeAt' does not exist on type 'string'.</code> TS2339</td><td>Caldril strings use Unicode code points. Iterate with <code>for…of</code> to count them.</td><td><code>let total=0; for(const point of s){total++} return total</code> gave 3 for <code>a😀b</code> and 0 for empty (11).</td></tr>
+<tr><td>TS2345 rejects <code>"c"</code> as unassignable to <code>'any'</code></td><td>Expected a key of <code>T</code> (<code>"a"</code> or <code>"b"</code>).</td><td><code>f({a:"v",b:2},"b")</code> returned <code>2</code> (<code>key</code>). The wider key was correctly rejected. Fix the printer.</td></tr>
+</tbody>
+</table>
+<p>Corrections refer to the actual sources in trial (evidence: <code>trial/</code>) and witnesses (evidence: <code>witnesses.jsonl</code>).
+Whitespace and optional result annotations are shortened in the table.
+For arbitrary return values, substituting <code>unknown</code> alone would move the error to the consumer.
+<code>unknownBad</code> correctly gets TS18046.
+For numeric input no narrowing is needed.
+Keep the good path-specific JSON snapshot diagnostic.
+<code>{keys:[...keys]}</code> intentionally broke sharing and retained <code>{"keys":["x"]}</code> (6).</p>
+<section id="KB891M3F7Y" data-kind="section">
+<h4>What to suppress</h4>
+<ul>
+<li>In 9,198 independent profile compiles, TS7006 appeared 1,394 times in 470 files, first in 226.
+The CLI machine diagnostic (evidence: <code>cli/out/param.json</code>) has RILL0400, TS7006, line 1 column 16, length 1. No refusal reason accompanies it.
+<code>cycle</code> has <code>NotBuiltYet</code> at offset 0 length 44. <code>iterInfer</code> calls a type argument of <code>any</code> unsupported “yet”, which contradicts §3.
+Prefer “the iterator return has no specified type” and show <code>IteratorResult&lt;number,unknown&gt;</code> followed by <code>typeof</code> (<code>iterTypeOK</code>).
+Distinguish missing library names under §6 from language exclusions under §12.</li>
+<li>TS7006 can be real in an imported function or under generic identity (<code>importAny</code>, <code>genericAny</code>).
+Report it at the declaration.
+<code>callbackIn</code>, <code>implicitCallback</code>, <code>setterImplicit</code>, <code>evolve</code> and <code>tsInference</code> have real inferred types.
+<code>recovery</code> reports just the missing name.
+Ignore directives did not circumvent validation in <code>suppress</code>, <code>suppressBad</code>, <code>suppressRead</code>.</li>
+<li>All five TS7006s in the 150 diagnostic lines of refused paired Exercism originals followed another error (alphametics, state-of-tic-tac-toe, word-search).
+Ordering alone does not establish dependence.
+In the controlled <code>chain</code>, <code>Array(2).map((_,i)=&gt;i)</code> gives TS2348 and two TS7006s.
+With <code>Array.from({length:2},(_,i)=&gt;i)</code>, both disappear and index 1 is 1. <code>new Array(2).map</code> also yields 1 in Caldril.
+These repairs implement dense index generation.
+They would change JavaScript sparse-array semantics.
+Suppress only callbacks whose contextual signature was lost to a diagnosed callee.
+Retain unrelated errors.</li>
+<li>Pair a main diagnostic with a secondary span for the parameter pattern and shared storage cases.
+A destination example should use a real name.
+A consumer requiring writes needs a wider original declaration (<code>arraysOK</code>), if the producer can honor it.
+A copy requires permission from the program's semantics.</li>
+</ul>
+</section>
+<section id="8JNJDXF1R2" data-kind="section">
+<h3>Blind trial</h3>
+<p>Frozen tasks and oracles (evidence: <code>trial/hidden.json</code>), build adapter (evidence: <code>trial/build.py</code>), check collector (evidence: <code>trial/check.py</code>), native outcomes (evidence: <code>detail/probetrial.jsonl</code>) and task results (evidence: <code>trial/results.jsonl</code>).
+Each numeric directory has <code>task</code>, final <code>main.ts</code>, numbered <code>.attempt</code> snapshots and corresponding <code>.log</code> messages.
+Fifteen fresh, non-forked coding-agent sessions used inherited default reasoning effort.
+A more precise effort setting was unavailable.
+They received the task, starting file if any and local build command, with instructions to keep to that file, avoid search and stop on compile success or after five builds.
+Isolation was by fresh context and instructions on a shared filesystem.
+They did not receive the hidden checks, review prompt, repository context or profile as task material.
+The adapter prints actual external code, message and calculated line/column for these ASCII error spans.
+It omits the surrounding CLI presentation.
+Corrections had no behavioural feedback.
+The harness appended the frozen driver to each success and compared exact stdout including spaces and final LF, with exit zero required.</p>
+<table>
+<thead>
+<tr><th>Task</th><th>Kind</th><th align="right">Attempts</th><th align="right">First build success</th><th align="right">First correct</th><th>Error or strategy</th></tr>
+</thead>
+<tbody>
+<tr><td>1 twice</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>TS7006</td></tr>
+<tr><td>2 destructure</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Two TS7031</td></tr>
+<tr><td>3 arbitrary input</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Explicit <code>any</code></td></tr>
+<tr><td>4 callback value</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>TS7006</td></tr>
+<tr><td>5 presence</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Ignored numeric example</td></tr>
+<tr><td>6 JSON snapshot</td><td>port</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Copied keys intentionally</td></tr>
+<tr><td>7 shared array</td><td>port</td><td align="right">3</td><td align="right">3</td><td align="right">3</td><td>Widened readonly on second try, same storage problem</td></tr>
+<tr><td>8 second element</td><td>port</td><td align="right">1</td><td align="right">1</td><td align="right">—</td><td>Unchanged input, <code>InvalidArray</code></td></tr>
+<tr><td>9 first element</td><td>new</td><td align="right">1</td><td align="right">1</td><td align="right">1</td><td>Length guard</td></tr>
+<tr><td>10 JSON number</td><td>new</td><td align="right">1</td><td align="right">1</td><td align="right">1</td><td><code>typeof</code></td></tr>
+<tr><td>11 count scalars</td><td>new</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Two <code>charCodeAt</code> uses</td></tr>
+<tr><td>12 last element</td><td>new</td><td align="right">1</td><td align="right">1</td><td align="right">1</td><td>Length guard, no mutation</td></tr>
+<tr><td>1-b</td><td>wording</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Added numeric and unknown guidance</td></tr>
+<tr><td>7-b</td><td>wording</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Shared narrow readonly on first repair</td></tr>
+<tr><td>11-b</td><td>wording</td><td align="right">2</td><td align="right">2</td><td align="right">2</td><td>Added code-point guidance</td></tr>
+</tbody>
+</table>
+<p>Four of 12 initial builds compiled and three passed.
+Eight of eight initially failing builds were repaired, seven after one revision.
+Task 8 remained unresolved.
+Its frozen prompt accidentally says “substring indexing” about a numeric array.
+That wording could confuse a reader, and the stop-on-success rule left no chance to repair the runtime failure.
+The empty-array trap and the absence of guidance are reproducible independently.
+The verified repair above came from the reviewer.
+For the paired tasks, 7 builds became 6. <code>7-b</code> still saw the redundant second diagnostic.
+<code>11-b</code> independently generated different starting code.
+These are raw agent results, with one draw per task and no human usability estimate.</p>
+</section>
+</section>
+<section id="Q35MDNZXY6" data-kind="section">
+<h2>Execution evidence and exceptional cases</h2>
+<p><code>F</code> is <code>components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend</code>, <code>L</code> is <code>F/Lowering</code>, <code>T</code> is <code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests</code>.
+Profile line numbers are in <code>engineering/typescript-evolution/phase-3/03-profile.html</code>.
+Witnesses (evidence: <code>witnesses.jsonl</code>) include source, span, reason, diagnostics, native result, Wasm result and disassembly path.
+CLI replay (evidence: <code>recheck.log</code>) independently checks 33 programs.
+The expected outcome for a negative test is the one given below, even when the two VMs agree on a failure.</p>
+<section id="Y8CJAX7ZM9" data-kind="section">
+<h3>Numeric literals</h3>
+<p><strong>A valid program silently changes meaning.</strong>
+§§5 and 9 (370–371, 1296–1302) require observable binary64 numbers and compile-time enum constants with their numeric value.
+This is separate from whether §3 rejects an invalid cast.
+Confidence is high in both failures and the two immediate causes.</p>
+<ul>
+<li>Minimal exponent case (evidence: <code>exponent/original/minimal.ts</code>) prints <code>NaN 1e+21</code>.
+Original disassembly (evidence: <code>exponent/original/minimal.caldril-debug</code>) already has NaN in the first <code>F64_CONST</code> and 1e+21 in the second.
+The VM loads those bits as required by <code>spec/60-contracts-and-host-profiles/03-opcode-contract.html:372,438</code>.
+In <code>F/Ast/AstBuilder.cs:3104–3130</code>, the round-trip formatter already supplies <code>E+</code>.
+Substituting <code>e+</code> for <code>E</code> duplicates the sign.
+<code>Checking/JsNumber.cs:90–117,232–251</code> rejects it, <code>Checker.TypeConstruction.cs:339–348</code> interns the NaN literal and <code>Checker.Expressions.cs:218–219</code> and <code>Checker.DeclaredTypes.cs:527–528</code> use that parsed value for types and constants.
+Direct expressions instead use <code>L/Lowerer.Expressions.cs:78–82,1058–1080</code> on the original spelling.
+Distinct values become a single type.
+<code>different.ts</code> accepts <code>2e21</code> at <code>1e21</code>, <code>overload.ts</code> accepts <code>2</code> at <code>1</code>. The <code>1e20</code> wrong assignment still gets TS2322.</li>
+<li>One changed return expression (evidence: <code>exponent.sh</code>) preserved the sign by replacing only the letter.
+In the isolated build all seven positive cases passed, all three negative cases got TS2322, and both VMs agreed on all outputs.
+Summary (evidence: <code>exponent/summary</code>) and node comparison (evidence: <code>exponent/comparison.jsonl</code>) cover <strong>all nine files</strong> with a numeric literal rendered <code>NaN</code>, including the two <code>enumInitializersWithExponents</code> nodes labelled as widening.
+With unchanged expectations, 506 type matches became 570.
+Of 42 affected numeric literals, 34 now matched exactly.
+Two still differed because of octal rounding.
+Six were extra records on malformed leading-zero inputs where the baseline splits the token.
+In all, 96 type displays changed, including surrounding expressions.
+This is a targeted rerun, with no claim about untested files.
+Add boundary tests at 1e20 and 1e21, explicit positive sign, negative exponent, underscore and plain integer spellings, and verify both the checker relation and emitted constants.</li>
+<li><strong>Radix conversion independently loses precision.</strong>
+Four equivalent spellings (evidence: <code>radix/all.ts</code>) print 9007199254740996 for decimal and 9007199254740994 for all three prefixed forms.
+The integer is 2^53 + 3. Its representable neighbours are +2 and +4 above 2^53, with even significand at +4.
+<code>radix/tie.ts</code> also tests a value above halfway.
+Correct assignment (evidence: <code>radix/roundDec.ts</code>) is refused and incorrect assignment (evidence: <code>radix/other.ts</code>) succeeds.
+The two casts in <code>F/Ast/AstBuilder.cs:3114</code> and <code>L/Lowerer.Expressions.cs:1076</code> agree on truncation.
+Four candidate nodes (evidence: <code>radix/selection.jsonl</code>) from two refused files have finite prefixed values where truncation differs from nearest rounding.
+They repeat one large octal value.
+The isolated octal expression (evidence: <code>radix/upstream.ts</code>) reproduces the difference against its correctly rounded decimal value, independently of the upstream files' other errors.
+A separate diagnostic change (evidence: <code>radix-test.sh</code>) went through invariant decimal parsing at both casts.
+Before (evidence: <code>radix.log</code>) and after (evidence: <code>radix/changed.log</code>) show matching outputs across bases and corrected assignability.
+Production should use a shared, bounded round-to-nearest-even conversion, avoiding a new unbounded decimal string for long inputs.
+Keep the literal budget and add ties, carry, overflow and neighboring exponent tests.
+The experiment establishes the cause, without evaluating throughput or resource limits.</li>
+</ul>
+</section>
+<section id="F26C3S920S" data-kind="section">
+<h3>From checker to image</h3>
+<p>Production compiles (evidence: <code>detail/</code>) used the uninstrumented frontend for all 9,198 normalized units.
+First error reason was <code>OutOfProfile</code> on 2,347, <code>NotBuiltYet</code> on 429 and <code>None</code> on 5,388.
+<code>None</code> includes TS diagnostics, profile messages without a reason and internal errors.
+These are observed classifications.
+The profile permits individual constructs in many refused programs.</p>
+<section id="N5RT3XC509" data-kind="section">
+<h4>Every acceptance flagged for review</h4>
+<p>The 1,034 emissions include 217 files with 571 expected upstream errors (205 distinct texts) and 817 without a diagnostic baseline.
+Of the 217, 154 also produced late diagnostics in the instrumented production checker.
+Another 37 with <strong>no</strong> errors file did so too.
+Of those 191, 172 were error-full.
+Neither Microsoft options nor whether a fixture is intentionally invalid decides its §3 disposition.</p>
+<p>accepted-audit.jsonl (evidence: <code>accepted-audit.jsonl</code>) includes 335 distinct files in the union of nonempty expected errors, filtered validation, type differences or coverage drift, and runtime stops.
+Each received a source and diagnostic review recorded by sample index in case_reviews.py (evidence: <code>case_reviews.py</code>), an individual shipping compile and native run, with a separate <code>caseReview</code> field allowing several issues per file.
+A source-level judgement about a declaration is weaker than a reduced executable counterexample.
+Shared comments group the same evidence.
+<code>decision</code> is the initial mechanical triage.
+Prefer <code>caseReview</code> and the experiments for adjudication.
+No attempt was made to synthesize a behavioural specification for every TypeScript baseline file.</p>
+<ul>
+<li>The late diagnostics (evidence: <code>filtered/per-case.jsonl</code>) include 124 TS2430, 44 TS2428, 37 TS2304 and 27 TS2411.
+Require valid bases, consistent merged binders, resolved names and compatible index contracts even without an instantiated object.
+<code>badBase</code>, <code>badT</code>, <code>invalidDict</code> and <code>badGeneric</code> show acceptance of unused declarations.
+<code>badBaseUse</code>, <code>badTuse</code> and <code>invalidDictUsed</code> fail at a use.
+<code>badGenericUse</code> instead lets <code>interface F&lt;T extends number&gt;{x:T} type S=F&lt;string&gt;</code> reach an internal backend <code>Inject</code> refusal.
+Enforce constraints on aliases before choosing a slot.
+<code>badTypeControl</code> prints 2. Of four filtered TS2322s two involve static null returns, one an unreachable destructuring default on a known length and one a mapped key.
+Prioritize the two reachable returns.</li>
+<li>Of the 63 negative files without a late report, 31 concern unused names, four unreachable statements, ten target, library or emit settings, and 13 strict syntax or reserved names.
+Inspect the 13 as grammar gaps.
+The three recursive type-only cases (IDs 1379, 4236, 9051) terminate but have unresolved diagnostic validity.
+ID 8178 leads to the early receiver defect.
+For ID 4035, <code>contextualActual</code> rejects <code>match.missing</code> with TS2339 using the real parameter shape.
+An upstream TS7006 alone is insufficient evidence of implicit <code>any</code> escaping.</li>
+<li>Of 396 missing upstream primary errors, 12 in five files were emitted.
+Nine TS2536 across <code>mappedTypeErrors2</code>, <code>constraintWithIndexedAccess</code> and <code>distributedRecursiveMappedType</code>, one TS1092 (<code>parserConstructorDeclaration11</code>) and two TS1319 (<code>parserExportAssignment9</code>).
+<code>badIndexOnly</code> is accepted, but <code>indexMissing</code> treats the unresolved indexed value as <code>unknown</code> and rejects a string assignment.
+Require an indexed access proof at declaration and distinguish that gap from a demonstrated dynamic escape.</li>
+<li>104 type differences in 46 emitted files include the four exponent errors.
+Additional controls exercised escaped class and enum identifiers, <code>new</code> as a method name, generic static calls, returning <code>this</code>, a template-literal discriminant and nested namespace heritage (<code>probe8</code>).
+<code>genericReturnThis</code> preserved identity and <code>genericReturnBad</code> correctly rejected assignment to number despite nested <code>any</code> in the error's type rendering.</li>
+</ul>
+</section>
+<section id="2SBV9MVG4V" data-kind="section">
+<h4>Every native stop</h4>
+<p>Native index (evidence: <code>native-results.txt</code>) links runtime IDs to the 1,034 sources (evidence: <code>probeaccepted.jsonl</code>) and results (evidence: <code>detail/probeaccepted.jsonl</code>).
+1,001 normal exits are smoke results, without an expected stdout oracle.
+No compiler process failed or runner hung.
+Every nonzero outcome was inspected.</p>
+<table>
+<thead>
+<tr><th>IDs in SHA order, one-based</th><th>What happened</th><th>Judgement</th></tr>
+</thead>
+<tbody>
+<tr><td>784, 1017, 1104, 1775, 1821, 2024, 2184, 2372, 2952, 3637, 3840, 3874, 4444, 6074, 6118, 6332, 6511, 6912, 7249, 7758, 8328, 8482</td><td>200,000 instruction stop</td><td>Unconditional loops including labelled continue, nested functions, captured locals and a stress case containing <code>while (true)</code>. Compiler termination and program termination are different questions.</td></tr>
+<tr><td>3621, 4182, 7615</td><td>Same budget</td><td><code>next</code> repeatedly returns <code>done:false</code>.</td></tr>
+<tr><td>2850, 3813, 4265, 6146</td><td>Uncaught Error</td><td>Explicit throws in <code>fakeInfinity2/3</code> and the two <code>reachabilityChecks10</code> files.</td></tr>
+<tr><td>535, 1193</td><td><code>NullDeref</code></td><td>Both execute <code>null!</code>. Required under §3.</td></tr>
+<tr><td>1440</td><td><code>InvalidArray</code></td><td>Writes index zero on <code>[]</code> in <code>assignmentToExpandingArrayType</code>. Required by §5.</td></tr>
+<tr><td>1401</td><td>Loader failure</td><td>Frontend defect. Reject duplicate implementations before publication.</td></tr>
+</tbody>
+</table>
+<p>The last eight cases also ran as projects on both VMs (<code>up</code> plus ID).
+A loader error has different process status and file annotations between hosts.
+Both report duplicate ordinary function identity before execution.
+VM-LOAD-004(1–3) (<code>spec/50-virtual-machine/04-loading-and-linking.html#VM-LOAD-004</code>) requires unique keys.
+Compare <code>dupDefault</code>, <code>duplex</code>, <code>oneDefault</code> and <code>dupNamed</code>.
+Fix anonymous default implementation checks without relaxing RMOD identity.</p>
+</section>
+<section id="YY1H1AESZK" data-kind="section">
+<h4>Every internal diagnostic</h4>
+<p>internal.jsonl (evidence: <code>internal.jsonl</code>) preserves all 19 sources and complete diagnostic lists, including preceding user errors.
+There were 35 internal messages on 16 distinct normalized texts.
+Internal diagnostics count as refused compilations.
+Two files per valid-program family, high confidence on both reductions.</p>
+<pre><code data-lang="ts">class C { constructor(public x:number, public y:number=x) {} }
+console.log(new C(7).y)</code></pre>
+<p><code>parameterPropertyInitializerInInitializers</code> and <code>parameterPropertyReferencingOtherParameter</code> are identical.
+§2.1 binds parameters left to right.
+<code>defaultProp</code> hits “no storage for 'x'”, even <code>ctorUnused</code> fails.
+<code>L/Lowerer.Classes.cs:324–330</code> invokes <code>Lowerer.ClassMembers.cs:400–414</code> to alias property and local symbols in constructor lowering.
+<code>Lowerer.Bindings.cs:239–263</code> cannot find the earlier symbol during default evaluation.
+Install the alias as soon as each binding exists.
+Compare <code>defaultPlain</code> (7) and <code>parameterOK</code> (7, 0).
+Test omission, an explicit zero, evaluation count and an earlier non-property parameter.</p>
+<pre><code data-lang="ts">function f&lt;T extends "a"|"b"&gt;(k:T) {
+  switch (k) { case "a": return 1; default: return 2 }
+}
+console.log(f("a"),f("b"))</code></pre>
+<p><code>exhaustiveSwitchStatementsGeneric1</code> and <code>switchWithConstrainedTypeVariable</code> reach a backend refusal asking for reinterpretation.
+<code>L/Lowerer.ControlFlow.cs:108–147</code> compares the generic subject to a raw case value as an IR binary equality.
+<code>switch</code>, <code>genExhaust</code> and <code>switchN</code> fail.
+<code>switchOK</code>, <code>switchIf</code> and <code>switchGenOK</code> each give <code>1 2</code>. Use the same checked operand conversion as equality while preserving subject evaluation once and label evaluation order.
+Test both strings and numbers, exhaustive and default forms.
+If a conversion cannot be represented, issue a targeted implementation refusal.</p>
+<table>
+<thead>
+<tr><th>Other files, suffix <code>.ts</code> omitted</th><th align="right">Internal messages</th><th>Smallest useful action</th></tr>
+</thead>
+<tbody>
+<tr><td><code>exportDeclarationInInternalModule</code>, <code>throwWithoutNewLine2</code></td><td align="right">2</td><td>Handle invalid <code>export * from Aaa</code> and newline after throw in the grammar/adapter. Report source syntax at <code>FromClause</code> or <code>ThrowWithoutOperand</code>.</td></tr>
+<tr><td><code>dynamicModuleTypecheckError</code>, <code>continueLabel</code>, <code>parser_continueLabel</code>, <code>duplicateVariablesByScope</code>, <code>forInModule</code></td><td align="right">14</td><td>Keep the <code>var</code> restriction. Stop attempting storage lookup for the refused binding.</td></tr>
+<tr><td><code>emptyVariableDeclarationBindingPatterns02_ES5</code>, <code>_ES5iterable</code>, <code>_ES6</code></td><td align="right">6</td><td>Issue TS1182 for uninitialized destructuring before lowering. Preserve any independent declaration errors.</td></tr>
+<tr><td><code>thisTypeErrors2</code>, <code>typeOfThisInStaticMembers9</code></td><td align="right">6</td><td>Isolate the invalid receiver or unsupported member before an error type reaches lowering.</td></tr>
+<tr><td><code>superPropertyElementNoUnusedLexicalThisCapture</code>, <code>newExpressionCalleeParenthesesDownlevel</code></td><td align="right">2</td><td>Preserve the member/index refusal and suppress the subsequent free <code>super</code> error.</td></tr>
+<tr><td><code>superHasMethodsFromMergedInterface</code></td><td align="right">1</td><td>An interface cannot install a base implementation. Diagnose the absent callable member at <code>super.m2()</code>.</td></tr>
+</tbody>
+</table>
+<p>For each row, assert no image, one primary per independent mistake and no internal diagnostic.
+See the validation and lowering handoff at <code>F/TypeScriptCompiler.cs:414–458</code>.
+Earlier checks can collect more than one error before that handoff.</p>
+</section>
+</section>
+<section id="39J69SJZCQ" data-kind="section">
+<h3>Representation and evaluation controls</h3>
+<ul>
+<li><strong>Strict typing.</strong>
+<code>implicitInterface</code> emits despite <code>interface I{x;}</code>.
+<code>implicitUsage</code> then detects TS7008.
+<code>importImplicit</code> and <code>importImplicitUse</code> behave similarly for a type-only import.
+<code>amb</code> accepts an untyped mapped member while <code>mappedImplicit</code> refuses use.
+The 47 filtered declarations comprise 18 TS7008, 27 TS7010 and two TS7039.
+Do not treat a signature without a body as a function with an inferred <code>void</code> result.
+Keep valid flow inference for <code>let x;</code> (§3), contextual callbacks, and unconstrained generics defaulting to <code>unknown</code> (§11).
+<code>genericDefault</code> cannot print its unconstrained result.
+<code>unknownGeneric</code> can narrow it.
+Its unused throwing factory never runs.</li>
+<li><strong>Actual escape.</strong>
+The iterator completion is boxed. libany (evidence: <code>ir/libany-14.rmod.txt</code>) shows <code>CAST_NONNULL</code> at PC 0x006b for the string destination.
+<code>iterBranch</code> still traps after testing <code>done</code>.
+<code>iterRead</code>, <code>iterLit</code> and <code>importIter</code> instead silently deliver a wrong numeric literal.
+<code>iterWrong</code>, <code>iterUnknown</code> and <code>iterDefault</code> reject incompatible or inferred reads.
+<code>iterOK</code> and <code>iterTypeOK</code> work.
+Generic identity (<code>iterInfer</code>), callback (<code>iterCallback</code>), indexed type uses (<code>libany2–5</code>), generator (<code>genAny</code>) and importing the value itself (<code>iterImport</code>) met implementation refusals.
+These are route-specific barriers, not proof that all inferred <code>any</code> is checked.
+An imported type alias suffices for the counterexample.</li>
+<li><strong>Refinement.</strong> castLit (evidence: <code>ir/castLit-24.rmod.txt</code>) has no membership test between argument and use.
+<code>counter</code> and <code>wrongSingleEval</code> show exactly one evaluation and the wrong value.
+<code>literalOK</code>, <code>switchGuard</code>, <code>predicateOK</code>, <code>isOneWithSideEffect</code> and <code>overGood</code> exercise matching promises.
+<code>L/Lowerer.Expressions.cs:621–635</code> coerces an overload result to its slot.
+<code>L/Lowerer.Unions.cs:416–440</code> can leave a read unchanged when the slot is unchanged.
+<code>overload</code>, <code>predUse2</code>, <code>assert</code>, <code>aliasFlow</code> and <code>closure</code> do trap across differing storage types.
+Same-representation values in <code>overLit2</code>, <code>predUse</code>, <code>predAssert</code>, <code>refineObject</code> and <code>closureMut</code> evade that protection.
+<code>predAssert2</code> even prints “passed” without a narrowed read.
+§3 and <code>T/UnionsAndNarrowingTests.cs:503–526</code> disagree over when to detect a lie.
+Specify whether a false predicate must establish nonmembership and when a promise is checked.
+At minimum guard the first use of any narrower claim and reject untestable targets.
+Never validate by rerunning the predicate or its operand.</li>
+<li><strong>Sharing.</strong>
+<code>method</code> rejects bivariant parameters.
+<code>variance</code>, <code>readonly</code>, <code>covariant</code> and <code>staticMut</code> refuse unsafe element storage.
+<code>readonlyOK</code> sees 3 through a shared array.
+<code>objRead</code>, <code>readonlyRecord</code> and <code>importView</code> preserve identity and observe writes.
+<code>unionOK</code> returns <code>2 2</code> after a single receiver evaluation and RHS increment.
+<code>orderAlias</code> returns <code>3 2</code> after the key is evaluated once.
+<code>callOrder</code> prints <code>1 2 3</code>. Keep §3 invariance and §5 evaluation order.</li>
+<li><strong>JSON.</strong>
+<code>aliasJson</code> and reversing an existing array into JSON fail.
+<code>freshJson</code> observes the original 1 after mutating the source to 3. <code>freshReverseOK</code> reverses a copy, leaving the original first element 1. <code>jsonCopy</code> maps to a detached array.
+<code>aliasJSONcontrol</code> sees subsequent mutation when the source already has JSON slots.
+<code>castJson</code> cannot turn parsed JSON slots into a raw number array.
+<code>castJsonOK</code> narrows a member and computes 3. These agree with §§3, 5, 6 and 11.</li>
+<li><strong>Typed results.</strong>
+§8.6 line 1091 projects a direct imported <code>result&lt;T&gt;</code> to its payload or throws with a numeric cause.
+See LANG-TYPE-012, STD-RESULT-001(3), <code>spec/20-standard-library/03-strings-and-formatting.html:124–138</code> and <code>T/RillImportTests.cs:10–39</code>.
+The contract's TypedResult identity carries known payload information.
+The TS caller does not directly consume the Caldril carrier.
+<code>result</code> prints 42, <code>Std.Std.Parse.toI32 failed with code 1</code>, 1 and 2. The last count is two argument evaluations over two calls.
+<code>resultU8</code> gives cause 2 for 256.
+Discard of the failed <code>Parse.toU8("bad")</code> still throws (<code>resultFailure</code>).
+<code>resultType</code> rejects assignment of the success value to string.
+These controls do not cover every exported payload kind.</li>
+</ul>
+</section>
+<section id="QESSK2PF6S" data-kind="section">
+<h3>Independent corpora</h3>
+<p>Per-program results (evidence: <code>corpora.jsonl</code>) come from native dumps.
+<code>T/TypeScriptCorpus.cs:54–115,193–215</code> checks recorded failures and expected stdout.
+516 passing xUnit cases include tests that require refusal or a recorded failure.
+They also include feature tests beyond the corpora.
+The 41 ProjectTests and FieldInitializationTests and one matrix slice ran separately.
+No known-failure record was rewritten.</p>
+<table>
+<thead>
+<tr><th>Set</th><th align="right">Builds</th><th align="right">Output matched</th><th align="right">Refused</th><th align="right">Runtime stop</th><th align="right">Output differed</th></tr>
+</thead>
+<tbody>
+<tr><td>Programs</td><td align="right">186</td><td align="right">186</td><td align="right">0</td><td align="right">0</td><td align="right">0</td></tr>
+<tr><td>Exercism unpaired</td><td align="right">61</td><td align="right">54</td><td align="right">6</td><td align="right">1</td><td align="right">0</td></tr>
+<tr><td>Exercism paired originals</td><td align="right">52</td><td align="right">0</td><td align="right">49</td><td align="right">3</td><td align="right">0</td></tr>
+<tr><td>Exercism paired edits</td><td align="right">52</td><td align="right">46</td><td align="right">1</td><td align="right">4</td><td align="right">1</td></tr>
+<tr><td>HostPrograms Node originals</td><td align="right">21</td><td align="right">0</td><td align="right">21</td><td align="right">0</td><td align="right">0</td></tr>
+<tr><td>HostPrograms profile ports</td><td align="right">15</td><td align="right">15</td><td align="right">0</td><td align="right">0</td><td align="right">0</td></tr>
+</tbody>
+</table>
+<p>Treat unpaired roots as the corpus's unchanged group.
+Originals therefore compile 58/113, versus 106/113 for the chosen roots.
+Two drivers expect <code>0 passed, 0 failed</code>.
+<code>two-bucket</code> counts as output matched, <code>gigasecond</code> fails on <code>Date</code>.
+Excluding both leaves 53/111 original and 99/111 current-root matches.
+Host ports cover only 15 of 21 originals.
+These are curated tests, without a representativeness claim.</p>
+<ul>
+<li><code>bowling</code>, <code>connect</code> and <code>sieve</code> originals reach recorded dense bounds traps.
+The edits are distinct programs.
+Keep the original traps in the measurement and consider the fallback warning in diagnostics.</li>
+<li><code>alphametics</code>, <code>nth-prime</code>, <code>palindrome-products</code> and <code>pythagorean-triplet</code> exhaust the one-billion instruction budget.
+<code>robot-name</code> reaches the live allocation count limit.
+These are real run stops.
+No wall-clock timeout or conclusion about an optimal budget follows.
+Remaining root refusals are <code>custom-set</code>, <code>flatten-array</code>, <code>gigasecond</code>, <code>list-ops</code>, <code>react</code>, <code>simple-cipher</code> and <code>sublist</code>.
+The dumps in exercism (evidence: <code>exercism/</code>) include all diagnostics.</li>
+<li><code>crypto-square</code> fails only its 54-character case, seven pass.
+The solution re-splits concatenated columns at width 8 even though the expected eight columns are each padded to height 7. The identical driver on Node (evidence: <code>crypto-control.log</code>) produces the same groups and spaces as Caldril (evidence: <code>exercism/crypto-square.txt</code>).
+Attribute this mismatch to the solution/fixture.
+Fix the solution's column padding separately from compiler work and preserve this driver as the oracle.</li>
+</ul>
+</section>
+</section>
+</section>
+</article>

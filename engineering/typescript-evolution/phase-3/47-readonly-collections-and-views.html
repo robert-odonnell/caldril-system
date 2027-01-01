@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Readonly collections and structural views</title>
+<article id="VZJ8HJFQ1P" data-kind="log">
+<h1>Readonly collections and structural views</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="1M73ZZ3FVM" data-kind="section">
+<h2>Collection and array identity</h2>
+<p>A readonly collection declaration contributes checker operations.
+Both declarations translate to the same instantiated Map or Set class from Caldril.TypeScript.Runtime.
+Keeping the type arguments exact lets a field, result or generic call cross a project boundary with the original table and its iteration order.
+A lookup through the readonly view sees mutations by the owning reference.</p>
+<p>For arrays of shapes, the checker compares member names, types, optionality and method kind.
+A readonly destination may add readonly qualifiers to the element's fields.
+The runtime shape key already uses the same slots for both views.
+Nested readonly array layers similarly share storage when their elements match.</p>
+</section>
+<section id="NHS3DRTCSS" data-kind="section">
+<h2>Optional methods</h2>
+<p>RMOD-IDENTITY-005(2) gives an optional method a presence-test slot followed by its call slot.
+Each implementing class or synthesized literal class supplies its own presence result.
+A present method uses ordinary bound-method and virtual dispatch.
+A missing implementation supplies a trapping call slot.
+An optional call tests the method before evaluating arguments.</p>
+</section>
+<section id="R3YETFYSPG" data-kind="section">
+<h2>Primitive brands</h2>
+<p>An intersection with required readonly marker fields carries the primitive.
+Marker fields have no storage.
+TypeScript checks values, arguments and results at their original branded types and permits explicit construction by assertion.
+A member read that asks for a marker value is diagnosed at the access.</p>
+<p>Writable structural fields retain their original checker types where the carrier erases a brand or a collection's readonly qualification.
+This includes function fields.
+For example, viewing a writable <code>() =&gt; Meters</code> field as <code>() =&gt; number</code> would allow a caller to replace it and return a plain number to its owner.</p>
+</section>
+<section id="H5TV3DEQGW" data-kind="section">
+<h2>Function results</h2>
+<p>A factory returning a class can expose the same result through a listed interface.
+The backend checks the module's conformance before moving the closure.
+The returned reference needs no allocation or adapter.</p>
+</section>
+<section id="JBAG42177J" data-kind="section">
+<h2>Tagged spread</h2>
+<p>For a leading spread of the destination union, an untouched discriminant selects the member to build.
+The compiler checks each override against the declared field in every member.
+Lowering evaluates the spread operand once, checks the shape and literal tag, copies its fields in that arm, then evaluates overrides in source order.</p>
+</section>
+<section id="NMQZW1NXYZ" data-kind="section">
+<h2>Corpus measurement</h2>
+<p>The standalone library-types branch takes the 120-program corpus from 104 to 107 matches with the checked-in output.
+The program sources and their output references are identical in the two measurements.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Result after the change</th></tr>
+</thead>
+<tbody>
+<tr><td>build-order</td><td>Matches. The graph includes nested readonly array views.</td></tr>
+<tr><td>grid-astar</td><td>Matches. Its search also captures nullable locals before assigning the start and goal.</td></tr>
+<tr><td>stack-vm</td><td>Matches. The instruction table is read through a readonly map.</td></tr>
+<tr><td>result-option</td><td>Lookup now infers the value type. The first refusal is a callback typed as returning <code>never</code> where a number result is required. Its current ABI has a void result.</td></tr>
+<tr><td>undo-buffer</td><td>Method presence and merged-command dispatch run. Redo eventually calls <code>pop()</code> on an empty array, which traps under section 5, Q2.</td></tr>
+<tr><td>unit-measures</td><td>The compiler carries quantities as numbers. The first refusal is storing a constrained generic function through a namespace import, under section 3.1.</td></tr>
+<tr><td>toy-typecheck</td><td>The readonly field array passes. A later parameter intersects a readonly discriminant with a writable one and the call fails the readonly-to-writable rule.</td></tr>
+<tr><td>di-container</td><td>The logger and clock factories pass. The next use changes a method to a function-typed property in a token's type argument.</td></tr>
+<tr><td>query-engine</td><td>The tagged spread passes. A separate table initializer assigns the writable array returned by <code>map</code> to a writable array with a different element type, under section 3.</td></tr>
+</tbody>
+</table>
+</section>
+</article>

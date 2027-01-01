@@ -1,0 +1,11 @@
+// A struct-typed (flattened) local in reference-capture mode, captured and reassigned.
+struct Pair(first: i32, second: i32);
+fn main() -> i32 {
+  let mut p = Pair(1, 2);
+  let swap = fn() -> void { p = Pair(p.second, p.first); };
+  swap();
+  p = Pair(p.first + 10, p.second);
+  @print_i32(p.first);
+  @print_i32(p.second);
+  return 0;
+}

@@ -1,0 +1,643 @@
+{
+  "repository": "caldril-system",
+  "about": "How this repository writes references and records. Proposed by agents or engineers with dry-run evidence; only accepted entries are applied by `kn ingest`. Decide with `kn conventions accept|reject ID`.",
+  "conventions": [
+    {
+      "id": "section:engineering/typescript-evolution/phase-3/03-profile.md~profile",
+      "type": "section",
+      "status": "accepted",
+      "path": "engineering/typescript-evolution/phase-3/03-profile.html",
+      "from": "profile",
+      "rationale": "caldril-system cites the TypeScript profile as \"the profile's section N\" (STD-DI-009) and \"profile §N\"",
+      "proposedBy": "engineer (agent)",
+      "proposedAt": "2026-12-12T23:15:08.531Z",
+      "decidedAt": "2026-12-12T23:15:12.895Z",
+      "evidence": {
+        "summary": "engineering/typescript-evolution/phase-3/03-profile.md has 22 numbered headings; of 262 `profile section`, `profile §` and named references in documents and code, 262 name one of them (12+ files), 0 name a number it does not have",
+        "declared": 22,
+        "changed": 0,
+        "references": 262,
+        "resolved": 262,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/typescript-gaps-2026-11.md": 92,
+          "engineering/caldril-language-proposal-2026-11/proposal.md": 25,
+          "engineering/typescript-carriers-design.md": 16,
+          "engineering/typescript-evolution/phase-3/46-profile-audit.md": 14,
+          "engineering/typescript-evolution/phase-3/60-profile-audit-2.md": 14,
+          "engineering/typescript-evolution/phase-3/31-program-corpus.md": 13,
+          "engineering/typescript-evolution/phase-3/03-profile.md": 9,
+          "engineering/typescript-evolution/phase-3/14-owner-decisions-2026-11-26.md": 7,
+          "engineering/typescript-evolution/phase-3/27-modules.md": 7,
+          "engineering/typescript-evolution/phase-3/38-classes-and-function-values.md": 6,
+          "engineering/typescript-evolution/phase-3/30-gap-sweep-expressions-and-statements.md": 5
+        },
+        "samples": [
+          "engineering/caldril-language-proposal-2026-11/proposal.md:253 “…- Note 52 (`52-never.md`), and the profile's section 3: \"An expression of type `never` is…” §3 → 3. Static typing rules",
+          "engineering/typescript-carriers-design.md:38 “…passes. [Approved sequence](typescript-gaps-2026-11.md) · [Profile §§2.1, 3 and 10](typescript-evolution/phase-3/03-pro…” §2.1 → 2.1 Functions declared in a block, and methods read as values",
+          "engineering/typescript-evolution/phase-3/03-profile.md:911 “…a module constant holds, §8.8). A selected extension's eligibility hook deci…” §8.8 → 8.8 What a compiler extension sees",
+          "engineering/typescript-evolution/phase-3/05b-checker-relater.md:127 “…s stricter than TypeScript in two places ([03](03-profile.md) section 3). Neither is…” §3 → 3. Static typing rules",
+          "engineering/typescript-evolution/phase-3/08-async.md:5 “…(profile [03](03-profile.md) §5 and P-2). Built in IR and tested without a front…” §5 → 5. Values",
+          "engineering/typescript-evolution/phase-3/10-arrays-and-strings.md:59 “…profile's code-point semantics on them (03-profile.md §5).…” §5 → 5. Values",
+          "engineering/typescript-evolution/phase-3/11-unions-and-nullability.md:107 “…This is the profile's §5 rule: identity for objects and value equality fo…” §5 → 5. Values",
+          "engineering/typescript-evolution/phase-3/14-owner-decisions-2026-11-26.md:4 “…es answers are written into the profile ([03](03-profile.md), section 3). The rest…” §3 → 3. Static typing rules"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias:CAP-=>VM-CAP-@engineering/decisions/ENG-2026-0003-capability-core.md",
+      "type": "alias",
+      "status": "rejected",
+      "from": "CAP-",
+      "to": "VM-CAP-",
+      "within": "engineering/decisions/ENG-2026-0003-capability-core.md",
+      "rationale": "The dry run resolves all three measured references in this decision, including the budgets citation CAP-006 to VM-CAP-006.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:19.121Z",
+      "decidedAt": "2026-12-10T03:09:08.681Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "of 3 unrecognised or unresolved `CAP-…` references in engineering/decisions/ENG-2026-0003-capability-core.md, 3 resolve as `VM-CAP-…`, 0 still name nothing",
+        "declared": 0,
+        "changed": 0,
+        "references": 3,
+        "resolved": 3,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0003-capability-core.md": 3
+        },
+        "samples": [
+          "engineering/decisions/ENG-2026-0003-capability-core.md:162 “(CAP-003/004). Spawn is intrinsic 97 (`@isolate_spawn_granted`), lowered to” CAP-003 → VM-CAP-003",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:164 “- **Budgets (CAP-006).** A `Budget` is a node in a tree mirroring spawning.” CAP-006 → VM-CAP-006",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:177 “- **Spawn authority (CAP-007).** Spawning requires the ambient Spawn grant” CAP-007 → VM-CAP-007"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias:DELEGATE-=>CONTRACT-DELEGATE-@engineering/decisions/ENG-2026-0003-capability-core.md",
+      "type": "alias",
+      "status": "rejected",
+      "from": "DELEGATE-",
+      "to": "CONTRACT-DELEGATE-",
+      "within": "engineering/decisions/ENG-2026-0003-capability-core.md",
+      "rationale": "The dry run resolves both measured references in this decision, including DELEGATE-002 to CONTRACT-DELEGATE-002.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:19.617Z",
+      "decidedAt": "2026-12-10T03:09:08.823Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "of 2 unrecognised or unresolved `DELEGATE-…` references in engineering/decisions/ENG-2026-0003-capability-core.md, 2 resolve as `CONTRACT-DELEGATE-…`, 0 still name nothing",
+        "declared": 0,
+        "changed": 0,
+        "references": 2,
+        "resolved": 2,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0003-capability-core.md": 2
+        },
+        "samples": [
+          "engineering/decisions/ENG-2026-0003-capability-core.md:131 “bytes never carry authority (DELEGATE-002).” DELEGATE-002 → CONTRACT-DELEGATE-002",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:137 “(DELEGATE-003). Table entries live as long as their isolate, so the generation” DELEGATE-003 → CONTRACT-DELEGATE-003"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias:HOST-=>CONTRACT-HOST-@engineering/decisions/ENG-2026-0003-capability-core.md",
+      "type": "alias",
+      "status": "rejected",
+      "from": "HOST-",
+      "to": "CONTRACT-HOST-",
+      "within": "engineering/decisions/ENG-2026-0003-capability-core.md",
+      "rationale": "The dry run resolves both measured references in this decision, including the startup citation HOST-002 to CONTRACT-HOST-002.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:19.759Z",
+      "decidedAt": "2026-12-10T03:09:08.962Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "of 2 unrecognised or unresolved `HOST-…` references in engineering/decisions/ENG-2026-0003-capability-core.md, 2 resolve as `CONTRACT-HOST-…`, 0 still name nothing",
+        "declared": 0,
+        "changed": 0,
+        "references": 2,
+        "resolved": 2,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0003-capability-core.md": 2
+        },
+        "samples": [
+          "engineering/decisions/ENG-2026-0003-capability-core.md:152 “before start (HOST-002). The default configuration grants nothing; `caldril-run`” HOST-002 → CONTRACT-HOST-002",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:251 “cross (HOST-003/004). Every function returns `rill_status`.” HOST-003 → CONTRACT-HOST-003"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias:RECOVERY-=>RDPG-RECOVERY-@rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf",
+      "type": "alias",
+      "status": "rejected",
+      "from": "RECOVERY-",
+      "to": "RDPG-RECOVERY-",
+      "within": "rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf",
+      "rationale": "The dry run resolves all three references in the fixture comment, including RECOVERY-018(4) to RDPG-RECOVERY-018(4) and the abbreviated continuation -021 to RDPG-RECOVERY-021.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:19.472Z",
+      "decidedAt": "2026-12-10T03:09:09.101Z",
+      "note": "a test fixture: its labels are the fixture's own, read by nothing",
+      "evidence": {
+        "summary": "of 3 unrecognised or unresolved `RECOVERY-…` references in rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf, 3 resolve as `RDPG-RECOVERY-…`, 0 still name nothing",
+        "declared": 0,
+        "changed": 0,
+        "references": 3,
+        "resolved": 3,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf": 3
+        },
+        "samples": [
+          "rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf:3 “// (RECOVERY-018(4)), and trial parses that nest (RECOVERY-020, -021).” RECOVERY-018(4) → RDPG-RECOVERY-018(4)",
+          "rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf:3 “// (RECOVERY-018(4)), and trial parses that nest (RECOVERY-020, -021).” RECOVERY-020 → RDPG-RECOVERY-020",
+          "rdpg/Rdpg.Core.Tests/Fixtures/operand-runtime.ebnf:3 “// (RECOVERY-018(4)), and trial parses that nest (RECOVERY-020, -021).” RECOVERY-021 → RDPG-RECOVERY-021"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias:SERVICE-=>CONTRACT-SERVICE-@engineering/decisions/ENG-2026-0003-capability-core.md",
+      "type": "alias",
+      "status": "rejected",
+      "from": "SERVICE-",
+      "to": "CONTRACT-SERVICE-",
+      "within": "engineering/decisions/ENG-2026-0003-capability-core.md",
+      "rationale": "D6 uses SERVICE-001, SERVICE-003 and SERVICE-004 for the numbered rules on world-service correlation, admission and protocol contracts. The unqualified SERVICE-004 lookup returned the distinct STD-IO-004 rule; D6's contract description matches CONTRACT-SERVICE-004.",
+      "proposedBy": "agent:gpt-6.2-sol (relationship investigation)",
+      "proposedAt": "2026-12-04T12:51:02.800Z",
+      "decidedAt": "2026-12-10T03:09:09.254Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "of 3 unrecognised or unresolved `SERVICE-…` references in engineering/decisions/ENG-2026-0003-capability-core.md, 3 resolve as `CONTRACT-SERVICE-…`, 0 still name nothing",
+        "declared": 0,
+        "changed": 0,
+        "references": 3,
+        "resolved": 3,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0003-capability-core.md": 3
+        },
+        "samples": [
+          "engineering/decisions/ENG-2026-0003-capability-core.md:207 “(SERVICE-001, open decision 5).” SERVICE-001 → CONTRACT-SERVICE-001",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:208 “- **Admission (SERVICE-003).** In order: service binding of this isolate” SERVICE-003 → CONTRACT-SERVICE-003",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:224 “- **Contracts (SERVICE-004).** `compiler/contracts/services/*.json` give kind,” SERVICE-004 → CONTRACT-SERVICE-004"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "class:heading:(?:Owner decisions, 2026-10-01 \\(second batch\\)|Decisions after the 2026-09-24 work|The owner's (?:answers|decisions) \\(2026-11-29\\))@engineering/**",
+      "type": "class",
+      "status": "rejected",
+      "path": "engineering/**",
+      "class": "decision",
+      "target": "heading",
+      "pattern": "(?:Owner decisions, 2026-10-01 \\(second batch\\)|Decisions after the 2026-09-24 work|The owner's (?:answers|decisions) \\(2026-11-29\\))",
+      "rationale": "The dry run changes four headings in four documents from explanation to decision. For example, caldril-native-syntax-opportunities.md:237 explicitly introduces items closed with the owner. The pattern selects recorded outcomes, not the similarly titled sections that ask for approval.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:18.874Z",
+      "decidedAt": "2026-12-10T03:09:15.320Z",
+      "note": "engineering/** is a log (kind log): its decision headings are records of the day, not decisions the store serves",
+      "evidence": {
+        "summary": "4 heading(s) or row(s) in 4+ document(s) become decision",
+        "declared": 0,
+        "changed": 4,
+        "references": 0,
+        "resolved": 0,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/caldril-native-syntax-opportunities.md": 1,
+          "engineering/spec-review-2026-09-30.md": 1,
+          "engineering/typescript-gaps-2026-11.md": 1
+        },
+        "samples": [
+          "engineering/caldril-native-syntax-opportunities.md:237 Decisions after the 2026-09-24 work: explanation → decision",
+          "engineering/spec-review-2026-09-30.md:225 Owner decisions, 2026-10-01 (second batch): explanation → decision",
+          "engineering/typescript-gaps-2026-11.md:723 The owner's decisions (2026-11-29): explanation → decision"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:D@engineering/decisions/ENG-2026-0015-host-defined-world-services.md~file",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0015-host-defined-world-services.md",
+      "prefix": "D",
+      "scope": "file",
+      "class": "decision",
+      "rationale": "The header cites ENG-2026-0015 D7, whose decision is declared as a D7 heading and keyed by heading slug rather than a standalone identifier.",
+      "proposedBy": "agent:gpt-6.2-sol (relationship investigation)",
+      "proposedAt": "2026-12-04T13:02:48.462Z",
+      "decidedAt": "2026-12-10T03:09:09.671Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 9 `D` records in 1 file(s) as decision; of 20 bare `D<n>` references in its scope (file), 20 resolve to it (1+ files), 0 to another `D` register nearer the citing file, 0 to nothing",
+        "declared": 9,
+        "changed": 0,
+        "references": 20,
+        "resolved": 20,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0015-host-defined-world-services.md": 20
+        },
+        "samples": [
+          "declares D1 at engineering/decisions/ENG-2026-0015-host-defined-world-services.md:51: D1. The ABI is the only extension boundary",
+          "declares D2 at engineering/decisions/ENG-2026-0015-host-defined-world-services.md:63: D2. Service kinds are open, with a reserved range",
+          "declares D3 at engineering/decisions/ENG-2026-0015-host-defined-world-services.md:78: D3. Contracts become registration data"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:D@engineering/decisions/ENG-2026-0028-host-natives.md",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0028-host-natives.md",
+      "prefix": "D",
+      "scope": "repository",
+      "class": "explanation",
+      "rationale": "natives.cpp refers to bare D14 in the stamped-class and Std.Map code. Its file header names ENG-2026-0028 and that decision document has the matching D14 heading.",
+      "proposedBy": "agent:gpt-6.2-sol (relationship investigation)",
+      "proposedAt": "2026-12-04T15:48:52.541Z",
+      "decidedAt": "2026-12-10T03:09:09.815Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 15 `D` records in 1 file(s) as explanation; of 484 bare `D<n>` references in its scope (repository), 479 resolve to it (12+ files), 0 to another `D` register nearer the citing file, 5 to nothing",
+        "declared": 15,
+        "changed": 0,
+        "references": 484,
+        "resolved": 479,
+        "resolvedElsewhere": 0,
+        "unresolved": 5,
+        "files": {
+          "engineering/decisions/ENG-2026-0020-lexical-grammars-and-generated-lexers.md": 58,
+          "engineering/decisions/ENG-2026-0015-host-defined-world-services.md": 29,
+          "engineering/decisions/ENG-2026-0036-program-wide-shape-identities.md": 29,
+          "engineering/decisions/ENG-2026-0021-rdpg-roslyn-source-generator.md": 25,
+          "engineering/decisions/ENG-2026-0067-typescript-project-exports.md": 20,
+          "engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md": 17,
+          "engineering/decisions/ENG-2026-0037-generic-class-bases.md": 14,
+          "engineering/decisions/ENG-2026-0093-vm-and-format-direction.md": 14,
+          "engineering/roadmap.md": 13
+        },
+        "samples": [
+          "declares D1 at engineering/decisions/ENG-2026-0028-host-natives.md:42: D1. The language form",
+          "declares D2 at engineering/decisions/ENG-2026-0028-host-natives.md:80: D2. RMOD: additive under version 6",
+          "declares D3 at engineering/decisions/ENG-2026-0028-host-natives.md:95: D3. Names for the host: exact type witnesses in the module (decision (a))",
+          "engineering/README.md:47 “…d intrinsic table](intrinsic-table-design.md) designs ENG-2026-0093's D4: one…” → D4: D4. The C API: `vm/include/caldril/caldril_native.h`",
+          "engineering/decisions/ENG-2026-0003-capability-core.md:42 “…### D1. The `Capability` value…” → D1: D1. The language form",
+          "engineering/decisions/ENG-2026-0015-host-defined-world-services.md:51 “…### D1. The ABI is the only extension boundary…” → D1: D1. The language form",
+          "engineering/decisions/ENG-2026-0019-portable-union-and-string-choice-contracts.md:52 “…### D1. Two new closed identity kinds…” → D1: D1. The language form"
+        ],
+        "unresolvedSamples": [
+          "D800 (engineering/typescript-evolution/phase-3/03-profile.md:532)",
+          "D800 (spec/20-standard-library/03-strings-and-formatting.md:102)"
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:D@engineering/decisions/ENG-2026-0028-host-natives.md~file",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0028-host-natives.md",
+      "prefix": "D",
+      "scope": "file",
+      "class": "decision",
+      "rationale": "The host-natives implementation cites D14 for stamped class and map witnesses, and the native header cites D13 for interface bases; the file header names ENG-2026-0028 as the governing record.",
+      "proposedBy": "agent:gpt-6.2-sol (relationship investigation)",
+      "proposedAt": "2026-12-04T18:00:16.610Z",
+      "decidedAt": "2026-12-10T03:09:09.942Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 15 `D` records in 1 file(s) as decision; of 8 bare `D<n>` references in its scope (file), 8 resolve to it (1+ files), 0 to another `D` register nearer the citing file, 0 to nothing",
+        "declared": 15,
+        "changed": 0,
+        "references": 8,
+        "resolved": 8,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0028-host-natives.md": 8
+        },
+        "samples": [
+          "declares D1 at engineering/decisions/ENG-2026-0028-host-natives.md:42: D1. The language form",
+          "declares D2 at engineering/decisions/ENG-2026-0028-host-natives.md:80: D2. RMOD: additive under version 6",
+          "declares D3 at engineering/decisions/ENG-2026-0028-host-natives.md:95: D3. Names for the host: exact type witnesses in the module (decision (a))"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:D@engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md~file",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md",
+      "prefix": "D",
+      "scope": "file",
+      "class": "decision",
+      "rationale": "D5 refers to D3 and D1 in the same decision record. A bare D3 lookup returned a different repository's mapping row, whereas the local D3 heading is The loader (one C++ implementation, native and WASM).",
+      "proposedBy": "agent:gpt-6.2-sol (relationship investigation)",
+      "proposedAt": "2026-12-04T18:07:02.177Z",
+      "decidedAt": "2026-12-10T03:09:10.075Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 5 `D` records in 1 file(s) as decision; of 12 bare `D<n>` references in its scope (file), 11 resolve to it (1+ files), 0 to another `D` register nearer the citing file, 1 to nothing",
+        "declared": 5,
+        "changed": 0,
+        "references": 12,
+        "resolved": 11,
+        "resolvedElsewhere": 0,
+        "unresolved": 1,
+        "files": {
+          "engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md": 11
+        },
+        "samples": [
+          "declares D1 at engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md:69: D1. Semantics",
+          "declares D2 at engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md:111: D2. RMOD and the verifiers",
+          "declares D3 at engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md:135: D3. The loader (one C++ implementation, native and WASM)"
+        ],
+        "unresolvedSamples": [
+          "D10 (engineering/decisions/ENG-2026-0035-interface-calls-on-a-raw-receiver.md:85)"
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:F@engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md~file",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md",
+      "prefix": "F",
+      "scope": "file",
+      "class": "observation",
+      "rationale": "The file-scoped dry run declares 14 findings and resolves all 18 local references, including the O3 row's citation to finding F3. Directory scope misbound unrelated labels, including a compiler transition step labeled F4.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:18.804Z",
+      "decidedAt": "2026-12-10T03:09:10.345Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 14 `F` records in 1 file(s) as observation; of 18 bare `F<n>` references in its scope (file), 18 resolve to it (1+ files), 0 to another `F` register nearer the citing file, 0 to nothing",
+        "declared": 14,
+        "changed": 0,
+        "references": 18,
+        "resolved": 18,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md": 18
+        },
+        "samples": [
+          "declares F1 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:346: F1 `StructuralHandler::equalsCell` and `hashCell` (`protocol_intrinsics.h:91-230`) call themselves for each record field…",
+          "declares F2 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:347: F2 Neither memoizes, so a record whose two fields are the same child is walked 2^depth times.",
+          "declares F3 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:349: F3"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:F@spec/40-compiler/25-caldril-lowering.md~file",
+      "type": "register",
+      "status": "rejected",
+      "path": "spec/40-compiler/25-caldril-lowering.html",
+      "prefix": "F",
+      "scope": "file",
+      "rationale": "The lowering chapter numbers its checked features F10-F12 in one table; F numbers elsewhere are in engineering logs, which are not linked.",
+      "proposedBy": "human",
+      "proposedAt": "2026-12-10T11:22:14.472Z",
+      "decidedAt": "2026-12-10T11:23:06.911Z",
+      "note": "owner, 2026-12-11: F32 in the same chapter is the IR float type, so a file-scoped F register turns it into a broken reference; the F10-F12 table is left as it is",
+      "evidence": {
+        "summary": "declares 3 `F` records in 1 file(s) as observation; of 1 bare `F<n>` references in its scope (file), 0 resolve to it (0+ files), 0 to another `F` register nearer the citing file, 1 to nothing",
+        "declared": 3,
+        "changed": 0,
+        "references": 1,
+        "resolved": 0,
+        "resolvedElsewhere": 0,
+        "unresolved": 1,
+        "files": {},
+        "samples": [
+          "declares F10 at spec/40-compiler/25-caldril-lowering.md:795: F10 Task contracts, worker capture and result storage, readiness and join",
+          "declares F11 at spec/40-compiler/25-caldril-lowering.md:796: F11 Rights, marker identity, pinned imports, native type witnesses and nominal token services",
+          "declares F12 at spec/40-compiler/25-caldril-lowering.md:797: F12 Exported aliases, structs, types, methods, tokens and pass styles with provider-pinned storage"
+        ],
+        "unresolvedSamples": [
+          "F32 (spec/40-compiler/25-caldril-lowering.md:300)"
+        ],
+        "warnings": [
+          "more references fail to resolve than resolve: the prefix may mean something else in much of the scope (narrow the scope)"
+        ]
+      }
+    },
+    {
+      "id": "register:O@engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md~directory",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md",
+      "prefix": "O",
+      "scope": "directory",
+      "class": "decision",
+      "rationale": "The dry run declares four records and resolves all 30 in-scope references: 26 in the metering record and four in ENG-2026-0093, which explicitly cites 'The C0 record (ENG-2026-0094), O1 to O4.' This leaves the fixture corpus's unrelated O labels alone.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:18.587Z",
+      "decidedAt": "2026-12-10T03:09:10.483Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 4 `O` records in 1 file(s) as decision; of 30 bare `O<n>` references in its scope (directory), 30 resolve to it (2+ files), 0 to another `O` register nearer the citing file, 0 to nothing",
+        "declared": 4,
+        "changed": 0,
+        "references": 30,
+        "resolved": 30,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md": 26,
+          "engineering/decisions/ENG-2026-0093-vm-and-format-direction.md": 4
+        },
+        "samples": [
+          "declares O1 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:364: O1 For `@equals_builtin` and `@hash_builtin` on records and structs, and for promotion (87, and 142, 168 and 172 under r…",
+          "declares O2 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:365: O2 `1 + ⌈L/16⌉`, `L` the isolate's live allocations at dispatch, and retire it through the lifecycle when the VM tests t…",
+          "declares O3 at engineering/decisions/ENG-2026-0094-c0-intrinsic-metering.md:366: O3 Six opcodes do work that grows with an operand: `STRING_CONST` (F3; `1 + A + B(len)`), `STR_EQ` (`1 + B(min(len(a), l…",
+          "engineering/decisions/ENG-2026-0093-vm-and-format-direction.md:59 “…- **The C0 record** (ENG-2026-0094), O1 to O4:…” → O1: O1 For `@equals_builtin` and `@hash_builtin` on records and structs, and for promotion (87…"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:Q@engineering/typescript-evolution/phase-3/03-profile.md~directory",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/typescript-evolution/phase-3/03-profile.html",
+      "prefix": "Q",
+      "scope": "directory",
+      "class": "decision",
+      "rationale": "The profile's question-and-answer table records six settled choices. The dry run resolves all 46 in-scope references; for example, 10-arrays-and-strings.md cites profile Q2 for out-of-bounds behavior and lands on that answer.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:18.492Z",
+      "decidedAt": "2026-12-10T03:09:10.629Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 6 `Q` records in 1 file(s) as decision; of 46 bare `Q<n>` references in its scope (directory), 46 resolve to it (12+ files), 0 to another `Q` register nearer the citing file, 0 to nothing",
+        "declared": 6,
+        "changed": 0,
+        "references": 46,
+        "resolved": 46,
+        "resolvedElsewhere": 0,
+        "unresolved": 0,
+        "files": {
+          "engineering/typescript-evolution/phase-3/03-profile.md": 10,
+          "engineering/typescript-evolution/phase-3/30-gap-sweep-classes-generics-async-and-types.md": 7,
+          "engineering/typescript-evolution/phase-3/60-profile-audit-2.md": 5,
+          "engineering/typescript-evolution/phase-3/10-arrays-and-strings.md": 3,
+          "engineering/typescript-evolution/phase-3/11-unions-and-nullability.md": 3,
+          "engineering/typescript-evolution/phase-3/07-exceptions.md": 2,
+          "engineering/typescript-evolution/phase-3/19-runtime-library-start.md": 2,
+          "engineering/typescript-evolution/phase-3/29-map-and-set.md": 2,
+          "engineering/typescript-evolution/phase-3/31-program-corpus.md": 2,
+          "engineering/typescript-evolution/phase-3/08-async.md": 1,
+          "engineering/typescript-evolution/phase-3/13-structural-object-types.md": 1,
+          "engineering/typescript-evolution/phase-3/14-owner-decisions-2026-11-26.md": 1
+        },
+        "samples": [
+          "declares Q1 at engineering/typescript-evolution/phase-3/03-profile.md:615: Q1 One absent value (section 5); there is nothing to distinguish",
+          "declares Q2 at engineering/typescript-evolution/phase-3/03-profile.md:616: Q2 Fails at run time; the element type stays `T` (`a[i]`, `s[i]`, `pop()` on an empty array). `at(i)` and `codePointAt(p…",
+          "declares Q3 at engineering/typescript-evolution/phase-3/03-profile.md:617: Q3 Trust user type predicates?",
+          "engineering/typescript-evolution/phase-3/07-exceptions.md:5 “…([03](03-profile.md) Q6/P-4 and P-3), in the frontend-agnostic backend (`Caldril.Backend`). Da…” → Q6: Q6 Program bugs (out-of-bounds read, failed `!` or `as`, call-depth or memory budget) stay…",
+          "engineering/typescript-evolution/phase-3/08-async.md:132 “…`Promise.any`, `Promise.resolve`/`reject`, async generators (profile Q4), and `===` on…” → Q4: Q4 Deferred. They can return over the VM's fibers, with `Symbol.iterator` as the hook.",
+          "engineering/typescript-evolution/phase-3/10-arrays-and-strings.md:46 “…(profile Q2, Q6; VM-TRAP-002). An index is never truncated: `a[1.5]` traps, and…” → Q2: Q2 Fails at run time; the element type stays `T` (`a[i]`, `s[i]`, `pop()` on an empty arra…",
+          "engineering/typescript-evolution/phase-3/11-unions-and-nullability.md:6 “…`, checked type predicates), §5 Conditions, Absence and Equality, and Q3.…” → Q3: Q3 Trust user type predicates?",
+          "engineering/typescript-evolution/phase-3/13-structural-object-types.md:228 “…declares `x`, and, if `x` is optional, the value is not absent (Q1). An undeclared key is…” → Q1: Q1 One absent value (section 5); there is nothing to distinguish",
+          "engineering/typescript-evolution/phase-3/14-owner-decisions-2026-11-26.md:265 “…- `a[i]`, `s[i]` and `pop()` on an empty array trap (profile Q2).…” → Q2: Q2 Fails at run time; the element type stays `T` (`a[i]`, `s[i]`, `pop()` on an empty arra…"
+        ],
+        "unresolvedSamples": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "register:W@engineering/threat-model.md~engineering/**",
+      "type": "register",
+      "status": "rejected",
+      "path": "engineering/threat-model.html",
+      "prefix": "W",
+      "scope": "engineering/**",
+      "class": "obligation",
+      "rationale": "The dry run declares 10 records and resolves 55 of 66 references across six engineering documents, including the roadmap's W9 citation to the threat model's compiler-bounds work. All 11 misses are W0, which names a separate WebAssembly option rather than a threat-model work item.",
+      "proposedBy": "agent:gpt-6.2-sol (investigation 6)",
+      "proposedAt": "2026-12-04T07:26:18.344Z",
+      "decidedAt": "2026-12-10T03:09:10.767Z",
+      "note": "engineering/** is a log (kind log): its local shorthand and tables were for the day they were written and are not read as knowledge",
+      "evidence": {
+        "summary": "declares 10 `W` records in 1 file(s) as obligation; of 66 bare `W<n>` references in its scope (engineering/**), 55 resolve to it (6+ files), 0 to another `W` register nearer the citing file, 11 to nothing",
+        "declared": 10,
+        "changed": 0,
+        "references": 66,
+        "resolved": 55,
+        "resolvedElsewhere": 0,
+        "unresolved": 11,
+        "files": {
+          "engineering/threat-model.md": 27,
+          "engineering/roadmap.md": 15,
+          "engineering/decisions/ENG-2026-0093-vm-and-format-direction.md": 9,
+          "engineering/vm-loader-hardening.md": 2,
+          "engineering/intrinsic-table-design.md": 1
+        },
+        "samples": [
+          "declares W1 at engineering/threat-model.md:173: W1 Merge `5aeff57a` (record equality and hashing without native recursion); give promotion and relocation the same walk;…",
+          "declares W2 at engineering/threat-model.md:174: W2 C0 after D4, including F14 call and fiber-spawn frame charges, aggregate copies and return-buffer scan visits, and th…",
+          "declares W3 at engineering/threat-model.md:175: W3 A standing fuzz campaign under the sanitizers, nightly, including an interpreter-directed mutator (valid modules with…",
+          "engineering/intrinsic-table-design.md:25 “…ilt yet: operand kinds at load (section 5, item 1; the threat model's W5: a call window is…” → W5: W5 Intrinsic operand kinds checked at load (D4)",
+          "engineering/roadmap.md:36 “…- **Hostile-input bounds for the TypeScript compiler** (W9 first half) are done (3e22b7e4); the W3 fuzz campaign exists.…” → W9: W9 Bound the TypeScript compiler against hostile source",
+          "engineering/vm-loader-hardening.md:155 “…## The interpreter-directed mutator and the nightly campaign (W3, 2026-12-02)…” → W3: W3 A standing fuzz campaign under the sanitizers, nightly, including an interpreter-direct…"
+        ],
+        "unresolvedSamples": [
+          "W0 (engineering/decisions/ENG-2026-0093-vm-and-format-direction.md:21)",
+          "W0 (engineering/decisions/ENG-2026-0093-vm-and-format-direction.md:40)",
+          "W0 (engineering/roadmap.md:233)",
+          "W0 (engineering/roadmap.md:94)",
+          "W0 (engineering/threat-model.md:138)"
+        ],
+        "warnings": []
+      }
+    }
+  ],
+  "for": {
+    "caldril-compiler": [
+      {
+        "id": "section:caldril-system:engineering/typescript-evolution/phase-3/03-profile.md~profile",
+        "type": "section",
+        "status": "accepted",
+        "path": "caldril-system:engineering/typescript-evolution/phase-3/03-profile.html",
+        "from": "profile",
+        "rationale": "caldril-compiler cites caldril-system's TypeScript profile as \"profile section N\" in diagnostics and comments; the profile is its only \"profile\"",
+        "proposedBy": "engineer (agent)",
+        "proposedAt": "2026-12-12T23:15:06.838Z",
+        "decidedAt": "2026-12-12T23:15:12.564Z",
+        "evidence": {
+          "summary": "caldril-system:engineering/typescript-evolution/phase-3/03-profile.md has 22 numbered headings; of 598 `profile section`, `profile §` and named references in documents and code, 598 name one of them (12+ files), 0 name a number it does not have",
+          "declared": 22,
+          "changed": 0,
+          "references": 598,
+          "resolved": 598,
+          "resolvedElsewhere": 0,
+          "unresolved": 0,
+          "files": {
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/CheckerTypes.Shapes.cs": 28,
+            "tests/Caldril.TypeScript.Frontend.Tests/ProjectExportTests.cs": 17,
+            "tests/Caldril.TypeScript.Frontend.Tests/LocalPatternTests.cs": 14,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Arrays.cs": 13,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ConstructorValues.cs": 13,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Generics.Values.cs": 13,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/ProfileCheck.cs": 13,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Collections.cs": 12,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Library.cs": 12,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Unions.cs": 12,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Expressions.cs": 11,
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/CheckerTypes.KeyedAccess.cs": 10
+          },
+          "samples": [
+            "src/csharp/Caldril.TypeScript.Frontend/docs/typescript-subset.md:52 “…class is known. The provider checks eligibility at run time (profile §8.6 and §8.8). |…” §8.6 → 8.6 Caldril modules seen from TypeScript",
+            "tests/Caldril.TypeScript.Frontend.Tests/Programs/README.md:5 “…| absence-guards | Profile §5 and LANG-TYPE-006(3). Both guards recognize the…” §5 → 5. Values",
+            "src/csharp/Caldril.Backend/Emission/FunctionEmitter.Unions.cs:202 “…// TypeScript's `===` and `!==` (profile section 5): null equals only…” §5 → 5. Values",
+            "src/csharp/Caldril.Backend/Emission/ModuleEmitter.Shapes.cs:271 “….Type.Name}' has no exported callable identity (03-profile.md section 8.7).\");…” §8.7 → 8.7 Other TypeScript projects",
+            "src/csharp/Caldril.Rmod.Assembler/Modules/CompilerExtensionContracts.cs:156 “…about by a source interface's eligibility slot (03-profile.md section 8.6).</summary>…” §8.6 → 8.6 Caldril modules seen from TypeScript",
+            "src/csharp/Caldril.TypeScript.Frontend/Ast/AstBuilder.cs:29 “…asses here have fixed layouts known statically (03-profile.md section 2).\";…” §2 → 2. Language surface",
+            "src/csharp/Caldril.TypeScript.Frontend/Checking/Checker.Flow.cs:702 “…// Profile §5 has one absent value under strict equality as we…” §5 → 5. Values",
+            "src/csharp/Caldril.TypeScript.Frontend/Checking/Relater.Profile.cs:1 “…ignability relation, ProfileAssignable (phase-3/03-profile.md section 3;…” §3 → 3. Static typing rules",
+            "src/csharp/Caldril.TypeScript.Frontend/Checking/Relater.cs:71 “…// The profile (03-profile.md section 3) is stricter than TypeScript: no method paramete…” §3 → 3. Static typing rules",
+            "src/csharp/Caldril.TypeScript.Frontend/Lowering/AstQueries.cs:91 “…class itself, as TypeScript types it (phase-3/03-profile.md, section 9).…” §9 → 9. Enums, static members and accessors"
+          ],
+          "unresolvedSamples": [],
+          "warnings": []
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: structural object types on a nominal VM</title>
+<article id="BKP8E9C4M2" data-kind="log">
+<h1>Phase 3: structural object types on a nominal VM</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>How TypeScript's structural object types are represented and executed on the Caldril VM, which has fixed layouts and nominal type ids.
+"Structural object types" here means object literals, interfaces, type literals, and the mapped and utility types that resolve to fixed members.</p>
+<p>It serves the profile (<a href="03-profile.html">03</a>):</p>
+<ul>
+<li>§1.4, stricter static typing;</li>
+<li>§2, object literals as fixed-shape objects, and interfaces;</li>
+<li>§4, spread and destructuring;</li>
+<li>§5, one absent value, and <code>===</code> as identity through structural views (P-1).</li>
+</ul>
+<p>It builds on <a href="09-generics.html">09</a>, <a href="10-arrays-and-strings.html">10</a> and <a href="11-unions-and-nullability.html">11</a>. Date: 2026-11-26.
+Draft for review; nothing is built.
+It is synthesized from three competing designs (§11).</p>
+<section id="CJAF4184KA" data-kind="section">
+<h2>1. Decision</h2>
+<ul>
+<li><strong>No view objects at run time.</strong>
+A value whose static type is an interface or object type is the raw handle of its instance.
+This holds in every position: locals, parameters, fields, array elements, union carriers and type arguments.
+<code>===</code>, <code>Map</code>/<code>Set</code> keys and <code>includes</code> are therefore handle identity everywhere (P-1), and there is nothing to unwrap.</li>
+<li><strong>Class types stay nominal.</strong>
+A class type accepts only that class and its subclasses.</li>
+<li><strong>Every other object type is a <em>shape</em>.</strong>
+It is lowered to a module-owned VM interface, its <strong>shape interface</strong>, keyed by a canonical, coarsened structure (§4).
+Types with the same key share one interface, so converting between them is a <code>MOV</code>.</li>
+<li><strong>Object literals are instances of synthesized <em>literal classes</em>,</strong> with fixed layouts in source key order.</li>
+<li><strong>Members are reached through interface dispatch only.</strong>
+Getters, setters and methods are itable slots, which the loader verifies and the VM checks at the call.
+<ul>
+<li><code>LD_FIELD</code> and <code>ST_FIELD</code> never touch a value whose class the VM has not fixed.</li>
+<li>A wrong conformance is therefore a trap, never a confused read.</li>
+</ul>
+</li>
+<li><strong>Conformance is decided at compile time,</strong> by a module-wide <em>conformance closure</em>, and recorded as ordinary <code>ITABLES</code> entries.
+<ul>
+<li>A structural conversion is a <code>MOV</code>.</li>
+<li>It is accepted only when every possible occupant of the source implements the target, and refused otherwise.</li>
+</ul>
+</li>
+<li><strong>Phase A runs on today's VM.</strong>
+It pays one transient interface box per binding and region.
+<ul>
+<li>One small VM extension, <strong>E1</strong>, removes that box.
+It should land before the slice is declared done.</li>
+<li><strong>E2</strong> gives shapes program-wide identity across modules.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="B10RSX6EVM" data-kind="section">
+<h2>2. The VM facts that decide it</h2>
+<table>
+<thead>
+<tr><th>Fact</th><th>Evidence</th><th>Consequence</th></tr>
+</thead>
+<tbody>
+<tr><td>A class's interfaces are nominal itables in its own dispatch table. The lookup reads only the exact class's table, never a base's.</td><td>VM-LAYOUT-008(2); <code>tryFindInterfaceDispatch</code>, <code>module_image.cpp:3662</code></td><td>Every class must list its base's shapes again.</td></tr>
+<tr><td>No module can add an itable to another module's class: later contributions must match the first.</td><td>VM-LOAD-009(5), "class dispatch tables conflict"</td><td>No retroactive conformance for imported classes.</td></tr>
+<tr><td>An interface's slot signatures come from the first itable that lists it; every later one must agree.</td><td><code>module_image.cpp</code>, "closed interface dispatch contract conflict"</td><td>Imported shapes may be listed on local classes, and the loader checks the agreement.</td></tr>
+<tr><td><code>CALL_IFACE</code> needs an <code>IfaceBox</code>, and its flags must be 0.</td><td>VM-VER-008(3); <code>CallIfaceHandler</code> in <code>call_ops.h</code></td><td>Phase A must box before dispatching (§6). E1 lifts this.</td></tr>
+<tr><td><code>MAKE_IFACE</code> allocates a box of two fields (target, itable index) and may collect. It returns the same handle for a source that is already a box at that interface.</td><td>VM-LAYOUT-007(1), -008(1); <code>object_ops.h</code>; <code>IfaceBoxLayout</code></td><td>A box that is kept costs an allocation and an identity.</td></tr>
+<tr><td><code>@cast(tid(object), box)</code> returns the target with no allocation. <code>TYPE_TEST</code>, and <code>CAST</code> to a class, unwrap boxes. <code>TYPE_TEST</code> to an interface allocates nothing. <code>@cast</code>/<code>@interface_of</code> to an interface allocate unless the source is already a box at that interface.</td><td><code>box_intrinsics.h</code>, <code>matchRuntimeType</code></td><td>Tests are free. Never cast to a shape interface on a success path.</td></tr>
+<tr><td><code>I32_EQ</code>, and the identity shape of <code>@equals_builtin</code>/<code>@hash_builtin</code>, compare handles.</td><td>STD-CORE-009; <code>protocol_intrinsics.h</code></td><td>A stored box would break P-1 in every generic collection.</td></tr>
+<tr><td><code>LD_FIELD</code>/<code>ST_FIELD</code> resolve the index against the object's own layout. Neither verifier checks the receiver's class.</td><td>VM-VER-008(4), VM-VAL-007(1); <code>verifier.cpp</code> checks register bounds only</td><td>A wrong-class field access is silent type confusion, so no layout-prefix tricks.</td></tr>
+<tr><td>Arrays are self-describing by element type id. <code>@array_append</code> traps when ids differ, and array <code>TYPE_TEST</code>/<code>CAST</code> compare ids exactly.</td><td>VM-LAYOUT-009(1); <code>array_intrinsics.h</code></td><td>Readonly array covariance is an arrays-slice decision (§9).</td></tr>
+<tr><td>A nominal type with no layout, dispatch entry or export gets runtime kind <code>Reference</code>.</td><td><code>module_image.cpp</code>, <code>classify</code></td><td>A test against an unlisted shape answers <code>false</code>; <code>MAKE_IFACE</code> traps.</td></tr>
+<tr><td>The new backend emits no itables (<code>AddClassMetadata</code> passes <code>[]</code>), and the IR has no interface kind.</td><td><code>Emission/ModuleEmitter.cs</code>; <code>Ir/ExecutableProgram.cs</code></td><td>All of it is new, and additive.</td></tr>
+<tr><td><code>IndirectCallEvidence(Interface, type, slot, signature)</code> exists, and the VM reads it.</td><td><code>FunctionBodyImage.cs</code>; <code>module_format.cpp</code></td><td>Interface calls carry checked evidence, which E1 relies on.</td></tr>
+<tr><td>Precedent: the frozen legacy TypeScript frontend lowers a TS interface with methods to a Caldril interface whose readonly properties become <code>__source_read_&lt;name&gt;</code> getter slots.</td><td><code>legacy TypeScriptElaborator.Inheritance.cs</code></td><td>Accessor slots through interface dispatch are already how TS properties reach Caldril.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="3AKB4S1N2R" data-kind="section">
+<h2>3. Representation</h2>
+<table>
+<thead>
+<tr><th>TS static type</th><th>IR</th><th>RMOD slot</th><th>At run time</th></tr>
+</thead>
+<tbody>
+<tr><td>class <code>C</code></td><td><code>IrType.Of(C)</code></td><td><code>C</code></td><td>an instance of <code>C</code> or a subclass</td></tr>
+<tr><td>interface, type literal, alias, inferred literal type, intersection, mapped or utility result with fixed keys, <code>Record&lt;"a" | "b", T&gt;</code></td><td><code>IrType.ShapeOf(s)</code> (new)</td><td><code>object</code>, or <code>object?</code> when nullable</td><td>the raw handle of any class whose itable lists shape interface <code>s</code></td></tr>
+<tr><td><code>{}</code>, <code>object</code></td><td><code>IrType.Object</code></td><td><code>object</code></td><td>any non-null value; no members</td></tr>
+<tr><td><code>Record&lt;string, T&gt;</code>, <code>{[k: string]: T}</code></td><td>the runtime library's <code>Dictionary&lt;T&gt;</code> class</td><td>that class</td><td>an insertion-ordered dictionary</td></tr>
+<tr><td>members plus an index signature; call signatures plus properties; a primitive used as a shape (<code>string</code> as <code>{length: number}</code>)</td><td>refused</td><td></td><td></td></tr>
+<tr><td>an old-compiler Caldril interface</td><td>its nominal interface</td><td>nominal</td><td>an <code>IfaceBox</code>, converted at the boundary (§10)</td></tr>
+<tr><td>a Caldril record or class from a linked module</td><td>its nominal type</td><td>nominal</td><td>the instance</td></tr>
+</tbody>
+</table>
+<p><strong>Literal classes.</strong></p>
+<ul>
+<li>
+<p>They are synthesized and private to the module, with no base.
+Each is a layout kind 1 heap object with every field's type recorded (RMOD-SECTIONS-007).</p>
+</li>
+<li>
+<p><strong>Fields</strong> are in carrier form (§4), in this order:</p>
+<ol>
+<li>the literal's written keys;</li>
+<li>the contextual shape's omitted optional members;</li>
+<li>any hidden members the closure adds (§5).</li>
+</ol>
+<p>All are zero-filled, which is the absent value (11 §1).
+<code>JSON.stringify</code> writes the members in field order (03 §5).</p>
+</li>
+<li>
+<p><strong>Sharing.</strong>
+Literals without methods share one class per (ordered names, carriers).</p>
+</li>
+<li>
+<p><strong>Methods.</strong>
+A literal with methods or accessors gets a class per site.</p>
+<ul>
+<li>Its methods are real methods whose receiver (local 0) is the instance, so <code>this</code> works.</li>
+<li>Captured bindings are hidden fields; they are cells when shared (CMP-SHARED-BINDINGS).</li>
+</ul>
+</li>
+</ul>
+<p><strong>Exact bindings.</strong></p>
+<ul>
+<li>A <code>const</code> or single-assignment binding initialized by a literal or <code>new C()</code> keeps its exact class.
+Construction fixes that class, so reads use <code>LD_FIELD</code>/<code>LD_FIELD64</code> directly.</li>
+<li>It converts only where it escapes into a shape-typed position.</li>
+</ul>
+</section>
+<section id="2CFRX2RDZX" data-kind="section">
+<h2>4. Shape interfaces</h2>
+<p><strong>Key.</strong>
+Members are sorted by name (UTF-8 ordinal).
+Each member is one of:</p>
+<ul>
+<li>a <strong>property</strong>, with its carrier:
+<ul>
+<li><code>f64</code> for <code>number</code>, <code>bool</code> for <code>boolean</code>, <code>string</code> for <code>string</code>;</li>
+<li><code>object?</code> for everything else: optional or nullable members, unions, classes, shapes, arrays and functions;</li>
+</ul>
+</li>
+<li>a <strong>method</strong>, with its arity, its parameter and result carriers, and an <em>optional</em> flag.</li>
+</ul>
+<p>Readonly and literal types are not in the key.
+<code>interface P {x: number}</code>, <code>{readonly x: number}</code> and <code>{x: 1}</code> are one interface; the checker keeps the differences (§5, §7).</p>
+<p>The coarse carriers are deliberate:</p>
+<ul>
+<li><code>{root: NodeImpl}</code> and <code>{root: Node}</code> share an interface, so most conversions are moves and accessors are shared;</li>
+<li>a coarse carrier is never trusted (see the reads below).</li>
+</ul>
+<p><strong>Identity.</strong>
+<code>Nominal(module, ["$shape"], name, 0)</code>, where <code>name</code> is the canonical key text, or <code>S</code> plus a base32 SHA-256 prefix when the text is long (O-12).
+The key is built in ordinal order and never iterates in hash order.</p>
+<p><strong>Slots,</strong> in key order:</p>
+<ul>
+<li>a property <code>x</code> has <code>get:x(): c</code>, then <code>set:x(v: c): void</code>;</li>
+<li>a method <code>m</code> has <code>m(p1..pn): r</code>;</li>
+<li>an optional method <code>m</code> has <code>has:m(): bool</code>, then <code>m</code>.</li>
+</ul>
+<p><strong>Implementations.</strong>
+These are the <code>ModuleInterfaceDispatch</code> entries in each class's <code>ModuleClassDispatchTable</code>.</p>
+<table>
+<thead>
+<tr><th>The class has</th><th>get / call</th><th>set</th></tr>
+</thead>
+<tbody>
+<tr><td>a field of the slot's carrier</td><td>an accessor (<code>LD_FIELD</code>/<code>LD_FIELD64</code>, <code>RET</code>), one per (class, field, carrier), shared by every shape</td><td>an accessor (<code>ST_FIELD</code>/<code>ST_FIELD64</code>)</td></tr>
+<tr><td>a field of a narrower type (<code>NodeImpl</code> behind <code>object?</code>)</td><td>the same accessor: widening is a move</td><td>a checked accessor: <code>CAST</code> to the field's type, then store</td></tr>
+<tr><td>a <code>number</code> or <code>boolean</code> field behind an <code>object?</code> member</td><td>a boxing accessor (<code>BOX_F64</code>, <code>BOX_BOOL</code>)</td><td>a checked unboxing accessor; storing the absent value traps</td></tr>
+<tr><td>a getter or setter</td><td>the getter, with its result injected if needed</td><td>the setter, with its argument checked</td></tr>
+<tr><td>a readonly field, or a getter only</td><td>the accessor</td><td>a trapping setter; §5 makes it unreachable, but the VM gets one anyway</td></tr>
+<tr><td>a method</td><td>the most-derived method, or an adapter that <code>CAST</code>s each coarsened parameter and injects the result</td><td></td></tr>
+<tr><td>a function-typed field, for a method member</td><td>an adapter that loads the closure and calls it with <code>CALL_CLOSURE</code></td><td></td></tr>
+<tr><td>nothing, for an optional member</td><td>an absent getter (<code>I32_CONST 0</code>); <code>has:m</code> returns false</td><td>hidden storage in a literal class (§5); otherwise the class does not conform</td></tr>
+<tr><td>a method, for a function-typed property</td><td>does not conform: it would allocate a bound closure</td><td></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Reads.</strong>
+A read of an <code>object?</code> member is <code>Narrow</code>ed (11 §2) to its static type: <code>CAST</code> for a class, <code>TYPE_TEST</code> for a shape, unbox for a number.</li>
+<li><strong>Derived classes</strong> repeat their base's shapes, as their vtables repeat their base's slots (§2, first row).</li>
+</ul>
+</section>
+<section id="GDZ1VS5HM3" data-kind="section">
+<h2>5. The conformance closure and conversion rules</h2>
+<ul>
+<li><strong>Occupants.</strong>
+The occupants of a class are that class and its subclasses.
+The occupants of a shape are every class that lists its interface.</li>
+<li><strong>Demanded shapes.</strong>
+These are:
+<ul>
+<li>conversion targets;</li>
+<li>narrowing and test targets;</li>
+<li>constraints at instantiation;</li>
+<li>shapes in exported signatures;</li>
+<li>common-member shapes of union reads (§8);</li>
+<li>obligations of imported shapes (§10).</li>
+</ul>
+</li>
+<li><strong>Listing rule.</strong>
+Local class <code>K</code> lists demanded shape <code>S</code> iff two things hold: the checker's relation gives <code>K ≤ S</code> under the profile rules below, and every slot has an implementation from §4.</li>
+<li><strong>Conversion rule.</strong>
+This covers assignment, argument, return, field or element store, constraint satisfaction, and conversions induced through function types or readonly arrays.
+A conversion <code>S → T</code> between different keys is accepted iff every occupant of <code>S</code> lists <code>T</code>:
+<ol>
+<li><code>S</code> is a local class: list <code>T</code> on it and its local subclasses.
+If <code>S</code> is exported, <code>T</code> joins its contract (§10).</li>
+<li><code>S</code> is a foreign class: accepted only if its dispatch table already lists <code>T</code>.</li>
+<li><code>S</code> is a closed shape, owned here and reachable from no export or import: add <code>T</code> to every occupant.</li>
+<li><code>S</code> is an exported shape owned here: add <code>T</code> to local occupants and record it as an <em>obligation</em> of <code>S</code> (§10, O-4).</li>
+<li><code>S</code> is an imported shape: accepted only if its contract lists <code>T</code> as an obligation, or the keys are equal.</li>
+<li>A fresh literal is built directly as <code>T</code>'s literal class.</li>
+<li>A narrowing target <code>T</code> is added to every local class assignable to <code>T</code>.</li>
+</ol>
+</li>
+<li><strong>Fixed point.</strong>
+The closure is a monotone fixed point over local classes × demanded shapes, with a monotone set of exposed types.
+It is sorted in ordinal order throughout, so the image is deterministic.</li>
+<li><strong>Non-transitivity.</strong>
+TypeScript's assignability is not transitive with optional members: <code>K ≤ S</code> and <code>S ≤ T</code> do not give <code>K ≤ T</code>. The closure finds an occupant of <code>S</code> that cannot list <code>T</code> and refuses the conversion, naming that occupant.
+TypeScript is unsound there, and the profile refuses (03 §1.4).</li>
+</ul>
+<p><strong>Profile rules,</strong> stricter than TypeScript where it is unsound:</p>
+<ul>
+<li><strong>R1.</strong>
+Class types are nominal.
+Refused: a literal or an unrelated class used as class type <code>C</code>, and <code>implements SomeClass</code>.
+<ul>
+<li>Exception (O-3): a fresh literal contextually typed by a Caldril <em>record</em> from a linked module is built through that record's constructor.</li>
+</ul>
+</li>
+<li><strong>R2.</strong>
+Primitives are not shapes.</li>
+<li><strong>R3.</strong>
+Mutable members are invariant and readonly members covariant; readonly → mutable is refused.</li>
+<li><strong>R4.</strong>
+A user class that lacks a <em>writable</em> optional member of <code>T</code> cannot become a <code>T</code>, because no property is ever added at run time.
+A literal class can: it gets hidden storage.</li>
+<li><strong>R5.</strong>
+Assignability to a union of shapes by discriminant decomposition is refused; the value must be assignable to one member.</li>
+<li><strong>R6.</strong>
+Spreading a type that has methods, or an index signature, is refused (03 §4).</li>
+<li><strong>R7.</strong>
+Open generic shapes, with members typed by a type parameter, are refused in Phase A (§9).</li>
+<li><strong>R8.</strong>
+A run-time test of a shape is a conformance test.
+It answers for classes compiled knowing the shape.
+This is documented.</li>
+</ul>
+</section>
+<section id="CNZ6KQQYCP" data-kind="section">
+<h2>6. Operations and cost</h2>
+<table>
+<thead>
+<tr><th>Source</th><th>Lowering</th><th>Allocation</th></tr>
+</thead>
+<tbody>
+<tr><td><code>{x: 1, y: 2}</code></td><td><code>CONST_TID L</code>; <code>NEW_OBJ_TID</code>; <code>ST_FIELD64</code> per member, in source order</td><td>1</td></tr>
+<tr><td>exact <code>o.x</code>, <code>o.x = v</code></td><td><code>LD_FIELD</code>/<code>LD_FIELD64</code>, <code>ST_FIELD</code>/<code>ST_FIELD64</code></td><td>0</td></tr>
+<tr><td>shape <code>s.x</code>, Phase A</td><td>Once per (binding, region): <code>CONST_TID I</code>, then <code>MAKE_IFACE b, s, rI</code>. Each access: <code>CALL_IFACE argc=1, b, flags=0, get:x</code>, with <code>IndirectCallEvidence(Interface, I, slot, sig)</code>.</td><td>one 2-field box per region; one frame per access</td></tr>
+<tr><td>shape <code>s.x</code>, with E1</td><td><code>CALL_IFACE argc=1, s, flags=1, get:x</code></td><td>0; one frame (none with E3)</td></tr>
+<tr><td><code>s.x = v</code>, <code>s.m(a)</code>, <code>s.m?.(a)</code></td><td>the <code>set:x</code> slot, the <code>m</code> slot, or <code>has:m</code> then <code>m</code></td><td>as above</td></tr>
+<tr><td>class, literal or shape → shape</td><td><code>MOV</code></td><td>0</td></tr>
+<tr><td>into an array, a union, <code>unknown</code> or a type argument</td><td><code>MOV</code>: the value is already <code>object</code></td><td>0</td></tr>
+<tr><td><code>a === b</code></td><td><code>I32_EQ</code>, after 11 §4's identity-first rule</td><td>0</td></tr>
+<tr><td><code>x instanceof C</code></td><td><code>TYPE_TEST(C)</code> on the handle</td><td>0</td></tr>
+<tr><td><code>HasType(x, T)</code></td><td><code>TYPE_TEST(I_T)</code></td><td>0</td></tr>
+<tr><td>narrowing to <code>T</code> (<code>as</code>, a predicate)</td><td><code>TYPE_TEST(I_T)</code>. On false, <code>@cast(tid(I_T), x)</code> raises the hard <code>TypeMismatch</code>, which names the shape. The value is unchanged.</td><td>0</td></tr>
+<tr><td><code>{...a, x: 1}</code>, rest <code>{a, ...r}</code></td><td>getters read left to right (a missing member does not override), then <code>NEW_OBJ_TID</code> of the result's literal class</td><td>1</td></tr>
+<tr><td><code>const {x, y = 0} = s</code></td><td>getters; a default is <code>Conditional(IsNull(t), d, Narrow(t))</code></td><td>0</td></tr>
+<tr><td><code>o[k]</code> with <code>k: "a" | "b"</code></td><td>a string switch over the static members' getters</td><td>0</td></tr>
+<tr><td>an old-compiler interface value, in / out</td><td><code>@cast(tid(object), v)</code> / <code>MAKE_IFACE</code></td><td>0 / 1</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Loops.</strong>
+<code>for (const s of shapes) total += s.area()</code> costs one element read and one <code>CALL_IFACE</code> per element.
+Phase A adds one box per iteration.</li>
+<li><strong>The Phase A box</strong> stays in one local.
+It never reaches storage, an argument, <code>===</code> or a capture.
+Async lowering spills the raw handle and boxes again after the <code>await</code>.</li>
+</ul>
+</section>
+<section id="C3EMT2JG0R" data-kind="section">
+<h2>7. Optional members, absence, readonly, freshness</h2>
+<ul>
+<li><strong>Absence.</strong>
+<ul>
+<li>An optional member's carrier is <code>object?</code>, and absence is the null handle; omitted members are zero-filled.</li>
+<li><code>=== undefined</code>, <code>??</code>, <code>?.</code> and defaults follow 11 §5.</li>
+<li>An optional <code>number</code> holds the VM's f64 box, as in the unions slice.</li>
+</ul>
+</li>
+<li><strong><code>"x" in o</code></strong> on a declared member means two things: the object's class lists a shape that declares <code>x</code>, and, if <code>x</code> is optional, the member is present (CMP-OWNERSHIP-003).
+An undeclared key is refused as reflection.</li>
+<li><strong>Readonly</strong> is static.
+<ul>
+<li>The checker refuses writes, and R3 refuses readonly → mutable.</li>
+<li>A setter whose source is readonly or a getter-only property traps, should any module ever reach it.</li>
+</ul>
+</li>
+<li><strong>Covariant writes</strong> never reach storage unchecked: setters and adapters <code>CAST</code> or unbox a coarse value first.</li>
+<li><strong>Freshness.</strong>
+Excess-property errors are the ported checker's, with upstream codes.
+Freshness decides only the layout:
+<ul>
+<li>a fresh literal under contextual shape <code>T</code> is <code>T</code>'s literal class;</li>
+<li>under a union of shapes, it is the member that the checker's discriminated contextual type selects.</li>
+</ul>
+</li>
+<li><strong>Non-fresh values</strong> convert by reference, and their extra members stay invisible through the shape.
+<code>JSON.stringify</code> would have to print them, as Node prints every own property, so the compiler refuses a view that could hide one (03 §5).</li>
+</ul>
+</section>
+<section id="X92BJV9V0R" data-kind="section">
+<h2>8. Unions, narrowing, <code>instanceof</code></h2>
+<ul>
+<li><strong>The carrier.</strong>
+A shape in a union is a reference in the <code>object</code> carrier (11 §1).
+<ul>
+<li><code>Inject</code> is a <code>MOV</code>.</li>
+<li><code>HasType(u, S)</code> is <code>TYPE_TEST(I_S)</code>.</li>
+<li><code>Narrow(u, S)</code> is §6's checked narrowing.</li>
+</ul>
+</li>
+<li><strong>Reads on an unnarrowed union</strong> (deferred in 11 §7) are an implicit conversion to the <strong>common-member shape</strong> the checker computes.
+For example, <code>s.kind</code> on <code>Circle | Square</code> reads through <code>{kind: string}</code>.
+Every occupant of each member therefore lists it (§5).</li>
+<li><strong>Discriminants.</strong>
+<code>u.kind === "circle"</code> reads <code>kind</code> through the common-member shape and compares the string.
+In the narrowed region, reads use <code>Narrow(u, Circle)</code> (11 §5.3).
+<ul>
+<li>The test must read the value, because literal types are not in keys: a <code>TYPE_TEST</code> alone would accept an object that implements both members.</li>
+</ul>
+</li>
+<li><strong><code>instanceof</code></strong> is <code>TYPE_TEST(C)</code> on the raw handle; the narrowed reads use <code>CAST</code>.</li>
+<li><strong>Folding.</strong>
+A test against a local, unexported shape that no class lists folds to <code>false</code>.
+Its runtime kind is <code>Reference</code> (§2), so the VM would also answer <code>false</code>.</li>
+</ul>
+</section>
+<section id="FTW6RXZK6J" data-kind="section">
+<h2>9. Generics and arrays</h2>
+<ul>
+<li><strong>A shape is never a VM type argument.</strong>
+It erases to <code>object</code>, as unions do (LANG-SHARED-002(3), 11 §6).
+<ul>
+<li><code>Array&lt;P&gt;</code> is <code>array&lt;object&gt;</code>.</li>
+<li><code>Map&lt;P, V&gt;</code> keys by instance under <code>@equals_builtin</code> at <code>object</code> (STD-CORE-009).</li>
+<li>Nothing is boxed, so library code unwraps nothing.</li>
+</ul>
+</li>
+<li><strong>Constraints.</strong>
+<code>T extends Shape</code> is <code>Reinterpret(x, object)</code> (09 §5.9), then dispatch through <code>I_Shape</code>.
+<ul>
+<li>No hidden witness parameter is needed: the VM's dispatch is the witness.</li>
+<li><code>f&lt;C&gt;</code> with a local <code>C</code> adds <code>I_Shape</code> to <code>C</code> (§5, rule 1).
+A foreign <code>C</code> must already list it.</li>
+</ul>
+</li>
+<li><strong>Generic classes</strong> list a closed shape only if no member's carrier depends on their parameters, because itables are uniform across instantiations (CMP-GENERICS-014(2)).
+So <code>Cell&lt;number&gt;</code> used as <code>{value: number}</code> is refused in Phase A.</li>
+<li><strong>Generic shapes</strong> (<code>Box&lt;T&gt;</code> inside a template) are refused in Phase A (R7).
+Step 7 adds them as interface type templates with itable recipes (CMP-GENERICS-016(2)), which the VM merges program-wide (VM-GEN-001(2)).</li>
+<li><strong>Arrays.</strong>
+<ul>
+<li><code>P[]</code> holds raw handles, and reading <code>xs[i]</code> as <code>P</code> needs nothing.</li>
+<li><code>ReadonlyArray&lt;P&gt; → ReadonlyArray&lt;Q&gt;</code> between shapes is a <code>MOV</code> under §5.</li>
+<li><code>Circle[] → readonly Shape[]</code> is the same open problem as <code>Dog[] → readonly Animal[]</code>.
+The array keeps element id <code>Circle</code>, so a later <code>@array_append</code> into an <code>array&lt;object&gt;</code> traps, and a checked narrowing to <code>readonly Shape[]</code> fails.</li>
+<li>It is refused until the arrays slice decides (O-7).
+The fix-it is <code>xs.map(x =&gt; x)</code>.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="EMVP6M42VX" data-kind="section">
+<h2>10. Separate compilation</h2>
+<ul>
+<li><strong>The closed world is the RMOD module.</strong>
+The closure sees this module's classes only, so a project should compile to one module (O-5).</li>
+<li><strong>Exports.</strong>
+<ul>
+<li>Every shape reachable from the export surface is an exported <code>Interface</code>, with one <code>ExportedMethod</code> per slot (<code>InterfaceSlot = k</code>).</li>
+<li>An exported class lists its shapes in its descriptor's <code>Interfaces</code>.
+<code>InterfaceConformanceWitness.Derive</code> publishes them (RMOD-CONFORMANCE-001, VM-LOAD-014), and fingerprints pin them (VM-LOAD-008).</li>
+<li><strong>Obligations (O-4).</strong>
+An exported shape <code>S</code> lists, in its descriptor's <code>Interfaces</code>, every shape <code>T</code> this module converts <code>S</code> into.
+<ul>
+<li>An importer that lists <code>S</code> on a class lists the obligations too, or refuses the conversion to <code>S</code> and names the obligation.</li>
+<li>No extra rebuilds: a body change already forces dependents to rebuild (RMOD-DEPENDENCY-001(4)).</li>
+<li>The loader does not enforce obligations.
+An occupant from another producer that lacks <code>T</code> traps <code>TypeMismatch</code> at its first access as <code>T</code>, which is fail-safe.</li>
+</ul>
+</li>
+<li><strong>Signatures.</strong>
+Until E2, an exported signature names <code>object</code> where its TS type is a shape.
+A contract may differ from its body only by unions and string choices (RMOD-IDENTITY-003(4), VM-LOAD-010(2)).
+Until then, TS-level declarations travel beside the RMOD (O-13).</li>
+</ul>
+</li>
+<li><strong>Imports.</strong>
+<ul>
+<li>A linked module's type maps to that module's exported interface by key, including anonymous shapes in its signatures.
+A local shape with the same key reuses it.</li>
+<li>Imported shapes are listed on local classes as needed.
+The loader checks that every contributor's slot signatures agree.</li>
+</ul>
+</li>
+<li><strong>Foreign classes</strong> conform only to what their dispatch tables list (VM-LOAD-009(5)).
+An imported class used as a shape it does not list is refused; E4 is the later path.</li>
+<li><strong>Old-compiler Caldril interfaces</strong> keep boxed values.
+<ul>
+<li>One IR node, <code>ForeignInterface.In/Out</code>, converts them: <code>@cast(tid(object))</code> on entry (results, field reads, callback parameters), and <code>MAKE_IFACE</code> on exit.</li>
+<li>A local class that implements an imported Caldril interface lists it nominally.</li>
+</ul>
+</li>
+<li><strong>Equal shapes from two TS modules</strong> are two interfaces until E2.
+A value of one used as the other is refused unless its class lists both.</li>
+</ul>
+</section>
+<section id="GCGCHYHE8G" data-kind="section">
+<h2>11. Rejected alternatives</h2>
+<p>Three designs were judged against the spec and the code.
+This one is design 3, with grafts from the other two:</p>
+<ul>
+<li><strong>from design 1:</strong> per-site literal classes with real methods, exact-binding field access, <code>has:m</code> slots, the canonical-key discipline, generic shapes as interface templates, and fixing the exported ABI once (E2 timing);</li>
+<li><strong>from design 2:</strong> hoisting per binding and region, common-member reads, checked covariant writes, in-place field slots (E3), directories from export descriptors (E4), and "a method never satisfies a function-typed property".</li>
+</ul>
+<table>
+<thead>
+<tr><th>Alternative</th><th>Why not</th></tr>
+</thead>
+<tbody>
+<tr><td><code>IfaceBox</code> views in typed slots, erased in arrays, unions and type arguments (design 1)</td><td>Two representations of one type, with a conversion at every boundary. Conversions, re-boxing and coarser-carrier thunks allocate. P-1 holds only if every path unwraps. Crossing modules needs forwarders, which need a new layout kind, identity roots in <code>@equals_builtin</code>/<code>@hash_builtin</code>, and an <code>@identity</code> on every <code>===</code>, <code>instanceof</code> and cast: one missed path is a silent wrong answer. Constrained templates need hidden witness parameters in their exported ABI. <code>TYPE_TEST</code> alone for discriminants trusts literal types that string carriers cannot check.</td></tr>
+<tr><td>A view value kind in registers, with witness ids in the high half and loader-synthesized witnesses (design 2)</td><td>The best run-time model, but nothing lands without a large VM change. It needs a new value kind and verifier rules, two opcodes, <code>MEMBERS</code> and <code>WITNESS_REQUESTS</code> sections, a protocol <code>TYPES</code> kind, a C++ structural matcher identical on native and WASM, isolate-local tables built lazily, and <code>CallFrame</code> result boxing. It has the VM match by member name, which RMOD-CONFORMANCE-001(3) rules out for producers.</td></tr>
+<tr><td>Adapter or forwarder objects</td><td>Identity is lost, and every identity path must unwrap.</td></tr>
+<tr><td>Copy on assignment</td><td>Breaks aliasing and identity. Readonly constrains the view, not the object.</td></tr>
+<tr><td>Layout-prefix width subtyping</td><td><code>LD_FIELD</code>'s receiver is unchecked (§2), so a mismatch reads a reference as <code>f64</code> or forges a handle.</td></tr>
+<tr><td>Hidden classes or dictionaries</td><td>Dynamic shapes and lookup by name, which the profile excludes (§1.3).</td></tr>
+<tr><td>Inline caches on plain references</td><td>Mutable per-instruction state in code that isolate threads share.</td></tr>
+<tr><td>A run-time check on every structural conversion</td><td>A test per <code>MOV</code> for no safety gain: dispatch already traps.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="RKRPPTTB69" data-kind="section">
+<h2>12. IR and RMOD mechanics</h2>
+<p><strong>IR (<code>Ir/Shapes.cs</code>),</strong> additive, like the other slices (09 §8):</p>
+<ul>
+<li><strong>Type.</strong>
+<code>IrTypeKind.Shape</code> at the end of the enum, <code>IrType.ShapeOf(s)</code>, and <code>Shape</code> added to <code>IsReference</code>, which also sets the arrays' reference flag (10 §7).
+It is emitted as an <code>object</code>/<code>object?</code> slot.</li>
+<li><strong>Program.</strong>
+<code>ExecutableProgram.Shapes</code>: <code>IrShape(DebugName, Members, Origin)</code>.
+<ul>
+<li>Each member is <code>IrShapeMember(Name, Kind, Carrier, Parameters)</code>, where <code>Kind</code> is <code>Property</code>, <code>Method</code> or <code>OptionalMethod</code>.</li>
+<li><code>Origin</code> is local, or imported with the exporter's identity and fingerprint.</li>
+</ul>
+</li>
+<li><strong>Classes.</strong>
+<code>IrClass.IsLiteral</code>, and <code>IrClass.Conformances: IrConformance(Shape, SlotFunctions)</code>.
+Accessors and adapters are ordinary <code>IrFunction</code>s.</li>
+<li><strong>Nodes.</strong>
+<ul>
+<li><code>ShapeGet</code>, <code>ShapeCall</code> and <code>ShapeHas</code> expressions (target, shape, member), and a <code>ShapeSet</code> statement;</li>
+<li><code>HasType</code> and <code>Narrow</code> accept shape members;</li>
+<li><code>ForeignInterface(Value, Direction, Interface)</code>.</li>
+</ul>
+</li>
+<li><strong>Stable IR.</strong>
+The IR is the same before and after E1; only emission changes.</li>
+</ul>
+<p><strong>Emission:</strong></p>
+<ul>
+<li><code>AddClassMetadata</code> fills <code>ModuleClassDispatchTable.Interfaces</code>, today <code>[]</code>, with one <code>ModuleInterfaceDispatch(I, signatures, targets)</code> per conformance, repeating the base's entries.</li>
+<li>Shape interfaces are <code>TYPES</code> nominal identities.
+Imported ones get type imports pinned by fingerprint (<code>ModuleEmitter.ImportType</code>).</li>
+<li>Every <code>CALL_IFACE</code> carries <code>IndirectCallEvidence(Interface, I, slot, signature)</code>.</li>
+<li>Phase A caches one box per (local, shape) until the local is reassigned.</li>
+<li>Exports and obligations go through <code>ExportedTypeDescriptor.Interfaces</code>; witnesses come from <code>InterfaceConformanceWitness.Derive</code>.</li>
+<li>Phase A adds no section, schema, opcode or intrinsic.</li>
+</ul>
+</section>
+<section id="VH5MKYXJPP" data-kind="section">
+<h2>13. VM changes</h2>
+<p>Each needs a decision record, and conformance tests on native and WASM.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Change</th><th>Amends</th><th>For</th></tr>
+</thead>
+<tbody>
+<tr><td>E1</td><td><code>CALL_IFACE</code> with <code>flags = 1</code> takes a raw class receiver; a box is unwrapped. The loader takes the interface from the site's Interface evidence. The handler resolves it with <code>tryFindInterfaceDispatch</code> and traps <code>TypeMismatch</code> when the class lists none. <code>flags = 0</code> is unchanged.</td><td>VM-VER-008(3), VM-EXEC-006(1) and (4), CONTRACT-OPCODES</td><td>Removes Phase A's box. Small.</td></tr>
+<tr><td>E2</td><td>An unowned shape identity in <code>TYPES</code> (a new kind and a schema rule), interned program-wide like tuples (RMOD-IDENTITY-004, VM-LOAD-011). Its runtime kind is <code>Interface</code>, and its slot signatures are fixed by the identity, not by the first contributor. A contract may name it where the body names <code>object</code>.</td><td>new RMOD-IDENTITY rule, VM-LOAD-010(2), VM-LOAD-008</td><td>Equal shapes across modules; structural contracts.</td></tr>
+<tr><td>E3 (optional)</td><td>An itable target that names a field slot of the class. <code>CALL_IFACE</code> completes it in place, without a frame. The loader checks the field's carrier against the slot.</td><td>dispatch target kinds, VM-LAYOUT-008, VM-EXEC-006</td><td>Performance; needed by E4.</td></tr>
+<tr><td>E4 (optional, Phase C)</td><td>Loader-derived conformance for foreign classes. From each class's verified export descriptor and each E2 shape the program names, the loader adds itable entries where names and carriers match. It runs eagerly at load, deterministically, under a budget (VM-GEN-004).</td><td>a new VM-LOAD rule; revisits RMOD-CONFORMANCE-001(3)</td><td>Imported records and runtime-library classes used as shapes.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>VM-internal option:</strong> sort each class's itables by interface id for a binary search, which helps E1 when classes list many shapes.</li>
+<li><strong>Gap that stays:</strong> 11 §8 (no hard trap with a chosen code).
+Narrowing failures use <code>@cast</code> on the failure path instead.</li>
+<li><strong>Not needed:</strong> any change to <code>IfaceBox</code>, <code>I32_EQ</code>, <code>@equals_builtin</code>, <code>@hash_builtin</code>, the collector or the union carrier.</li>
+</ul>
+</section>
+<section id="2549Z70JS4" data-kind="section">
+<h2>14. Phased plan</h2>
+<ol>
+<li><strong>Spike, with no VM change.</strong>
+<ul>
+<li>One literal class, one shape interface with accessors, and the hoisted box with <code>CALL_IFACE</code>.</li>
+<li>P-1 through <code>Map</code>, arrays and unions.</li>
+<li>Confirm the loader accepts an unexported <code>$shape</code> interface in <code>ITABLES</code> and in <code>CONST_TID</code>, and the <code>Reference</code> kind of an unlisted shape.</li>
+</ul>
+</li>
+<li><strong>Phase A core.</strong>
+<ul>
+<li>IR, keys, literal classes (fields only), accessors, and the closure for local classes and closed shapes.</li>
+<li>Conversions, <code>===</code>, <code>instanceof</code>, union tests and narrowing, absence, the readonly rules, spread and destructuring.</li>
+<li>Witnesses against Node, native and WASM.</li>
+</ul>
+</li>
+<li><strong>E1.</strong>
+Decision record; then the handler, the verifier and both readers.
+Emission switches to <code>flags = 1</code>.</li>
+<li><strong>The wider surface.</strong>
+Literal methods with <code>this</code>, accessors, optional methods, function-typed members, discriminants, <code>in</code>, common-member reads, constraints, and indexing by a finite key union.</li>
+<li><strong>Modules.</strong>
+Exported shapes and obligations, imported shapes, Caldril interop (<code>ForeignInterface</code>, records built from fresh literals), conformance witnesses.</li>
+<li><strong>E2,</strong> before the first TypeScript library module exports a shape, so the exported ABI changes once.</li>
+<li><strong>Later.</strong>
+Generic shapes as interface templates; E3; the decision on E4.</li>
+</ol>
+</section>
+<section id="XA3QPM7GM1" data-kind="section">
+<h2>15. Decisions for the owner</h2>
+<p>See the <code>owner_decisions</code> list returned with this note.
+In short:</p>
+<ul>
+<li>approve the model;</li>
+<li>E1 now, and E2 before the first exported shape;</li>
+<li>the profile rules R1 to R8;</li>
+<li>obligations, or refusal, for exported shapes;</li>
+<li>one module per project;</li>
+<li>readonly array covariance;</li>
+<li>naming, and the E4 path.</li>
+</ul>
+</section>
+<section id="5BDZSB24GE" data-kind="section">
+<h2>16. Evidence to produce</h2>
+<ul>
+<li><strong>Node witnesses, native = WASM:</strong>
+<ul>
+<li>identity through every conversion and collection;</li>
+<li>class-to-shape conversions with overrides and subclasses;</li>
+<li>mutually assignable shapes;</li>
+<li>optional members and absence;</li>
+<li>spread order and JSON key order;</li>
+<li>discriminant, <code>in</code> and <code>instanceof</code> narrowing;</li>
+<li><code>T extends Shape</code>;</li>
+<li>a shape crossing modules;</li>
+<li>a Caldril interface round trip.</li>
+</ul>
+</li>
+<li><strong>A refusal test</strong> for each of R1 to R8.</li>
+<li><strong>A P-1 matrix</strong> over every carrier pair: local, field, array element, union, type argument, capture, and across an <code>await</code>.</li>
+</ul>
+</section>
+</article>

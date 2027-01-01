@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Caldril's TypeScript in brief</title>
+<article id="KJVK2DM20N" data-kind="log">
+<section id="8Y0BB9FC44" data-kind="section">
+<h1>Caldril's TypeScript in brief</h1>
+<p>TypeScript is compiled directly to the Caldril virtual machine.
+There is no JavaScript engine underneath it, so where the two runtimes differ, a program gets Caldril's behaviour.
+The differences below cover the cases programs commonly hit.
+The full rules, and the reason for each, are in the Caldril TypeScript <a href="03-profile.html">profile document</a>.</p>
+<p>Types decide how values are stored.
+After checking TypeScript, the compiler checks every program against the Caldril profile before generating code.
+Each refusal says whether the profile excludes the construct or the compiler cannot build it yet.
+Most refusals name the fix.
+Analysis can still show declarations, references and types in a refused program.</p>
+<section id="GHJJGYHGA7" data-kind="section">
+<h2>Refused at compile time</h2>
+<p><strong>1. <code>any</code>.</strong>
+Use <code>unknown</code> and narrow it.</p>
+<pre><code data-lang="ts">function size(x: any): number { return x.length; }                 // bad
+function size(x: unknown): number {                                  // good
+  return typeof x === "string" ? x.length : 0;
+}</code></pre>
+<p><strong>2. Truthiness on numbers and strings.</strong>
+Conditions take booleans.</p>
+<pre><code data-lang="ts">if (count &amp;&amp; name) { }                                               // bad
+if (count !== 0 &amp;&amp; name !== "") { }                                  // good</code></pre>
+<p>A nullable object may still be tested directly: <code>if (o)</code> means <code>o</code> is not null.</p>
+<p><strong>3. <code>==</code> and <code>!=</code>.</strong>
+Use <code>===</code> and <code>!==</code>.</p>
+<p><strong>4. <code>var</code>.</strong>
+Use <code>let</code> or <code>const</code>.</p>
+<p><strong>5. Indexing an object with a <code>string</code>.</strong>
+The key must be a literal or a union of member names.
+For open keys, use a <code>Record</code> or a <code>Map</code>.</p>
+<pre><code data-lang="ts">function get(k: string): number { return o[k]; }                     // bad
+function get(k: "a" | "b"): number { return o[k]; }                  // good
+const r: Record&lt;string, number&gt; = { a: 1, b: 2 };                    // good</code></pre>
+<p><strong>6. Adding or deleting properties.</strong>
+Objects have fixed layouts.
+Declare the member as optional, or use a <code>Map</code>.</p>
+<pre><code data-lang="ts">delete o.a;                                                          // bad
+o.a = undefined;   // with o: { a?: number; ... }                    // good</code></pre>
+<p><strong>7. A lookalike object where a class is expected.</strong>
+Class types are nominal.
+Interfaces and type literals stay structural.</p>
+<pre><code data-lang="ts">function len(p: Point): number { ... }   len({ x: 3, y: 4 });        // bad
+function len(p: PointLike): number { ... }  len({ x: 3, y: 4 });     // good (interface PointLike)</code></pre>
+<p><strong>8. A <code>Dog[]</code> passed as an <code>Animal[]</code>.</strong>
+Arrays are invariant in their element type.
+Copy into a new array.</p>
+<pre><code data-lang="ts">names(dogs);                                                         // bad
+names([...dogs]);                                                    // good</code></pre>
+<p>The same applies to a <code>string[]</code> placed in a <code>JsonValue</code>: write <code>{ keys: [...keys] }</code>.
+A fresh array needs no copy: a literal, or the result of <code>map</code>, <code>filter</code> or <code>slice</code>, takes the element type of where it goes, as in <code>names(dogs.filter(d =&gt; d.alive))</code> or <code>{ keys: keys.map(k =&gt; k + "!") }</code>.</p>
+<p><strong>9. <code>sort()</code> without a comparator on numbers.</strong>
+JavaScript's default sort compares numbers as text, so <code>[10, 9, 1]</code> becomes <code>[1, 10, 9]</code>.
+Without a comparator, <code>sort</code> takes only strings.</p>
+<pre><code data-lang="ts">xs.sort();                                                           // bad (xs: number[])
+xs.sort((a, b) =&gt; a - b);                                            // good</code></pre>
+<p><strong>10. <code>JSON.stringify</code> where the shape isn't known.</strong>
+Serialization is refused where the compiler cannot establish the value's complete serializable shape.
+A <code>JsonValue</code>, a dictionary, an array of them, or an object written as a literal qualifies.
+A value typed <code>{ id: string }</code> does not: the object behind it may have fields its type doesn't list, which would be silently dropped.
+Write the fields out.</p>
+<pre><code data-lang="ts">JSON.stringify(rows);                                                // bad
+JSON.stringify(rows.map(r =&gt; ({ id: r.id, n: r.n })));               // good</code></pre>
+<p><strong>11. An object in <code>+</code>, or in a template without a <code>toString()</code>.</strong>
+An object has no default text.
+<code>+</code> with an object is always refused.
+A template substitution accepts an object whose type explicitly declares <code>toString(): string</code>.</p>
+<pre><code data-lang="ts">"p = " + p                                                           // bad
+`p = ${q}`         // q's class declares no toString()               // bad
+`p = (${p.x}, ${p.y})`                                               // good
+`p = ${p}`         // p's class declares toString(): string          // good</code></pre>
+<p><strong>12. Throwing a string.</strong>
+Throw an <code>Error</code> or another class object.</p>
+<pre><code data-lang="ts">throw "boom";                                                        // bad
+throw new Error("boom");                                             // good</code></pre>
+</section>
+<section id="12R0VF0W1E" data-kind="section">
+<h2>Compiles, but traps at run time</h2>
+<p>TypeScript trusts these; Caldril checks them.
+A trap terminates the affected isolate, skipping every <code>catch</code> and <code>finally</code> on the way.
+The host can inspect the fault and its source location.
+This is a significant departure from JavaScript, so don't write a <code>try</code> to guard against one: test first.
+Errors that are thrown (<code>throw</code>, and the library's <code>RangeError</code>, <code>SyntaxError</code> and <code>TypeError</code>) are caught as usual.</p>
+<pre><code data-lang="ts">try { console.log(xs[5]); }               // JavaScript: undefined, finally, after
+catch (e) { console.log("caught"); }      // Caldril: a trap, and nothing else is printed
+finally { console.log("finally"); }
+console.log("after");</code></pre>
+<p><strong>13. Reading past the end of an array.</strong>
+It traps; JavaScript gives <code>undefined</code>.
+Use <code>at()</code> when the index may be out of range.</p>
+<pre><code data-lang="ts">const v = xs[5];                                                     // traps
+const v = xs.at(5);                                                  // number | undefined</code></pre>
+<p><strong>14. A wrong <code>as</code> cast.</strong>
+It traps.
+Narrow instead.</p>
+<pre><code data-lang="ts">(u as A).a                                                           // traps if u is a B
+u instanceof A ? u.a : u.b                                           // good</code></pre>
+</section>
+<section id="MEPXY623TP" data-kind="section">
+<h2>Compiles, but behaves differently</h2>
+<p>These are the most dangerous differences: the compiler accepts the program, and it runs with another result.</p>
+<p><strong>15. Other work runs while <code>Console.readLine</code> waits.</strong>
+It reads as a synchronous call, but promise jobs and timers run until a line arrives.
+Every other host call, such as <code>Fs.writeAllText</code>, keeps its turn until the host answers, as in JavaScript.</p>
+<pre><code data-lang="ts">Promise.resolve().then(() =&gt; console.log("job"));
+const name = Console.readLine();
+console.log("hello " + name);  // Caldril: job, then hello</code></pre>
+<p><strong>16. An instance method read as a value is bound to its object.</strong>
+<code>const m = o.m; m()</code> calls it on <code>o</code>. In JavaScript, <code>m()</code> runs with <code>this</code> undefined, which throws only when the method uses <code>this</code> as an object, as <code>this.n</code> does here.
+Each read makes a new function, so <code>o.m === o.m</code> is false.</p>
+<pre><code data-lang="ts">class C { n = 1; m(): number { return this.n; } }
+const o = new C();
+const m = o.m;
+m();               // JavaScript: TypeError (this is undefined); Caldril: 1
+o.m === o.m        // JavaScript: true; Caldril: false</code></pre>
+<p><strong>17. Strings count code points.</strong>
+Strings are UTF-8, and <code>length</code>, indexes, <code>slice</code> and <code>indexOf</code> count code points, where JavaScript counts UTF-16 units.
+<code>&lt;</code> compares code points too.</p>
+<pre><code data-lang="ts">"😀".length === 1          // JavaScript: 2
+"a😀b".indexOf("b") === 2  // JavaScript: 3
+"😀" &lt; "\uffff"            // JavaScript: true; Caldril: false
+"e\u0301".length === 2     // combining marks still count separately</code></pre>
+<p><strong>18. <code>null</code> and <code>undefined</code> are one value.</strong></p>
+<pre><code data-lang="ts">null === undefined         // JavaScript: false; Caldril: true
+"x" + null                 // JavaScript: "xnull"; Caldril: "xundefined"
+typeof null                // JavaScript: "object"; Caldril: "undefined"</code></pre>
+</section>
+<section id="TZ653Z92FB" data-kind="section">
+<h2>Not available</h2>
+<p><code>eval</code>, <code>new Function</code>, <code>Proxy</code>, <code>Reflect</code>, prototypes and <code>Object.defineProperty</code>, decorators, <code>Date.now()</code>, <code>new Date()</code> without an argument, Date mutation and local-time or locale operations, <code>Intl</code>, npm packages, <code>node_modules</code> and JavaScript files.
+For deterministic dates, pass epoch milliseconds or ISO text to <code>new Date</code>, use UTC getters and print with <code>toISOString()</code>.
+A date-time must include Z or a numeric offset.
+Use <code>d.getTime()</code> or <code>d.valueOf()</code> before arithmetic.</p>
+</section>
+</section>
+</article>

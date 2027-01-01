@@ -1,0 +1,6 @@
+fn main() -> i32 {
+  let mut n = 1;
+  let f = fn() -> void { n = n + 1; };
+  f();
+  return n;
+}

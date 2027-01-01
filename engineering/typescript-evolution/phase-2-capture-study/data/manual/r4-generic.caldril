@@ -1,0 +1,8 @@
+// A reference-capture local whose type is a type parameter.
+fn keep<T>(first: T, second: T) -> T {
+  let mut cur: T = first;
+  let set = fn() -> void { cur = second; };
+  set();
+  return cur;
+}
+fn main() -> i32 { @print_i32(keep<i32>(1, 2)); return 0; }

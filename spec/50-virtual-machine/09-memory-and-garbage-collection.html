@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Memory and garbage collection</title>
+<article id="VM-MEMORY" data-kind="specification">
+<h1>Memory and garbage collection</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Memory and garbage collection</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.4</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies the virtual machine's heap and its garbage collector: the three typed object heaps (strings, arrays, class instances), the tagged handle encoding used to name their contents, and the mark-and-sweep collection cycle that reclaims unreachable objects.</p>
+<p>Input to this subsystem is the sequence of allocation and marking requests the interpreter issues while executing opcodes and intrinsics, together with a <code>RootSetView</code> snapshot spanning every fiber's call stacks in the triggering isolate; output is the set of handles that remain safe to dereference afterward, with everything else reclaimed.</p>
+<section id="TSR2J655S0" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart TD
+    A["allocating opcode / intrinsic"] --&gt; B["allocate in the heap\n(free-list reuse or grow)"]
+    B --&gt; C{"allocCountSinceGc\n&gt;= threshold?"}
+    C -- no --&gt; Z["execution continues"]
+    C -- yes --&gt; D["collect(): mark phase"]
+    D --&gt; E["for every fiber's every frame:\nmark reference-typed regs/locals"]
+    E --&gt; F["recurse into arrays (elemIsRef)\nand objects (type layout)"]
+    F --&gt; H["sweep(): reclaim unmarked slots,\nreset mark bits, reset counter"]
+    H --&gt; Z</code></pre>
+</section>
+<section id="XSBKC3GX4D" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-GC-001" data-kind="rule">
+<h3>VM-GC-001 — Three typed heaps, tagged handles</h3>
+<ol>
+<li id="VM-GC-001(1)" data-kind="clause">
+<p>The heap holds three independently indexed collections: strings, arrays, and objects, which are class instances, opaque weak tables (clause 3 of <code>VM-GC-006</code>), bigints (<code>VM-VAL-008(2)</code>), and byte buffers and views (<code>INTRINSIC-013</code>).</p>
+</li>
+<li id="VM-GC-001(2)" data-kind="clause">
+<p>A heap handle is a 32-bit value whose low two bits select which collection it names (<code>RefTag</code> Obj/Str/Arr) and whose bits 21..2 are a slot index and bits 30..22 are an allocation generation (bit 31 is zero), as specified by VM-VAL-003; the all-zero handle is reserved and never names a live allocation.</p>
+</li>
+<li id="VM-GC-001(3)" data-kind="clause">
+<p>Each collection reserves its own index 0 as a permanent sentinel, so decoding index 0 or a negative or mistagged value is rejected rather than treated as a valid reference.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-002" data-kind="rule">
+<h3>VM-GC-002 — One heap per isolate</h3>
+<ol>
+<li id="VM-GC-002(1)" data-kind="clause">
+<p>An isolate has one heap, and every allocation belongs to it.
+Every allocation, including each member of a native batch, initializes its slot before publication.
+A string starts with its own text facts and a fresh unit cursor.
+An array starts with its own element type and tracing flag, no cached element classification and no provision seal.
+Slot reuse preserves the generation established by collection.</p>
+</li>
+<li id="VM-GC-002(2)" data-kind="clause">
+<p>Reading or writing through a handle whose object has been collected traps <code>InvalidHandle</code>, even after its slot is reused.
+Generation reset requires proof that no original handle remains (VM-VAL-003(4)).</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-003" data-kind="rule">
+<h3>VM-GC-003 — Collection triggers after allocation</h3>
+<ol>
+<li id="VM-GC-003(1)" data-kind="clause">
+<p>Each allocation increments the count since the last collection.</p>
+</li>
+<li id="VM-GC-003(2)" data-kind="clause">
+<p>A full collection may run immediately after an allocation completes.
+The VM never collects in anticipation of an allocation.
+This includes CAST and CAST_NONNULL when they allocate an interface box.
+The VM completes the box and stores its handle in the typed destination before checking for collection.
+A test, a raw view or reuse of an existing box makes no allocation.</p>
+<p>A host threshold takes precedence.
+Collect when the allocation count reaches that threshold.</p>
+<p>Otherwise check pressure at each post-allocation safepoint.
+The reserve is the smaller of the single allocation limit and half the heap limit.
+Collect immediately when remaining space first falls to or below the reserve.
+If the last collection already left at most that much room, collect instead after half that room has been consumed, rounded down.</p>
+<p>Check growth after 8 allocations since the previous check or collection.
+Check a batch after it is published.
+Collect if either logical heap bytes or live allocations have consumed at least half the room the last collection left below that limit.
+At or above 96 KiB, collect when logical heap bytes have doubled since the last collection.
+Also collect when at least 2,048 allocations have occurred and the heap has at least doubled.
+Use zero as the initial live count and byte count.
+Each collection reads all live objects, so growth must pay for that work.</p>
+</li>
+<li id="VM-GC-003(3)" data-kind="clause">
+<p>A program cannot request a collection.
+The host chooses the threshold.</p>
+</li>
+<li id="VM-GC-003(4)" data-kind="clause">
+<p>The cost of checking the counter is independent of how many fibers the isolate has.
+Build the root set only when clause 2 calls for a collection.</p>
+</li>
+<li id="VM-GC-003(5)" data-kind="clause">
+<p>Removed on 2026-12-23.
+Creating a store could run a collection.
+An isolate has one store.</p>
+</li>
+<li id="VM-GC-003(6)" data-kind="clause">
+<p>If building the root set or collecting after a native return exhausts host allocation, the native call traps BudgetExhausted.
+The exit includes all charged units and a fixed message.
+It omits stack frames and ends the drive without scheduling more guest work, including cancellation cleanup.
+Only a complete mark phase may supply evidence for reclaiming slots.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-004" data-kind="rule">
+<h3>VM-GC-004 — Collection is full, stop-the-world, and non-moving</h3>
+<ol>
+<li id="VM-GC-004(1)" data-kind="clause">
+<p>A collection is one mark phase over the supplied root set followed by one sweep phase; there is no generational, incremental, concurrent, or compacting mode.</p>
+</li>
+<li id="VM-GC-004(2)" data-kind="clause">
+<p>Slot indices — and therefore every live handle value — are stable across a collection.</p>
+</li>
+<li id="VM-GC-004(3)" data-kind="clause">
+<p>The root set spans every call frame of every fiber in the triggering isolate, not just the fiber that requested collection, so a pass scans the whole isolate's stacks.
+A stopped fiber has no frames; it contributes only a result or exception payload that could name a slot (VM-GC-007(3)), and one that has none is not read at all (VM-FIBER-012(3)).</p>
+</li>
+<li id="VM-GC-004(4)" data-kind="clause">A typed worker roots its task through suspension, queueing and host holds.
+On completion the published outcome and the queued deliveries replace the worker's roots under VM-GC-007(4).</li>
+</ol>
+<p><strong>Why.</strong>
+A live handle includes its slot index (<code>VM-VAL-003(1)</code>), so keeping indices stable preserves identity for guest aliases and for handles the host or debugger has retained.
+A full, stopped traversal also gives the collector a point at which it can prove that a retired heap slot is no longer named before recycling it (<code>VM-VAL-003(4)</code>).</p>
+</section>
+<section id="VM-GC-005" data-kind="rule">
+<h3>VM-GC-005 — Reachability follows declared type, not raw bytes</h3>
+<ol>
+<li id="VM-GC-005(1)" data-kind="clause">
+<p>A register or local is scanned as a heap reference only when its declared type is a reference type (string, array, handle, or object); a scalar-typed slot is never treated as a reference even if its bit pattern would decode as one.</p>
+</li>
+<li id="VM-GC-005(2)" data-kind="clause">
+<p>Reference: Registers and locals are a frame's only roots; it has no other storage (<code>VM-VER-004</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-006" data-kind="rule">
+<h3>VM-GC-006 — Which fields or elements are references comes from type layout</h3>
+<ol>
+<li id="VM-GC-006(1)" data-kind="clause">
+<p>Marking an array recurses into its elements only when the array was allocated with a reference element type; a scalar-element array's contents are never traced.
+For a group of 256 adjacent four-byte reference elements whose complete handles compare equal on this pass, trace that handle once, including its generation and pin checks.
+Charge the same preparation work as for all 256.
+A mixed or partial group is traced element by element.
+No equality fact survives this pass.</p>
+</li>
+<li id="VM-GC-006(2)" data-kind="clause">
+<p>Marking an object consults the object's runtime type against layout metadata to find which fields are references, dispatching across a small set of built-in wrapper layouts (plain box — never traced — interface box, result) and the general value-layout and class-layout tables; a type with no matching layout entry contributes no additional roots when marked.
+Marking a byte view marks its buffer, and a byte buffer names nothing.</p>
+</li>
+<li id="VM-GC-006(3)" data-kind="clause">Marking a weak table marks neither its keys nor its values.
+An entry's value is marked when its table and its key are both marked, and tracing continues until that reaches nothing more.
+Before the sweep, each marked table loses the entries whose keys stayed unmarked.
+A surviving entry counts as naming both its handles (VM-VAL-003(4)); a removed one names neither.
+A failure during marking leaves the entries and their charges as they were.
+A table costs 48 logical bytes besides its object slot and each entry 48, and removing them returns the charge.</li>
+<li id="VM-GC-006(4)" data-kind="clause">A weak reference is a private one-entry weak table.
+Its target is the entry's key and value.
+Clause 3 governs the entry and its cost.
+The isolate also keeps a set of strong roots, charging 48 logical bytes per distinct handle.
+Creating a reference or successfully dereferencing it inserts the target before collection is possible.
+A job, including a promise reaction, keeps these roots.
+Release them and their charges before starting the next task in the ready queue (VM-FIBER-001(2)).
+No collection is implied by this boundary.
+Releasing a root permits its target to die at a later collection.
+Clearing the weak entry is final, even if the target's slot is reused.</li>
+</ol>
+</section>
+<section id="VM-GC-007" data-kind="rule">
+<h3>VM-GC-007 — Marking follows live handles only</h3>
+<ol>
+<li id="VM-GC-007(1)" data-kind="clause">
+<p>Marking does not retain a live replacement through a stale generation, but records its slot identity for recycling safety before checking the generation.</p>
+</li>
+<li id="VM-GC-007(2)" data-kind="clause">
+<p>Marking is idempotent within one collection and never traps: an absent, negative, or otherwise non-reference value found in a reference-typed slot is simply left unmarked, and sweep reclaims every slot whose mark bit is false while resetting mark bits on everything that survived.</p>
+</li>
+<li id="VM-GC-007(3)" data-kind="clause">
+<p>Mark records every retired or generation-511 slot named by a traced handle, regardless of the handle generation, including slots that retire during this sweep.
+Sweep resets a retired slot to generation 0 and returns it to the free list only if no such reference and no external identity pin remains.
+This runtime collects only in full stop-the-world passes (VM-GC-004); partial or incremental passes must not recycle.
+Transport and GenericAbi register/local cells conservatively pin any slot named by their low 32 bits without treating scalar contents as payload roots.
+C++ owners retaining opaque handles outside the root set must balance <code>pinHandle</code>/<code>unpinHandle</code>; pins prevent identity reuse, not reclamation.
+Debugger exports pin until session destruction because the Host ABI has no per-handle release verb.
+Native callback values are borrowed and cannot outlive the callback; no collection runs inside it.
+Host-object IDs and <code>rill_machine_result</code>'s host ID/type witness are external identities, not heap handles.
+Scheduler-held completed reference results are roots, and so is every exception payload a fiber holds: the pending, faulted and joined exceptions, the payload <code>@trap_set_payload</code> left pending, and per frame the caught exception, each handler's caught exception, the exception a finally suspended and both exceptions of every suspended finally.
+Every root builder — the executor's and a spawned isolate's — traces them, so a payload held by any of these alone survives a collection and is collected once its last holder is gone.
+Untyped completed cells conservatively pin slot identity until their records disappear.
+Published module states (<code>VM-ISO-009(3)</code>) are already traced; write checks complete before a collection safepoint, so their temporary records need no external pins.</p>
+</li>
+<li id="VM-GC-007(4)" data-kind="clause">Mark the rejection payload from each reachable task or view, each reaction retaining the source outcome and each outstanding delivery.
+Keep pending task handles rooted by their worker.
+Trace success fields by the closed class layout.
+A report alone contains no heap reference.
+Sweep removes the private binding before reuse.
+Observation never clears a live task's payload.</li>
+</ol>
+</section>
+<section id="VM-GC-008" data-kind="rule">
+<h3>VM-GC-008 — the heap is reached only through handles</h3>
+<ol>
+<li id="VM-GC-008(1)" data-kind="clause">
+<p>Reference: No value names a place inside an object, an array or a frame (<code>VM-VAL-004</code>).
+An instruction that reads or writes a field or an element names the holder's handle and an index.</p>
+</li>
+<li id="VM-GC-008(2)" data-kind="clause">
+<p>Every access resolves its handle anew, checking the generation (<code>VM-VAL-003(3)</code>), and then its index against the size the object or array has now.
+Nothing keeps a native pointer or an earlier resolution across an instruction.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-009" data-kind="rule">
+<h3>VM-GC-009 — a frame's cells die with it</h3>
+<ol>
+<li id="VM-GC-009(1)" data-kind="clause">
+<p>Reference: A frame's registers and locals go with it when it is popped, and no value refers to them (<code>VM-VAL-004</code>).</p>
+</li>
+<li id="VM-GC-009(2)" data-kind="clause">
+<p>A frame that needs an identity gets an id from a per-fiber, monotonically increasing counter that is never reused, so an id can never match a different, later frame.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-010" data-kind="rule">
+<h3>VM-GC-010 — only reference cells keep objects alive</h3>
+<ol>
+<li id="VM-GC-010(1)" data-kind="clause">
+<p>A cell of a scalar kind keeps nothing alive, whatever its bits are.</p>
+</li>
+<li id="VM-GC-010(2)" data-kind="clause">
+<p>A field or an element is kept by the object or array that holds it, which a reference cell, a field or an element elsewhere must reach.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GC-011" data-kind="rule">
+<h3>VM-GC-011 — every reference is checked before it is written</h3>
+<ol>
+<li id="VM-GC-011(1)" data-kind="clause">
+<p>Reference: A field is written at the slot its class's layout gives it (<code>VM-LAYOUT-003(5)</code>), and an element at its array's width (<code>VM-LAYOUT-003(2)</code>).</p>
+</li>
+<li id="VM-GC-011(2)" data-kind="clause">
+<p>Every reference written into a field or an element is checked before the slot changes: a stale one traps <code>InvalidHandle</code> (invalid reference in store write).</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="HDW1ZWWNP9" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="8VHSM208TT" data-kind="table-row"><td>VM-GC-001(1)</td><td><code>hardening_tests::a million linked objects collect without native stack recursion</code>, <code>hardening_tests::a wide GC frontier marks every sibling and reclaims the worklist</code>, <code>vm_gc_tests::each heap reserves slot 0 and reuses freed slots most-recent-first</code>, <code>vm_gc_tests::P11 gc reclaims unreachable slots</code></td><td>structural</td></tr>
+<tr id="4S884KQVDZ" data-kind="table-row"><td>VM-GC-001(2)</td><td><code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural</td></tr>
+<tr id="5KQFV5S1Y3" data-kind="table-row"><td>VM-GC-001(3)</td><td><code>hardening_tests::a million linked objects collect without native stack recursion</code>, <code>hardening_tests::a wide GC frontier marks every sibling and reclaims the worklist</code>, <code>vm_gc_tests::each heap reserves slot 0 and reuses freed slots most-recent-first</code>, <code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural</td></tr>
+<tr id="K4SFTAEXG3" data-kind="table-row"><td>VM-GC-002(1)</td><td><code>scheduler_tests::an object a task publishes outlives the task's fiber</code></td><td>structural</td></tr>
+<tr id="NXHP8X55W2" data-kind="table-row"><td>VM-GC-002(2)</td><td><code>vm_gc_tests::stale heap generations reject reuse and cannot root replacements</code></td><td>structural</td></tr>
+<tr id="RCF8BR84BG" data-kind="table-row"><td>VM-GC-003(1)</td><td><code>vm_gc_tests::allocation threshold is checked after allocation and resets after collection</code>, <code>vm_gc_tests::array backing growth counts for collection and retains appended references</code></td><td>structural</td></tr>
+<tr id="QX3CR39XGZ" data-kind="table-row"><td>VM-GC-003(2)</td><td><code>abi_fault_tests::allocation failure collecting after a threshold native return is a structured trap</code>, <code>scheduler_index_tests::an allocation builds a root set only when a collection is due</code>, <code>vm_gc_tests::allocation threshold is checked after allocation and resets after collection</code></td><td>structural</td></tr>
+<tr id="R9CFH0ZTFD" data-kind="table-row"><td>VM-GC-003(3)</td><td><code>vm_verifier_tests::a module that asks for a collection is refused by the intrinsic's name</code></td><td>structural</td></tr>
+<tr id="E3AM3SVBW3" data-kind="table-row"><td>VM-GC-003(4)</td><td><code>scheduler_index_tests::an allocation builds a root set only when a collection is due</code></td><td>structural</td></tr>
+<tr id="PT9PJDS9W5" data-kind="table-row"><td>VM-GC-003(5)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="KSFCB56PC6" data-kind="table-row"><td>VM-GC-003(6)</td><td><code>abi_fault_tests::allocation failure collecting after a threshold native return is a structured trap</code>, <code>abi_fault_tests::host objects are finalised when allocation is unavailable during destruction</code>, <code>native_service_module</code></td><td>structural and executable</td></tr>
+<tr id="GC1PJKBPAY" data-kind="table-row"><td>VM-GC-004(1)</td><td><code>vm_gc_tests::P11 gc collects cycles without roots</code>, <code>vm_gc_tests::P11 gc reclaims unreachable slots</code></td><td>structural</td></tr>
+<tr id="HV2MPPQ178" data-kind="table-row"><td>VM-GC-004(2)</td><td><code>vm_gc_tests::identical cell bits are traced only when the declared slot kind is a reference</code></td><td>structural</td></tr>
+<tr id="0M5ZEE1D4W" data-kind="table-row"><td>VM-GC-004(3)</td><td><code>RegisterAllocationTests.ReferencesInRegistersSurviveCollectionsAndSwaps</code>, <code>scheduler_index_tests::a root set read through the index equals one read from the whole table</code>, <code>scheduler_tests::collection initiated by entry preserves objects held only by a queued child frame</code></td><td>structural</td></tr>
+<tr id="A35136WJS6" data-kind="table-row"><td>VM-GC-005(1)</td><td><code>absent_reference_tests::a field, a register and a collection keep which absent reference it is</code>, <code>AsyncScalingTests.ResultsKeptFromFinishedTasksStayIntact</code>, <code>vm_gc_tests::identical cell bits are traced only when the declared slot kind is a reference</code></td><td>structural and executable</td></tr>
+<tr id="3438PJ07KH" data-kind="table-row"><td>VM-GC-005(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="R7CZ20JDJW" data-kind="table-row"><td>VM-GC-006</td><td><code>vm_gc_tests::an array slot used again forgets the element kind of the array before it</code></td><td>unattributed</td></tr>
+<tr id="52A15KWX8Z" data-kind="table-row"><td>VM-GC-006(1)</td><td><code>vm_gc_tests::array element reference metadata controls tracing of identical payloads</code></td><td>structural</td></tr>
+<tr id="5DAMEDA72W" data-kind="table-row"><td>VM-GC-006(2)</td><td><code>byte_view_tests::byte views trace a shared buffer and keep it alive</code>, <code>vm_gc_tests::a box is never traced, an interface box traces its target and a result its flagged payload</code>, <code>vm_gc_tests::an object's own layout says which of its fields are traced</code></td><td>structural</td></tr>
+<tr id="ACHEFYMP2N" data-kind="table-row"><td>VM-GC-006(3)</td><td><code>PreparedProgramTests.AWeakMapBuiltInAnInitializerIsCopiedForEachMachine</code>, <code>vm_gc_tests::weak table chains reach a fixed point within and across tables</code>, <code>vm_gc_tests::weak table cycles and unreachable tables collect</code>, <code>vm_gc_tests::weak tables release their entry charge and reused slots are new keys</code></td><td>structural</td></tr>
+<tr id="KD0M0FQ9Q0" data-kind="table-row"><td>VM-GC-007(1)</td><td><code>vm_gc_tests::stale heap generations reject reuse and cannot root replacements</code>, <code>vm_gc_tests::typed stale local pins retirement until dropped</code></td><td>structural</td></tr>
+<tr id="MFDXX200HP" data-kind="table-row"><td>VM-GC-007(2)</td><td><code>absent_reference_tests::the heap takes either absent reference and holds nothing for it</code>, <code>vm_gc_tests::P11 gc reclaims unreachable slots</code></td><td>structural</td></tr>
+<tr id="KV523YHDGR" data-kind="table-row"><td>VM-GC-007(3)</td><td><code>error_code_isolate_tests::a spawned isolate's collector roots a caught payload</code>, <code>error_code_tests::a payload held only by one exception holder survives a collection, and goes with its last holder</code>, <code>scheduler_tests::completed fiber reference result stays rooted during worker collections</code>, <code>vm_debug_tests::debugger exported handle pins its slot past generation exhaustion</code>, <code>vm_gc_tests::full collection recycles unreferenced retired slots of every kind</code>, <code>vm_gc_tests::host held opaque identity pins retirement until last release</code>, <code>vm_gc_tests::opaque transport and generic ABI cells pin retired identities without tracing</code>, <code>vm_gc_tests::typed stale local pins retirement until dropped</code></td><td>structural</td></tr>
+<tr id="GD7MZJRPS3" data-kind="table-row"><td>VM-GC-008(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="2PG6EVCX8V" data-kind="table-row"><td>VM-GC-008(2)</td><td><code>vm_gc_tests::stale heap generations reject reuse and cannot root replacements</code></td><td>structural</td></tr>
+<tr id="1XC2YCYC6Q" data-kind="table-row"><td>VM-GC-009(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="Q7QT4BW2JS" data-kind="table-row"><td>VM-GC-009(2)</td><td><code>scheduler_tests::frame identities are assigned once and never reused after frames leave</code></td><td>structural</td></tr>
+<tr id="166GV9NEQY" data-kind="table-row"><td>VM-GC-010(1)</td><td><code>vm_gc_tests::identical cell bits are traced only when the declared slot kind is a reference</code></td><td>structural</td></tr>
+<tr id="W6H628K8S9" data-kind="table-row"><td>VM-GC-010(2)</td><td><code>vm_gc_tests::array truncation drops elements from collection and rejects growth</code></td><td>structural</td></tr>
+<tr id="YGW29YYK84" data-kind="table-row"><td>VM-GC-011(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="MR9G8FVWM6" data-kind="table-row"><td>VM-GC-011(2)</td><td><code>scheduler_tests::field reference metadata controls the stale reference check for identical stored bits</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

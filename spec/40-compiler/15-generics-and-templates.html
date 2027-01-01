@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generics and templates</title>
+<article id="CMP-GENERICS" data-kind="specification">
+<h1>Generics and templates</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Generics and templates</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies how a module represents a generic definition and the uses that close it: the identity of a generic parameter, the root request each closing use makes, the numbered instantiation requests, and the closed, template and inherited recipes through which a call site, a dispatch slot or a closure body binds to its callable.
+The TypeScript profile owns the source rules for type parameters and inference, <code>CMP-IR-033</code> the templates of the executable IR, and <code>VM-GEN</code> how the VM instantiates them.</p>
+<section id="HGYZFYJ30A" data-kind="section">
+<h2>Model</h2>
+<p>Open definitions and their closing use-sites converge on one published instantiation-request table, which the emitter deduplicates structurally and the module verifier independently re-checks.</p>
+</section>
+<section id="X6KPF5F6MV" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-GENERICS-001" data-kind="rule">
+<h3>CMP-GENERICS-001 — generic parameter identity</h3>
+<ol>
+<li id="CMP-GENERICS-001(1)" data-kind="clause">
+<p>A generic parameter's identity is its owner plus its ordinal position within that owner.</p>
+</li>
+<li id="CMP-GENERICS-001(2)" data-kind="clause">
+<p>The owner's kind, a type or a function, is the same in the executable IR and in the module.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-002" data-kind="rule">
+<h3>CMP-GENERICS-002 — closing uses are root requests</h3>
+<ol>
+<li id="CMP-GENERICS-002(1)" data-kind="clause">Every use that closes an open template at concrete type arguments is a root request, which carries the template and the closed argument vector.</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-011" data-kind="rule">
+<h3>CMP-GENERICS-011 — RMOD callable-binding recipes and instantiation requests</h3>
+<ol>
+<li id="CMP-GENERICS-011(1)" data-kind="clause">
+<p>A published callable reference resolves through exactly one of three recipes: directly to one concrete, non-generic callable (closed); indirectly through a numbered instantiation request pointing at an open template and a fixed, ordered type-argument vector (template); or, for a dispatch slot a class template inherits from its base, to the base's implementation of the same slot (inherited, which has no payload; <code>VM-GEN-010(5)</code>).</p>
+</li>
+<li id="CMP-GENERICS-011(2)" data-kind="clause">
+<p>The same recipe type is reused for v-table slots, interface-dispatch slots, and a generic class's synthesized closure body; the inherited recipe appears only in the first two (<code>CMP-GENERICS-014(4)</code>).</p>
+</li>
+<li id="CMP-GENERICS-011(3)" data-kind="clause">
+<p>An instantiation request targets either a callable or a type; a module additionally lists which requests are roots — the ones actually needed at runtime, as opposed to ones referenced only from inside still-open bodies.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-012" data-kind="rule">
+<h3>CMP-GENERICS-012 — structural uniqueness of published instantiation requests</h3>
+<ol>
+<li id="CMP-GENERICS-012(1)" data-kind="clause">
+<p>Repeated closed uses of the same open template with the same closing arguments collapse to one published instantiation request and, if reachable at runtime, one root entry: the emitter structurally interns each request against every previously interned request before adding a new one.</p>
+</li>
+<li id="CMP-GENERICS-012(2)" data-kind="clause">
+<p>The module verifier does not trust that this held; it independently re-derives structural equality over the published instantiation table and rejects any module containing two structurally-equal requests.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-013" data-kind="rule">
+<h3>CMP-GENERICS-013 — closedness and arity discipline for instantiation requests</h3>
+<ol>
+<li id="CMP-GENERICS-013(1)" data-kind="clause">
+<p>Every instantiation request's argument-vector length must equal its target's total generic arity — for an instance method, constructor, or static method this includes the owning type's own arity — and a target with zero total arity can never be an instantiation target.</p>
+</li>
+<li id="CMP-GENERICS-013(2)" data-kind="clause">
+<p>Every request published as a root must be fully closed: none of its argument types may still contain an open generic parameter.</p>
+</li>
+<li id="CMP-GENERICS-013(3)" data-kind="clause">
+<p>A non-root request, reachable only from inside a still-open body, may remain open, but only over that referencing body's own declared parameters.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-014" data-kind="rule">
+<h3>CMP-GENERICS-014 — recipe-target validity</h3>
+<ol>
+<li id="CMP-GENERICS-014(1)" data-kind="clause">
+<p>A closed callable-binding recipe must itself have zero total template arity and must resolve to exactly one closed callable definition in the module.</p>
+</li>
+<li id="CMP-GENERICS-014(2)" data-kind="clause">
+<p>A template recipe used as an interface v-table/dispatch slot on a generic type must target a callable that is not independently generic and must forward exactly the owning type's own parameter vector, in order — never a narrower, reordered, or different instantiation.
+A method with type parameters of its own that is dispatched takes a generic slot in <code>GENERIC_DISPATCH</code> instead (<code>RMOD-TEMPLATE-006</code>, <code>VM-GEN-011</code>), never a v-table slot.</p>
+</li>
+<li id="CMP-GENERICS-014(3)" data-kind="clause">
+<p>An instantiation request built for a generic type can never be consumed through a callable-binding recipe; the two request families are not interchangeable.</p>
+</li>
+<li id="CMP-GENERICS-014(4)" data-kind="clause">
+<p>An inherited recipe is valid only in a class template's v-table slot <code>k</code> whose base declares slot <code>k</code>, or in its interface-dispatch slot for an interface its base lists; it is rejected in a closure body and a body relocation.
+Every slot a class template's base declares keeps the base slot's signature, substituted at the base's type arguments, and a template over a constructed base lists every interface its base lists.
+The module verifier checks these where the base is local, the loader everywhere (<code>VM-GEN-010(5)</code> to <code>(7)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-015" data-kind="rule">
+<h3>CMP-GENERICS-015 — generic class closure-body sharing</h3>
+<ol>
+<li id="CMP-GENERICS-015(1)" data-kind="clause">A generic class's synthesized closure body must reference an instantiation whose type arguments are exactly the owning type-template's own parameter vector, and must target a local free function whose own declared generic arity equals the owning type's generic arity.
+That callable template's first formal parameter must itself be the closure environment type, constructed over that same parameter vector — the environment class and its body template share one open parameter list, with the body always closing over its own environment first.</li>
+</ol>
+</section>
+<section id="CMP-GENERICS-016" data-kind="rule">
+<h3>CMP-GENERICS-016 — type-template recipes as exported contract and emission scope</h3>
+<ol>
+<li id="CMP-GENERICS-016(1)" data-kind="clause">
+<p>A published generic type's layout recipe (header size, alignment, fields) is part of the module's exported contract: changing it without regenerating the module's contract fingerprint is rejected, the same as any other exported shape change.</p>
+</li>
+<li id="CMP-GENERICS-016(2)" data-kind="clause">
+<p>RMOD emission supports type-instantiation roots for heap-object templates (classes) and interface templates, local or imported with the corresponding exported template contract.
+Generic structs and other generic-arity-bearing shapes remain invalid instantiation roots.
+A heap-object class template's base may be <code>Object</code>, a closed non-generic class, or a class type constructed over a class template, closed or over the template's own parameters (<code>VM-GEN-010(1)</code>); a closed class's base may be a closed constructed class type, whose inherited slots are Inherited targets (<code>VM-GEN-010(9)</code>, <code>RMOD-TEMPLATE-005</code>), but never a generic definition.
+A record template is never a base.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="HFG7MZKA8H" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="93JCC5Y84Z" data-kind="table-row"><td>CMP-GENERICS-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PF1MB2GC0P" data-kind="table-row"><td>CMP-GENERICS-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GT931N1136" data-kind="table-row"><td>CMP-GENERICS-002</td><td>no test cites this rule</td><td>missing</td></tr>
+<tr id="QVSWY515WS" data-kind="table-row"><td>CMP-GENERICS-011(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M72YSPVKRZ" data-kind="table-row"><td>CMP-GENERICS-011(2)</td><td><code>GenericBasesLoweringTests.ALeafIsATemplateOverAConstructedBaseWithInheritedSlots</code>, <code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>ModuleVerifierTests.EveryCallableRecipeSiteRejectsATypeInstantiation</code></td><td>structural</td></tr>
+<tr id="A8N6ZJYSYS" data-kind="table-row"><td>CMP-GENERICS-011(3)</td><td><code>ModuleVerifierTests.CallableAndTypeRequestsAreDistinctAndOnlyRuntimeRootsMustBeClosed</code></td><td>structural</td></tr>
+<tr id="9G587A9CBV" data-kind="table-row"><td>CMP-GENERICS-012(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="SHTEBX5680" data-kind="table-row"><td>CMP-GENERICS-012(2)</td><td><code>ModuleVerifierTests.IndependentlyAllocatedEqualTypeOrCallableRequestsAreRejected</code></td><td>structural</td></tr>
+<tr id="FRNAJ6VGXV" data-kind="table-row"><td>CMP-GENERICS-013(1)</td><td><code>ModuleVerifierTests.AConcreteCallableCannotBecomeAZeroArgumentInstantiation</code>, <code>ModuleVerifierTests.RequestArityIncludesItsOwningTypeEvenWhenTheMethodHasNoOwnParameters</code></td><td>structural</td></tr>
+<tr id="7S36AQESET" data-kind="table-row"><td>CMP-GENERICS-013(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CA9ZARVN05" data-kind="table-row"><td>CMP-GENERICS-013(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="6T2C1XPZB2" data-kind="table-row"><td>CMP-GENERICS-014(1)</td><td><code>ModuleVerifierTests.ClosedRecipesRequireExactlyOneZeroArityCallableDefinition</code></td><td>structural</td></tr>
+<tr id="VFZGBTYF0V" data-kind="table-row"><td>CMP-GENERICS-014(2)</td><td><code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural</td></tr>
+<tr id="G3M7E7X0AS" data-kind="table-row"><td>CMP-GENERICS-014(3)</td><td><code>ModuleVerifierTests.EveryCallableRecipeSiteRejectsATypeInstantiation</code></td><td>structural</td></tr>
+<tr id="K4Z9VKQVE6" data-kind="table-row"><td>CMP-GENERICS-014(4)</td><td><code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code></td><td>structural</td></tr>
+<tr id="CDF37WW057" data-kind="table-row"><td>CMP-GENERICS-015</td><td>no test cites this rule</td><td>missing</td></tr>
+<tr id="Q243GR7FPR" data-kind="table-row"><td>CMP-GENERICS-016(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="R7Q6TN7P0C" data-kind="table-row"><td>CMP-GENERICS-016(2)</td><td><code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>GenericsCompletenessTests.AClosedClassOverAnInstantiationIsAClosedClassWithInheritedTargets</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

@@ -1,0 +1,26 @@
+using Std;
+using Path = Std.NodePath;
+using Url = Std.NodeUrl;
+namespace Demo.App;
+
+let mut hits: i32 = 0;
+export const Limit: i32 = 3;
+
+class Counter {
+  static mut live: i32 = 0;
+  static const Max: i32 = 10;
+  public static fn bump() -> i32 { return 1; }
+}
+class A { constructor(n: i32) { this.n = n; } mut n: i32; virtual fn m() -> i32 { return 1; } }
+class B : A {
+  constructor(n: i32, k: i32) : base(n) { this.k = k; }
+  mut k: i32;
+  override fn m() -> i32 { return base.m() + 1; }
+}
+fn main() -> i32 {
+  let d = Path.dirname("a/b");
+  let e = Std.NodePath.dirname("a/b");
+  let base = 3;
+  hits = hits + 1;
+  return base;
+}

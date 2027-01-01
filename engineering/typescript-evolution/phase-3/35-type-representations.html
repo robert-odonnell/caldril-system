@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the types lowering could not represent</title>
+<article id="P20EDGBKXD" data-kind="log">
+<h1>Phase 3: the types lowering could not represent</h1>
+<p>History: the design note of wave 8. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>After wave 7 the corpus's programs stop, once past the library, on declared types the new compiler cannot represent (31-program-corpus.html, sections 3 and 4.1).
+This note records what wave 8's types stream built for them, and what it left.
+Branch <code>ts-phase3-w8-types</code>, on <code>ts-phase3</code> at <code>c71c52ec</code>.
+Date: 2026-11-27.</p>
+<p>One decision: generic interfaces are one shape interface per declaration, settled under the standing rule.
+The rest implements designs already settled (note 13 sections 8 and 9, note 09 section 4) or lifts "not yet" refusals; the profile gains section 11, which writes the new rules down.</p>
+<section id="MT97V0X4NN" data-kind="section">
+<h2>1. What the corpus showed</h2>
+<p>Re-measured at the base (1 of 30 passes).
+The first causes that are representation gaps, and the gaps found behind them by probes and by the dumps' other diagnostics:</p>
+<table>
+<thead>
+<tr><th>Gap</th><th>Programs it stops (first cause, or behind one)</th></tr>
+</thead>
+<tbody>
+<tr><td>A union with an object-type member: a tagged union of type literals, <code>S | null</code>, a conditional of two literals</td><td><code>markdown-lite</code>, <code>validation</code>, <code>json-printer</code>, <code>arith-parser</code>, <code>state-machine</code> (events), <code>text-table</code></td></tr>
+<tr><td><code>Node&lt;T&gt; | null</code>, <code>T | undefined</code> (a generic instance or a type parameter with the absent value)</td><td><code>binary-search-tree</code>, <code>linked-list</code>, <code>priority-queue</code>, <code>lru-cache</code></td></tr>
+<tr><td>An object type with an array, union or nullable member</td><td><code>bank-account</code>, <code>game-of-life</code>, <code>markdown-lite</code>, <code>json-printer</code>, <code>arith-parser</code></td></tr>
+<tr><td>A generic interface or generic union alias (<code>TreeNode&lt;T&gt;</code>, <code>Column&lt;Row&gt;</code>, <code>Result&lt;T, E&gt;</code>), R7</td><td><code>binary-search-tree</code>, <code>text-table</code>, <code>event-system</code>, <code>state-machine</code>, <code>validation</code></td></tr>
+<tr><td>Operations on an array of a type parameter (<code>T[]</code> in generic code)</td><td><code>sorting</code>, <code>binary-search-tree</code>, <code>priority-queue</code>, <code>linked-list</code>, <code>state-machine</code>, <code>map-set</code>, <code>lru-cache</code>, <code>validation</code></td></tr>
+<tr><td>Two spellings of one object type in an array (<code>{ from; to; count }[]</code>)</td><td><code>std-statistics</code></td></tr>
+<tr><td><code>[]</code> where <code>readonly number[]</code> is expected</td><td><code>sorting</code></td></tr>
+<tr><td><code>instanceof</code> narrowing an interface to a class</td><td><code>std-geometry</code></td></tr>
+<tr><td><code>this</code> as a result</td><td><code>text-table</code>, <code>std-statistics</code></td></tr>
+<tr><td>Tuples (<code>[string, number][]</code>, <code>[...map.entries()]</code>)</td><td><code>bank-account</code>, <code>trie</code>, <code>graph-search</code>, <code>map-set</code></td></tr>
+<tr><td>A module-level alias of a class (<code>const ascii = std.Std.Text</code>)</td><td><code>std-text</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="W7947KVJKX" data-kind="section">
+<h2>2. Unions with object types, generic instances and type parameters</h2>
+<p><code>TranslateUnion</code> (CheckerTypes.Unions.cs) admits three more member kinds.</p>
+<ul>
+<li><strong>Shapes.</strong>
+A union of object types (and classes, primitives, arrays) is carried as an object; <code>S | null</code> is the view's nullable form.
+Note 13 section 8's design:
+<ul>
+<li>a narrowing to a member (a discriminant test, <code>switch</code>, <code>in</code>) is the checked <code>Narrow</code> to its view, a TYPE_TEST of the view's interface (FunctionEmitter.Shapes.cs), so no other class's slots are ever read;</li>
+<li>a member read on the unnarrowed union reads member by member, as a union of classes does (<code>FieldOf</code>, Lowerer.Unions.cs): one <code>HasType</code> per member, the last one's narrowing checked.
+Note 13 proposed a common-member shape instead; the per-member form needs no closure change, and the common shape can replace it later without changing what a program observes;</li>
+<li><code>"k" in u</code> is true when the value is of a member that declares <code>k</code>, and holds it where that member makes it optional (<code>UnionIn</code>, R8 per member);</li>
+<li><strong>a fresh object literal under a union</strong> is built as the member the literal's type is assignable to (<code>UnionLiteralTarget</code>).
+TypeScript accepted it against the union, and R5 has required one member to take it.
+So <code>{ kind: "circle", r: 2 }</code> where <code>Shape</code> is expected is a literal of the circle member, its omitted optional members absent.
+Where several structurally different members take it, the ones that declare every member it writes are kept; if several still remain, it is refused (<code>AmbiguousLiteralTargets</code>), since which one it is would decide what a later narrowing finds, and choosing by the union's internal order would be a hidden rule;</li>
+<li><strong>a value of a class or of another object type enters a union of several object types only as one of its members' own view.</strong>
+A later narrowing tests whether its class lists the member's view, which nothing inserted.
+Refused for now ("does not support converting ..."): converting it to the member first is the follow-on (it needs the member's view at the flow, which lowering's <code>Coerce</code> does not have).
+Into <code>S | null</code> a class instance or another view converts by one <code>ToShape</code> to the nullable view (Profiling/ConversionRules.cs).</li>
+</ul>
+</li>
+<li><strong>Generic instances and type parameters, with the absent value only.</strong>
+<code>Node&lt;T&gt; | null</code> is the instance's nullable form, an open nullable reference in a template (ModuleEmitter.Unions.cs).
+<code>T | undefined</code> is <code>object?</code>, as note 09 section 4 planned: a value enters by <code>@to_object&lt;T&gt;</code>, which boxes a scalar and passes a reference through, and leaves by <code>@cast&lt;T&gt;</code> against T's exact type (FunctionEmitter.Representations.cs).
+Null passes <code>@cast</code> through, since T may itself be instantiated at a nullable type.
+Beside another member (<code>T | number</code>) they stay refused: generic code has no exact type for a runtime test of one member among others.</li>
+<li><strong>A member with no values is left out.</strong>
+An object type with a required property of type <code>never</code> has no values, so <code>Result&lt;number, never&gt;</code> is its other member alone (<code>HasNoValues</code>), and a value of it flows into <code>Result&lt;number, string&gt;</code> as that member's view.</li>
+<li><strong><code>never</code> as a type argument</strong> (inferred where <code>Result&lt;T, never&gt;</code> meets <code>map&lt;T, U, E&gt;</code>) is carried as the absent value's type: any one-cell carrier is exact for a type with no values.</li>
+<li><strong>Joins.</strong>
+A conditional or <code>??</code> whose contextual type is a union with an object-type member is made at it, each branch converted (CheckerTypes.Joins.cs): <code>c ? { ok: true, value } : { ok: false, error }</code> where <code>Result</code> is expected.
+Without one, the join's own union is its type when it has a carrier now (<code>c ? new Dog() : { age: 1 }</code>).</li>
+</ul>
+</section>
+<section id="NXT726467Y" data-kind="section">
+<h2>3. Arrays of a type parameter</h2>
+<p>The backend refused every operation on an array whose element is a type parameter (<code>RequireClosedElement</code>).
+The VM stamps a template per closed argument vector, so each stamped copy's array operations have a closed element type, and <code>@array_new</code>'s element witness is a type patch it resolves there.
+The backend now operates on such arrays (ModuleEmitterContext.Arrays.cs), and passes <code>@array_new</code>'s reference flag as true for a type parameter's element, as Caldril's own templates allocate <code>array&lt;T&gt;</code> (a template's value of a type parameter is one handle cell, VM-GEN-008(2)).
+Only a runtime test or cast of an array names its element exactly, so a union member <code>T[]</code> stays refused (22-closing-the-wave-3-gaps.html, section 3).</p>
+<p>In the frontend, <code>push</code> on such an array is the VM's own append and is admitted (Lowerer.Library.cs, one line).
+The runtime library's other array helpers are closed functions, so <code>slice</code>, <code>map</code> and the rest on <code>T[]</code>, and <code>map</code> to a <code>T[]</code>, stay refused until the library has generic helpers: the library stream's (<code>map</code> to a type parameter was compiled into a closed helper that named it, which the RMOD writer then rejected; it is refused at its call now).</p>
+</section>
+<section id="YJCEVVG90Z" data-kind="section">
+<h2>4. Object types holding every reference type, and one view per structure</h2>
+<ul>
+<li><strong>Members.</strong>
+A property's carrier is <code>object?</code> for every non-primitive type (note 13 section 4), so a member of an array, a union, a nullable value, a generic instance, a <code>Map</code> or <code>Set</code>, or a type parameter is carried there and read back by a checked <code>Narrow</code> (<code>IsMemberCarried</code>).
+The array a member holds is the same array: a push through the member is seen by the next read.
+A member of an array of a type parameter stays refused (section 3), and so does a promise.</li>
+<li><strong>One view per structure.</strong>
+Two object types with the same members, flags and types are one type in TypeScript, and now share one view (<code>ShapeType</code>, Lowerer.Shapes.cs; <code>ShapeRules.Identical</code> compares arrays, nullable types, unions, maps, sets, promises and generic instances too).
+So an array of one spelling of <code>{ from: number; to: number; count: number }</code> is an array of another, with no conversion an array could not have.</li>
+<li><strong>A slot of another carrier.</strong>
+A conformance's accessor moves a value between a field and a slot of different carriers in either direction (<code>Recarry</code>): a literal of one generic interface's instantiation (its field <code>object?</code>) listed for a plain interface's view (its slot <code>f64</code>).</li>
+</ul>
+</section>
+<section id="BCE3GP6MJV" data-kind="section">
+<h2>5. A fresh array literal at a readonly element type</h2>
+<p><code>mergeSort&lt;number&gt;([], cmp)</code>: the literal <code>[]</code> is typed <code>never[]</code>, and the readonly-array rule ("a mutable array is never viewed as a readonly array of another element type") refused it.
+A fresh array literal is built at the element type it flows into (14, item 22), so it is never a view of another array: the rule now exempts it (CheckerTypes.Shapes.cs).</p>
+</section>
+<section id="NC4QFS0RRV" data-kind="section">
+<h2>6. Generic interfaces and generic union aliases</h2>
+<p>R7 ("open generic shapes are refused in Phase A") is lifted, by making a generic interface one shape interface per declaration.
+Note 13 section 9 planned interface type templates with itable recipes (its step 7).
+This is simpler, and lets a value cross between generic and closed code as it is:</p>
+<ul>
+<li><strong>Translation.</strong>
+A generic interface's instantiation (<code>TreeNode&lt;number&gt;</code>, <code>TreeNode&lt;T&gt;</code> inside a generic class, <code>Column&lt;Planet&gt;</code>) is a shape at its instantiated members (<code>IsGenericInterfaceInstance</code>); a generic alias of type literals already was one.</li>
+<li><strong>One carrier per declaration.</strong>
+A property declared with a bare type parameter (<code>value: T</code>) is carried alike in every instantiation: as the parameter's constraint's primitive when that is a number, boolean or string (<code>from: S</code> with <code>S extends string</code>), and the property is required; otherwise as <code>object?</code> (<code>TsShapeMember.IsGenericTyped</code>, <code>GenericCarrier</code>).
+A member that an object literal in generic code gives a value of such a type (<code>{ v }</code> with <code>v: T</code>) is carried the same way, and so is a plain spelling of the same type (<code>{ v: number }</code>), unless a linked module lists it or a library exports it.
+Every other member is carried as before.
+So all instantiations of one declaration have one key: one shape interface.
+A <code>Cell&lt;number&gt;</code> built in closed code is read through <code>Cell&lt;T&gt;</code> in generic code, alone or in an array (<code>Column&lt;Planet&gt;[]</code> passed to <code>Table&lt;Row&gt;</code>'s constructor), with no conversion.</li>
+<li><strong>Contract types.</strong>
+Such a member's exact type in the shape's identity (TYPES kind 8) is its carrier, so the identity spells the one interface; so is that of a member whose type names a type parameter of the code (a view made inside a template).</li>
+<li><strong>Reads and writes.</strong>
+In generic code a member typed by a type parameter is named in the code being lowered (<code>PropertyType</code>: a class parameter in a method, a function parameter in a closure made inside it), and moves by <code>@cast&lt;T&gt;</code> / <code>@to_object&lt;T&gt;</code> from <code>object?</code>, or by <code>Reinterpret</code> from its constraint's primitive.
+In closed code it is the instantiation's type, unboxed or boxed by <code>Narrow</code> / <code>Inject</code>.</li>
+<li><strong>The closure.</strong>
+A member typed by a type parameter is accepted against another instantiation's (<code>ShapeRules.EitherOpen</code>): TypeScript has related the instantiations at the call, and every read and write is a checked conversion, so nothing is taken for a value of another type.</li>
+<li><strong>Generic code's bodies</strong> now pass through the structural conversions (Lowerer.Shapes.Conversions.cs), arguments of template calls and <code>new</code> of generic classes included.
+A class instance or a view flowing into a view inside a template was converted nowhere before.</li>
+<li><strong>Still refused:</strong> a member of an array of a type parameter (section 3), and a method whose types name a type parameter ("declare it as a property of a function type": a class's method would need an adapter template).</li>
+</ul>
+</section>
+<section id="5A4S0KNKN4" data-kind="section">
+<h2>7. A view narrowed to a class</h2>
+<p><code>shape instanceof Polygon</code> with <code>shape: Shape</code>: a value is the raw handle of its instance in every view, so the narrowing is a checked cast of the handle to the class (<code>NarrowsViewToClass</code>; <code>CarrierNarrows</code> and the backend's <code>NarrowingCast</code> take a view to a class).</p>
+</section>
+<section id="HKE3WG92JN" data-kind="section">
+<h2>8. <code>this</code> as a result</h2>
+<p>A method returning the polymorphic <code>this</code> type, declared (<code>add(row): this</code>) or inferred (<code>return this</code>), returns its declaring class's instance; the checker types a call on an instance of a class derived from it as the receiver's class, and lowering narrows the result to it, checked (<code>ReturnsThis</code>, <code>ThisResult</code>).
+The receiver is the result, so the cast always holds.
+A chained call on a generic class keeps its instantiation.</p>
+</section>
+<section id="9YDJ28PMSV" data-kind="section">
+<h2>9. A promise of a view</h2>
+<p><code>Promise&lt;S&gt;</code> for a view S, nullable or not: the task holds the raw handle as an object (Lowerer.Async.cs).
+An array still has no task type (its element does not travel in one).</p>
+</section>
+<section id="6N553743HN" data-kind="section">
+<h2>10. Not built here</h2>
+<table>
+<thead>
+<tr><th>Gap</th><th>Why, and whose</th></tr>
+</thead>
+<tbody>
+<tr><td>Tuples</td><td>A tuple is a fixed-length record: the natural representation is one generic synthetic class per arity (<code>&lt;&gt;tuple2&lt;A, B&gt;</code>, fields typed by its parameters, built by <code>NewGeneric</code> without a constructor as the generic cell is), so open element types come free and a <code>[K, V]</code> from a Map is an instantiation. Every operation on one (array literals of tuple type, <code>t[0]</code>, destructuring, <code>for (const [a, b] of pairs)</code>, spreading <code>map.entries()</code>) is in the library and expression streams' files, so it is left for a wave that owns them. 4 programs.</td></tr>
+<tr><td>A module-level alias of a class</td><td><code>const ascii = std.Std.Text</code> uses a class as a value, which the profile refuses (section 9, "a class is not a value"). An alias rule (a <code>const</code> initialized with a class is the class, read through its members) is additive, but the binding and its statement are lowered in Lowerer.Modules.cs and Lowerer.Statements.cs. 1 program.</td></tr>
+<tr><td>A class instance or another view into a union of object types</td><td>Section 2.</td></tr>
+<tr><td>Library helpers over <code>T[]</code></td><td>Section 3: the library stream's.</td></tr>
+<tr><td><code>T</code> beside another member of a union; <code>T[]</code> in a union or as a shape member</td><td>Sections 2, 3 and 6.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="YA4F7EJ36T" data-kind="section">
+<h2>11. Tests and verification</h2>
+<p><code>TypeRepresentationTests</code> (compiler/tests/Caldril.TypeScript.Frontend.Tests): 17 programs, each compiled and run on the native VM, its output what Node prints (<code>node --experimental-transform-types</code>, checked when written), and 6 refusals.
+Four earlier refusal cases whose constructs now lower were given cases that stay refused (CheckerSeamTests, UnionsAndNarrowingTests, ClosingTheGapsTests, StructuralTypesTests), and CheckerSeamTests' <code>this</code> case became a program here.</p>
+<p>Measured on this branch:</p>
+<ul>
+<li><strong>The corpus:</strong> 1 of 30 programs passed at the base (<code>word-count</code>), 3 now (<code>game-of-life</code> and <code>markdown-lite</code> too).
+Six more get further, each now stopping on another stream's gap: <code>binary-search-tree</code> and <code>text-table</code> on <code>map</code> over or to an array of a type parameter, <code>sorting</code> on <code>slice</code> over one, <code>std-geometry</code> on <code>flatMap</code> (the library); <code>std-statistics</code> on a rest parameter (parameters); <code>bank-account</code> on a tuple (section 10).
+The others' first causes are the library's, the variance stream's or the parameters stream's, unchanged.</li>
+<li><strong>The suites:</strong> Caldril.TypeScript.Frontend.Tests 1090/1090 (the base's 1068, less one refusal case, and these 23); Caldril.Compiler.Tests 2323/2323; RMOD fragments 360/360; Index 58/58; <code>vm.test</code> 8/8; portable tests 170/170 under WASM; <code>examples.test</code> 20/20; <code>hosting.test</code> 14/14.</li>
+<li><strong>Native = WASM:</strong> the suite run against the WASM bundle's Std keeps 407 modules (the corpus's three among them), and all 407 print the same on the WASM VM.</li>
+<li><code>conformance.generate</code> changed nothing; <code>conformance.check</code>, <code>docs.check</code> and <code>ids.check</code> pass.</li>
+</ul>
+</section>
+<section id="FZ0ZPBCA46" data-kind="section">
+<h2>12. Edits to files other streams own</h2>
+<ul>
+<li><code>Lowering/Lowerer.Library.cs</code> (library): <code>push</code> on an array of a type parameter admitted, and <code>map</code> to an array of a type parameter refused at its call (section 3).
+Two conditions.</li>
+<li><code>Lowering/Lowerer.Expressions.cs</code> (parameters and operators): a method call's result passes through <code>ThisResult</code> (section 8).
+One line.</li>
+<li><code>Lowering/CheckerTypes.Expressions.cs</code> (shared with the variance stream): <code>ValueType</code> takes an object literal under a union as the member it is built as (section 2).
+Two lines, outside <code>CheckRepresentable</code>.</li>
+<li><code>Lowering/CheckerTypes.Joins.cs</code>, <code>Lowering/Lowerer.Async.cs</code>: one condition each (sections 2, 9).</li>
+</ul>
+</section>
+</article>

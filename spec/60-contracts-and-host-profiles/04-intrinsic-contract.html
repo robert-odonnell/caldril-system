@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Intrinsic contract</title>
+<article id="CONTRACT-INTRINSICS" data-kind="specification">
+<h1>Intrinsic contract</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Intrinsic contract</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.10</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-DISCIPLINE</li><li>CONTRACT-OPCODES</li></ul></td></tr>
+</table>
+<section id="7MVAMZ6HJY" data-kind="section">
+<h2>Contract join</h2>
+<p>The intrinsic contract is one declared table, <code>caldril-contracts/intrinsics.json</code>.
+For each intrinsic it holds the identity, its name, the lifecycle and surface, the machine arity, the typed signature with its intrinsic interface method, failure style and witnesses, the documentation, the required grant, the handler and the verifier's special cases as named flags.
+Every other view is generated from it by <code>rl run intrinsics.generate</code>, and <code>rl run intrinsics.check</code> fails when a generated view differs from what the table gives:</p>
+<ol>
+<li>the VM catalogue (<code>intrinsic_table.generated.h</code>): the identities, under the table's names, machine arities, the retired set, fixed grants, flags and names;</li>
+<li>the VM dispatch (<code>intrinsic_dispatch.generated.h</code>): one case for every live intrinsic and none for a retired one, with the fixed grant checked before the handler;</li>
+<li>the assembler catalogue (<code>IntrinsicCatalog.generated.cs</code>): the identities, machine arities and retired set;</li>
+<li>the lifecycle ledger, <code>caldril-contracts/IntrinsicLifecycle.json</code>;</li>
+<li>the <code>String</code> intrinsic members of the TypeScript profile's <code>lib.profile.d.ts</code>.</li>
+</ol>
+<p>An intrinsic is added by adding its entry to the table, with a free identity, and writing its handler.
+No view may introduce an intrinsic absent from the table.
+<code>CONTRACT-INTRINSIC-VALUES</code> states what the value intrinsics do.</p>
+<p><code>@isolate_spawn_granted</code> returns <code>Cap&lt;Supervision&gt;</code>, and <code>@isolate_join</code> and <code>@isolate_cancel</code> take one (<code>VM-ISO-010</code>).
+<code>@mailbox_attenuate</code> and <code>@mailbox_send_with</code> are generic over the capability's marker, which is <code>Mailbox</code> or <code>Supervision</code>; any other marker is refused (<code>CONTRACT-DELEGATE-002</code>).
+<code>@timer_wait_ms</code> requires <code>clock:invoke</code>, the only fixed grant in the table.</p>
+</section>
+<section id="N1KY676JK8" data-kind="section">
+<h2>Contract envelope</h2>
+<section id="INTRINSIC-001" data-kind="rule">
+<h3>INTRINSIC-001 — identity range</h3>
+<ol>
+<li id="INTRINSIC-001(1)" data-kind="clause">
+<p>The contract, named <code>Std Intrinsics v0</code> in the table, assigns identities in the range from <code>1</code> through <code>IntrinsicId::LayoutWrite</code> (269).
+A reserved but unassigned slot has no declaration or arity.
+The assembler and VM reject a call to such a slot as an unknown intrinsic.</p>
+</li>
+<li id="INTRINSIC-001(2)" data-kind="clause">
+<p>Every identity occurs exactly once in the lifecycle ledger.</p>
+</li>
+<li id="INTRINSIC-001(3)" data-kind="clause">
+<p><code>@fiber_current_id</code> (162) takes no operands and returns the executing fibre's isolate-local <code>i32</code> identity, stable for its lifetime and distinct from every other fibre in that isolate.
+It never traps for a valid call.
+DI uses it to distinguish re-entry by its factory owner from a concurrent waiter; waiting itself uses the existing <code>@fiber_yield</code>.
+Spawn, join and cancellation primitives do not expose the executing fibre's identity, and module-constant synchronization is keyed by compiler-owned constant ids, not per-container entries.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-002" data-kind="rule">
+<h3>INTRINSIC-002 — surfaces</h3>
+<ol>
+<li id="INTRINSIC-002(1)" data-kind="clause">
+<p>Every identity is a public intrinsic, a retired identity (clause 4), or a VM-internal handler: <code>IntrinsicId::ModuleState</code> and <code>IntrinsicId::ModuleStatePublish</code>, which only a module that carries <code>MODULE_INIT</code> may call (<code>VM-VER-018(1)</code>), or <code>IntrinsicId::FiberAwaitTurn</code> (<code>VM-FIBER-005(5)</code>).</p>
+</li>
+<li id="INTRINSIC-002(2)" data-kind="clause">
+<p>A public entry has one typed signature.</p>
+</li>
+<li id="INTRINSIC-002(3)" data-kind="clause">
+<p>A non-public entry has no name a program can call.</p>
+</li>
+<li id="INTRINSIC-002(4)" data-kind="clause">
+<p>The retired identities are the direct world intrinsics (<code>24..32</code>, <code>34</code>, <code>35</code>, <code>42..44</code> for console, file, clock, and argument access, and the unused accessors <code>65..67</code>), replaced by the world-service requests <code>99..100</code>; the integer-addressed ports <code>78..81</code>, replaced by the capability mailbox operations <code>89..96</code>; the direct callable isolate spawn <code>82</code>; and the manifest-less closure spawn <code>88</code>, replaced by <code>97</code>; and the following retired operations: the explicit collection <code>14</code>, the array iterator <code>15..19</code>, the untyped result forms <code>60</code> and <code>68</code>, and the token service-type helper <code>72</code>; the sentinel <code>i32</code> parse <code>38</code>; and the operations no compiler calls: <code>1</code>, <code>3..6</code>, <code>8</code>, <code>10</code>, <code>22</code>, <code>33</code>, <code>39</code>, <code>41</code>, <code>52</code>, <code>53</code>, <code>55</code>, <code>57..59</code>, <code>61</code>, <code>64</code>, <code>69</code>, <code>71</code>, <code>73</code>, <code>74..77</code>, <code>87</code>, <code>91</code>, <code>101..114</code>, <code>116</code>, <code>120</code>, <code>130</code>, <code>133..136</code>, <code>141..143</code>, <code>163</code>, <code>208</code>, <code>209</code>, <code>211</code> and <code>212</code>; the request intrinsics <code>199</code> and <code>200</code> (<code>INTRINSIC-009</code>); the byte-tree JSON codec <code>201</code> and <code>202</code>, replaced by <code>264</code> and <code>265</code> (<code>INTRINSIC-010</code>); and the output lookup <code>263</code>, replaced by <code>267</code>.</p>
+</li>
+<li id="INTRINSIC-002(5)" data-kind="clause">
+<p>Each keeps a ledger entry with lifecycle <code>retired</code>, surface <code>retired</code>, and a note, plus a replacement identity where one exists.
+Both verifiers, the VM's and the assembler's, reject a call to it, whatever its arguments are, and the VM names it: <code>retired intrinsic PrintI32 (1); recompile the module</code>.
+The VM's dispatch has no case for it.</p>
+</li>
+<li id="INTRINSIC-002(6)" data-kind="clause">Any module may call any public intrinsic.
+An intrinsic's safety is its own: whoever calls it, it checks the grants, capabilities, handles and values it is given, and it charges its work.
+No rule of the compiler, the verifiers or the VM about an intrinsic depends on the name of the module that calls it. A library that wraps an intrinsic gives it a name and types, and no authority.</li>
+</ol>
+</section>
+<section id="INTRINSIC-003" data-kind="rule">
+<h3>INTRINSIC-003 — machine arity</h3>
+<ol>
+<li id="INTRINSIC-003(1)" data-kind="clause">
+<p>Assembler, VM and lifecycle ledger agree on machine arity.</p>
+</li>
+<li id="INTRINSIC-003(2)" data-kind="clause">
+<p>Compiler-supplied hidden operands count toward machine arity even when they are absent from the user-written call.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-004" data-kind="rule">
+<h3>INTRINSIC-004 — declared failure behavior</h3>
+<ol>
+<li id="INTRINSIC-004(1)" data-kind="clause">
+<p>Every public intrinsic declares one failure style: result value, trap, or documented sentinel.</p>
+</li>
+<li id="INTRINSIC-004(2)" data-kind="clause">
+<p>The compiler type-checks the declared signature; the VM implements its failure style.</p>
+</li>
+<li id="INTRINSIC-004(3)" data-kind="clause">
+<p>An intrinsic that needs a fixed grant, a service and rights the calling isolate must hold, declares it in the table, and only there.
+The VM's dispatch checks it before the handler runs and traps <code>GrantMissing</code> with <code>&lt;name&gt; requires &lt;service&gt;:&lt;rights&gt;</code>, the name without its <code>@</code> (<code>timer_wait_ms requires clock:invoke</code>), one text for every intrinsic.
+A handler reads the isolate's ambient authority only where the table's <code>ambientReaders</code> names its header, and only after that check, so no check of its own can trap first.
+<code>@timer_wait_ms</code> (244) requires <code>clock:invoke</code>, and no other live intrinsic has a fixed grant.
+Intrinsics whose authority comes from a capability operand (the mailbox, service and isolate operations), or from the service an operand names (<code>@grant_rights</code>, <code>@grant_lookup</code>), have no fixed grant.</p>
+</li>
+<li id="INTRINSIC-004(4)" data-kind="clause">
+<p>At load, the host can read the fixed grants each module's intrinsic calls require, one entry per service with the union of the rights (<code>rill_module_required_grant_count</code> and <code>rill_module_required_grant</code>, Host ABI 2.3; <code>RillModuleIdentity.RequiredGrants</code> in <code>Caldril.Hosting</code>), and refuse a program before running it.
+The VM does not refuse a module for them; a call made without its grant traps as clause 3 says.</p>
+</li>
+<li id="INTRINSIC-004(5)" data-kind="clause">
+<p>An intrinsic dispatch charges the flat opcode unit.
+The common primitives charge the handler's copies, fills, allocations, text scans and graph visits as they happen (OPCODE-006).
+A partial failure retains the work it performed.
+A continuation uses the meter of its resuming step or poll (HOST-STEP-002).
+Work under the execution meter must be bounded by a constant times its charge.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-005" data-kind="rule">
+<h3>INTRINSIC-005 — additive evolution</h3>
+<ol>
+<li id="INTRINSIC-005(1)" data-kind="clause">
+<p>An existing identity is not reused.</p>
+</li>
+<li id="INTRINSIC-005(2)" data-kind="clause">
+<p>A removed public operation retains an explicit non-public ledger entry or requires a new major contract.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-006" data-kind="rule">
+<h3>INTRINSIC-006 — compiler-lowered operations</h3>
+<ol>
+<li id="INTRINSIC-006(1)" data-kind="clause">
+<p>Optional: An intrinsic may lower to a dedicated opcode rather than <code>CALL_INTRINSIC</code> when the contract states that requirement.</p>
+</li>
+<li id="INTRINSIC-006(2)" data-kind="clause">
+<p><code>IsolateSpawnGranted</code> identity 97 lowers to <code>ISOLATE_SPAWN</code>, which reads the closure, argument bytes, and grant manifest from <code>r1..r3</code> and writes the spawned isolate's handle, a capability value minted in the spawner's authority table (<code>VM-ISO-010(2)</code>), to <code>r0</code>, so the complete required register window is <code>r0..r3</code> (<code>VM-VER-009(2)</code>); verifiers reject it as an ordinary intrinsic call.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Granted isolate spawn is a VM control transition.
+It validates the closure, argument bytes and grant manifest in a fixed register window, transfers state and holds the spawner's turn until the new isolate is ready (<code>VM-ISO-004(3)</code>).
+The intrinsic identity names the source operation, and the opcode gives the verifier and scheduler a defined instruction boundary for the transition.</p>
+</section>
+<section id="INTRINSIC-007" data-kind="rule">
+<h3>INTRINSIC-007 — work bounded by the arguments</h3>
+<ol>
+<li id="INTRINSIC-007(1)" data-kind="clause">The table below gives the bounds of intrinsic work in terms of arguments and VM state.
+The primitives charge the deterministic portion each invocation performs (INTRINSIC-004(5)).</li>
+<li id="INTRINSIC-007(2)" data-kind="clause"><code>@string_index_of(s, needle, fromByte)</code> (<code>INTRINSIC-STRING-017</code>) does work linear in <code>byteLength(s) - fromByte + byteLength(needle)</code> and uses constant space for every pair of byte strings.
+Crochemore and Perrin's two-way search charges the probes actually made, including the factorization and the terminating comparison.
+A search that compares the needle at every offset costs their product, which for a 64 KiB text and a 32 KiB needle was about 10 ms for one call.</li>
+<li id="INTRINSIC-007(3)" data-kind="clause"><code>@equals_builtin&lt;T&gt;</code> and <code>@hash_builtin&lt;T&gt;</code> (<code>INTRINSIC-CORE-009</code>) walk a record or struct value with a stack of their own rather than the machine's, depth first in field order, and visit each record once per call.
+<code>@hash_builtin</code> hashes each record reachable from its argument once.
+<code>@equals_builtin</code> keeps the records it has taken as equal in classes (a union-find, as in Hopcroft and Karp's test of automaton equivalence) and walks a pair of records only when the classes do not already make it equal, so it walks fewer pairs than twice the records the two walks reach, however the two graphs share records; the first field that differs ends the call with false, and a record is never equal to itself without a walk, since a record holding NaN is not.
+A record that shares another (each holding the one before it twice) costs the number of records, not two to the power of the depth, and a chain of any length cannot exhaust the native stack.
+A record reached again while its own fields are being visited is a cycle.
+No compiled program builds one, since a record's fields are fixed at construction, but a hand-built module that writes a record's field can; such a value is invalid, and both trap <code>InvalidHandle</code>.</li>
+<li id="INTRINSIC-007(4)" data-kind="clause">The work shapes below use <code>len(x)</code> for a string's bytes or an array's elements, <code>G(x)</code> for the values reachable from <code>x</code>, and "per program" for a bound the loaded program fixes (its class depth, its interface tables).
+Every allocating intrinsic may trigger an opportunistic collection outside the execution meter.</li>
+</ol>
+<table>
+<thead>
+<tr><th>Work</th><th>Intrinsics</th></tr>
+</thead>
+<tbody>
+<tr><td>constant</td><td><code>@box_bool</code>, <code>@box_f64</code>; the f64 math (117 to 127, 146 to 161); <code>@array_get</code>, <code>@array_set</code>, <code>@array_length</code>, <code>@array_truncate</code>, <code>@is_array</code>, <code>@array_get_object</code>; <code>@weak_table_new</code>, <code>@weak_ref_new</code>, <code>@weak_ref_deref</code>; <code>@random_next</code>; <code>@string_from_unit</code>; <code>@string_byte_length</code>, <code>@string_byte_at</code>; the number and boolean spellings (40, 145), whose text is at most 32 bytes; the result, token and grant operations; <code>@assert</code>, the fiber operations other than spawn (<code>@fiber_start</code> also walks the tasks queued after its target, none right after the spawn); <code>@trap_raise</code>, <code>@trap_payload</code>, <code>@trap_set_payload</code>; the module state operations; <code>@mailbox_create</code>, <code>@mailbox_close</code>, <code>@mailbox_attenuate</code>; <code>@isolate_join</code>, <code>@isolate_cancel</code>; <code>@service_bind</code>, <code>@grant_lookup</code></td></tr>
+<tr><td>per program</td><td><code>@to_object</code>, <code>@is_closure</code> (the class's base chain and interface table); <code>@layout_supports</code>, <code>@layout_read</code>, <code>@layout_has</code>, <code>@layout_write</code> (the class's names, and the bytes compared with the key); <code>@format_builtin</code> of a non-string (one box or interface box, then a type's display name)</td></tr>
+<tr><td>logarithmic in the entries stored in a table and not deleted, whether or not a collection has dropped dead ones</td><td><code>@weak_table_get</code>, <code>@weak_table_set</code>, <code>@weak_table_has</code>, <code>@weak_table_delete</code> (the ordered search)</td></tr>
+<tr><td>linear in a bigint's limbs</td><td>the bigint conversions, <code>@bigint_unary</code>, <code>@bigint_compare</code>, <code>@bigint_compare_number</code>, <code>@bigint_narrow</code>; <code>@bigint_binary</code> for a sum, a difference, a shift or a bitwise operation</td></tr>
+<tr><td>the product of limb counts</td><td><code>@bigint_binary</code> for a product, a quotient, a remainder or a power; <code>@bigint_parse</code>, <code>@bigint_format</code> and <code>@format_builtin</code> of a bigint in a radix that is not a power of two</td></tr>
+<tr><td>the pattern times the text</td><td><code>@regex_match</code> (the pattern as <code>INTRINSIC-012(2)</code> expands it) and <code>@regex_unit_match</code>, and <code>@regex_check</code> and <code>@regex_unit_check</code> in the expanded pattern alone</td></tr>
+<tr><td>linear in the bytes</td><td><code>@byte_storage_new</code>, <code>@byte_storage_range</code> where it copies, <code>@byte_storage_set</code>, <code>@byte_storage_fill_number</code>, <code>@byte_storage_fill_big_int</code>, <code>@byte_storage_copy_within</code>, <code>@byte_storage_from_bytes</code>, <code>@byte_storage_to_bytes</code>, <code>@byte_storage_reverse</code>; the other <code>@byte_storage</code> operations are constant</td></tr>
+<tr><td>linear in an argument</td><td><code>@string_concat</code> (<code>len(a) + len(b)</code>); <code>@string_cut</code> (the piece); <code>@string_compare</code> (the shorter); <code>@string_starts_with_at</code> (the prefix); <code>@string_index_of</code> (clause 2); <code>@string_code_points</code>, <code>@string_advance</code> (the bytes walked, plus <code>len(s)</code> once per string to classify it, cached); <code>@string_parse_f64_or_nan</code> (<code>len(s)</code>); <code>@string_to_upper_case</code>, <code>@string_to_lower_case</code> (<code>len(s)</code>, with output space linear in it, <code>INTRINSIC-STRING-020</code>); <code>@string_unit_length</code>, <code>@string_unit_at</code>, <code>@string_unit_slice</code> (the bytes walked, <code>INTRINSIC-STRING-022(4)</code>, and the piece); <code>@string_unit_index_of</code>, <code>@string_unit_last_index_of</code> (both lengths); <code>@string_unit_compare</code>, <code>@string_well_formed</code>; <code>@read_json</code> (the text); <code>@string_to_bytes_utf8</code>, <code>@string_from_bytes_utf8</code>; <code>@array_new</code> (the length); <code>@array_slice</code> (the count); <code>@array_append</code> (<code>len(values)</code>, amortised over the destination's growth); <code>@trap_set_message</code>, <code>@trap_message</code> (the message); the mailbox send and receive operations (the bytes plus the attached capabilities); <code>@mailbox_take_caps</code> (the capabilities)</td></tr>
+<tr><td>linear in a value graph</td><td><code>@hash_builtin</code> (<code>G(value)</code>, clause 3); <code>@equals_builtin</code> (<code>G(a) + G(b)</code>, clause 3); <code>@render_value</code> (the values it visits and the text it writes); <code>@isolate_spawn_granted</code>, lowered to <code>ISOLATE_SPAWN</code> (the closure's and argument's graphs)</td></tr>
+<tr><td>linear in the spawner</td><td><code>@fiber_spawn</code>, <code>@fiber_spawn_with_cancel</code> (the spawner's frames and native ancestry, copied into the child)</td></tr>
+<tr><td>host time</td><td><code>@service_request</code> (the request's bytes, then the host's own work, outside the machine); <code>@timer_wait_ms</code> (time, not work)</td></tr>
+</tbody>
+</table>
+<ol start="5">
+<li id="INTRINSIC-007(5)" data-kind="clause">No intrinsic, and no walk the machine makes for one, recurses on the native stack over values a program built, so no program can end the host process by exhausting it.
+<code>@format_builtin</code> follows a box, or an interface box, to the value it holds in a loop; a scalar box stores the witness its call gives it, so a hand-built module can box a box, and a chain that reaches a box again traps <code>InvalidHandle</code>.
+The machine's other walks over program values, the collector's mark and an isolate's bootstrap transfer, keep their own stacks; the loader's recursion is bounded (<code>VM-LOAD-019(1)</code>).</li>
+</ol>
+</section>
+<section id="INTRINSIC-008" data-kind="rule">
+<h3>INTRINSIC-008 — Provider helpers and weak tables</h3>
+<ol>
+<li id="INTRINSIC-008(1)" data-kind="clause">
+<p><code>@provider_create</code> (196) is lowered by the compiler to <code>PROVIDER_CREATE</code> (<code>OPCODE-008(2)</code>).
+Both bytecode verifiers refuse <code>CALL_INTRINSIC 196</code> in every module.</p>
+</li>
+<li id="INTRINSIC-008(2)" data-kind="clause">
+<p><code>@provider_not_found</code> (197) takes a sealed collection and the three requested key strings.
+The VM checks the linked table for the minted declaration and raises <code>ProviderNotFound</code> with the diagnostic in CMP-TOKEN-003(4) only for a verified miss.</p>
+</li>
+<li id="INTRINSIC-008(3)" data-kind="clause">
+<p>What makes both safe for any caller is the collection they take.
+Only <code>PROVIDERS</code> makes one, for a provision token its module declares or imports.
+The VM seals it against writes and records its declaration in heap metadata that no instruction sets (<code>OPCODE-008(1)</code>).
+A provider is therefore always one the VM linked and verified for that declaration.
+Any other array, a copy of a collection's text included, traps <code>InvalidArray</code>.</p>
+</li>
+<li id="INTRINSIC-008(4)" data-kind="clause"><code>@weak_table_new</code>, <code>@weak_table_get</code>, <code>@weak_table_set</code>, <code>@weak_table_has</code> and <code>@weak_table_delete</code> (203 to 207) require no grant.
+A table operand that is not a live weak table traps <code>InvalidHandle</code>.
+A key is a live array or an instance of a class with a verified layout, compared by its handle, generation included; a structural view of an object is the same key as the object.
+A null table or key traps <code>NullDeref</code>.
+A string, scalar box, foreign host object, or stale or invalid handle used as a key traps <code>InvalidHandle</code>.
+A table's contents are not fields, so no bytecode reaches them.
+<code>get</code> returns the stored reference or absence, and <code>has</code> tests for the entry, whose stored value may itself be absent.</li>
+<li id="INTRINSIC-008(5)" data-kind="clause"><code>@weak_ref_new</code> (261) takes one object and returns an opaque weak reference.
+The target must be a valid identity key under clause 4. <code>@weak_ref_deref</code> (262) takes one live weak reference and returns the same target or undefined if collection cleared it.
+Both require no grant.
+A null or undefined operand traps NullDeref.
+An invalid, stale or wrong-kind operand traps InvalidHandle.
+The weak reference and table operations reject each other's receivers.
+Creation and a successful read keep the target through the current turn (VM-GC-006(4)).</li>
+</ol>
+</section>
+<section id="INTRINSIC-009" data-kind="rule">
+<h3>INTRINSIC-009 — Retired request intrinsics</h3>
+<ol>
+<li id="INTRINSIC-009(1)" data-kind="clause">
+<p>199 (<code>requests_inbox</code>) and 200 (<code>requests_require_reply</code>) are retired.
+Their numbers stay reserved, and a module that calls either is refused by name.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-010" data-kind="rule">
+<h3>INTRINSIC-010 — JSON and display</h3>
+<ol>
+<li id="INTRINSIC-010(1)" data-kind="clause"><code>@read_json(text: string, dictionary: object?, mode: i32) -&gt; object?</code> (264) parses one complete JSON text into values.
+<code>dictionary</code> is an instance of a class of the role <code>Map</code> with <code>string</code> keys and <code>object?</code> values, and gives the type of the objects built; any other object traps <code>TypeMismatch</code>.
+Mode 0 parses, 1 parses open values, and 2 also builds the source records a reviver reads; another mode traps <code>TypeMismatch</code>.
+Success returns an array of two elements, the value and the source records; failure returns a boxed error number (clause 4).</li>
+<li id="INTRINSIC-010(2)" data-kind="clause"><code>@render_value(value: object?, names: object?, gap: string, style: i32, level: f64) -&gt; object?</code> (265) renders one whole value.
+Style 0 writes JSON, 1 JSON of open values, and 2 the display that printing uses; 3 and 4 return a snapshot of public data, for JSON and for display, that program code converts.
+<code>names</code> limits the members written, <code>gap</code> is the indentation, at most 40 bytes and empty for style 2, and <code>level</code> is not negative; a bad style, gap or level traps <code>TypeMismatch</code>.
+The result is the text or the snapshot, undefined when program code must do the conversion, or a boxed error number (clause 4).
+Only public output fields are written (<code>RMOD-SECTIONS-007(7)</code>).</li>
+<li id="INTRINSIC-010(3)" data-kind="clause">Parsing uses ECMAScript's JSON grammar and binary64 conversion, including negative zero.
+A repeated key keeps its first position and last value.
+<code>__proto__</code> is a data key.
+Writing uses ECMAScript's string escaping and number spelling; non-finite numbers write as <code>null</code>, and both zeros as <code>0</code>. Rendering a string with an unpaired surrogate raises a catchable <code>InvalidArray</code>.
+JSON is limited to 128 nested containers and its output to 16 MiB; parsing limits the text and its result to 16 MiB in mode 0, and each token or key in modes 1 and 2. Display stops at four levels, with <code>{...}</code> or <code>[...]</code>.</li>
+<li id="INTRINSIC-010(4)" data-kind="clause">The error numbers are <code>Syntax</code> (2), <code>UnrepresentableString</code> (3), <code>LimitExceeded</code> (4) and <code>Cycle</code> (5).
+Parsing gives 2 to 4, and rendering 4 and 5.
+The TypeScript runtime maps <code>Syntax</code> to <code>SyntaxError</code>, <code>UnrepresentableString</code> (an unpaired surrogate in the parsed value) and <code>Cycle</code> to <code>TypeError</code>, and <code>LimitExceeded</code> to <code>RangeError</code>.</li>
+<li id="INTRINSIC-010(5)" data-kind="clause">Both run synchronously in the calling fiber, require no grant and call no program code.
+The VM charges their scans, comparisons, copies and allocations (<code>OPCODE-006</code>), and they observe the budget and cancellation while they work.
+The walks use explicit stacks.
+Scratch storage and results are charged to the isolate's allocation budget, and exhausting it traps <code>BudgetExhausted</code>.</li>
+</ol>
+<p><strong>Why.</strong>
+JSON is computation over values the program already holds, so asking the host for it would make a pure function depend on a grant and would let two hosts disagree.</p>
+</section>
+<section id="INTRINSIC-011" data-kind="rule">
+<h3>INTRINSIC-011 — Bigint operations</h3>
+<ol>
+<li id="INTRINSIC-011(1)" data-kind="clause">Identities 208 through 220 are, in order, <code>@bigint_from_i64</code>, <code>@bigint_from_u64</code>, <code>@bigint_from_f64</code>, <code>@bigint_to_i64</code>, <code>@bigint_to_u64</code>, <code>@bigint_to_f64</code>, <code>@bigint_parse</code>, <code>@bigint_format</code>, <code>@bigint_unary</code>, <code>@bigint_binary</code>, <code>@bigint_compare</code>, <code>@bigint_compare_number</code> and <code>@bigint_narrow</code>.
+The four conversions with <code>i64</code> and <code>u64</code> (208, 209, 211 and 212) are retired.
+The others run synchronously and require no grant, and an initializer of a prepared program may call them.</li>
+<li id="INTRINSIC-011(2)" data-kind="clause"><code>@bigint_parse</code> returns a result: error <code>1</code> is a magnitude over the limit of <code>VM-VAL-008(2)</code> and error <code>2</code> is invalid integer text.
+<code>@bigint_from_f64</code>, <code>@bigint_format</code>, <code>@bigint_unary</code>, <code>@bigint_binary</code> and <code>@bigint_narrow</code> answer null when the operation has no value: a number that is not a finite integer, a radix outside 2 through 36, a zero divisor, a negative exponent, a width out of range or a magnitude over the limit.
+<code>@bigint_compare_number</code> answers <code>2</code> for NaN.
+An operand that is not a live bigint traps.</li>
+<li id="INTRINSIC-011(3)" data-kind="clause">Each pass over limbs charges its work before it runs, and a multiplication charges the product of its operands' limb counts.
+Scratch and heap storage are charged before allocation.
+A pass whose result would exceed the limit fails before it produces the result.
+The native and WebAssembly VMs charge alike.</li>
+</ol>
+<p><strong>Why.</strong>
+An ordinary arithmetic operation allocates only its bigint.
+Null is enough to report the one way each can fail, and the source runtime knows which error to throw.</p>
+</section>
+<section id="INTRINSIC-012" data-kind="rule">
+<h3>INTRINSIC-012 — Regular expressions</h3>
+<ol>
+<li id="INTRINSIC-012(1)" data-kind="clause">Identity 221 is <code>@regex_check(pattern: string, flags: string) -&gt; i64</code> and identity 222 is <code>@regex_match(pattern: string, flags: string, text: string, start: i32, mode: i32) -&gt; array&lt;f64&gt;?</code>.
+They run synchronously and require no grant, and an initializer of a prepared program may call them.
+The operands give a pattern as text.
+Compiled programs are private to the VM, so no program can supply one.</li>
+<li id="INTRINSIC-012(2)" data-kind="clause">A pattern is made of literals, <code>.</code>, character classes and ranges, <code>\d</code>, <code>\w</code>, <code>\s</code> and their negations, <code>\b</code>, <code>\B</code>, the anchors <code>^</code> and <code>$</code>, capturing, noncapturing and named groups, alternation, and greedy and lazy quantifiers.
+Its escapes are <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\f</code>, <code>\v</code>, <code>\0</code>, <code>\xHH</code>, <code>\uHHHH</code>, <code>\u{...}</code> and an escaped metacharacter.
+The flags are <code>g</code>, <code>i</code>, <code>m</code>, <code>s</code>, <code>u</code> and <code>y</code>, each at most once.
+Matching reads Unicode code points whether or not <code>u</code> is given, and <code>\s</code> is ECMAScript's whitespace and line terminators.
+With or without <code>u</code>, <code>i</code> compares by Unicode 17.0.0 simple case folding: a scalar's fold is its CaseFolding.txt mapping of status <code>C</code> or <code>S</code>, or the scalar itself where it has none (the data <code>INTRINSIC-STRING-020</code> pins).
+A literal or escaped scalar matches an input scalar with the same fold, and a range matches when any of its members has the input scalar's fold; a class is negated after that.
+Multi-scalar folds (status <code>F</code>), the Turkic folds (status <code>T</code>) and locale tailoring do not apply, and <code>i</code> does not change what <code>\d</code>, <code>\w</code>, <code>\s</code>, <code>\b</code> and <code>\B</code> match.
+Backreferences, lookaround, Unicode property escapes and other escapes and flags are refused.
+So is a pattern over 16,384 UTF-8 bytes, over 128 nested groups, or over 4,096 units once its counted repetitions are expanded.
+<code>@regex_check</code> answers zero for an accepted pattern.
+Otherwise its high 32 bits hold the code-point position in the pattern or flags and its low 32 bits the reason: <code>1</code> syntax, <code>2</code> flags, <code>3</code> a backreference or numeric escape, <code>4</code> lookaround, <code>5</code> a Unicode property escape, <code>6</code> a size limit, <code>7</code> an escape outside the code-point range.</li>
+<li id="INTRINSIC-012(3)" data-kind="clause">A match is the leftmost one, with ECMAScript's priority among alternatives and quantifiers.
+Each repetition clears the captures inside it, and an optional iteration must consume a code point.
+A search for one match takes work proportional to the expanded pattern times the text it reads, and scratch proportional to the expanded pattern times its captures.</li>
+<li id="INTRINSIC-012(4)" data-kind="clause">Modes <code>0</code> to <code>4</code> find the first match with captures, all matches with captures, the separators of a split with captures, the first whole match, and all whole matches.
+Finding all matches takes work proportional to the expanded pattern times the text, and scratch proportional to the expanded pattern times the square root of the text, besides the matches.
+Each search resumes at the end of the last match, one code point on after an empty match.
+With <code>y</code> each match starts where the search stands.
+<code>start</code> is a byte offset.
+One that is not a code-point boundary traps <code>InvalidString</code>, and an invalid pattern or mode traps <code>TypeMismatch</code>.</li>
+<li id="INTRINSIC-012(5)" data-kind="clause">No match answers null.
+Otherwise the array holds the number of captures, group zero included, the number of named groups, and the offset of the first match.
+Each named group follows as its capture's number, its name's length and its name's code points.
+Each match is its code-point index followed by the start and end byte offsets of each capture, <code>-1</code> and <code>-1</code> for one that took no part.
+The whole-match modes give group zero only and no names.</li>
+<li id="INTRINSIC-012(6)" data-kind="clause">An isolate may keep compiled programs to use again.
+A kept program charges the work of compiling it, so a program's work does not depend on what is kept.
+Scratch and results are charged before allocation, and the native and WebAssembly VMs charge alike.</li>
+</ol>
+<p><strong>Why.</strong>
+A search whose work is bounded by the pattern times the text cannot be made to run for ever by the text a program is given.
+Backreferences have no such bound.</p>
+</section>
+<section id="INTRINSIC-013" data-kind="rule">
+<h3>INTRINSIC-013 — Byte buffers and typed views</h3>
+<ol>
+<li id="INTRINSIC-013(1)" data-kind="clause">Identities 223 to 238, <code>@byte_storage_new</code> to <code>@byte_storage_reverse</code>, implement byte buffers and the typed views over them.
+They run synchronously and require no grant.
+The class of a buffer or view is the program's class of that role (<code>VM-LOAD-009(6)</code>), which any module may declare, and a program without one traps <code>TypeMismatch</code> when it makes one.
+Caldril.TypeScript.Runtime declares all thirteen.
+A call checks that its handle is live and names the kind of object it needs.
+A buffer owns its bytes.
+A view is an object of its own that holds a buffer, a byte offset, a length and a kind, and the kind fixes the width of an element.
+Neither has fields bytecode can reach, and both compare by identity.</li>
+<li id="INTRINSIC-013(2)" data-kind="clause">A buffer has a fixed length of at most 2,147,483,647 bytes and starts as zeros.
+A length, count or offset given to a constructor is converted as ECMAScript's <code>ToIndex</code> does.
+The offset of a typed array is a multiple of its element width.
+Where the count is left out, the view takes the rest of the buffer, which must be a whole number of elements.
+An empty view at the end of a buffer is valid.
+The whole extent is checked before anything is allocated.
+An allocation that makes a buffer and its first view publishes both or neither.</li>
+<li id="INTRINSIC-013(3)" data-kind="clause">The elements of a typed array are little-endian.
+A <code>DataView</code> reads and writes at any offset, big-endian unless the call asks for little-endian.
+A store into an integer element truncates and wraps, one into <code>Uint8ClampedArray</code> saturates and rounds a tie to even, and one into <code>Float32Array</code> rounds to binary32.
+Storing a NaN number writes <code>0x7fc00000</code> in binary32 and <code>0x7ff8000000000000</code> in binary64.
+A copy between views of one kind keeps the exact bytes.</li>
+<li id="INTRINSIC-013(4)" data-kind="clause">A typed-array index that is negative, fractional, not finite or past the end traps <code>InvalidArray</code>, on a read and on a write, and negative zero is index zero.
+A constructor extent or offset that clause 2 does not allow and a <code>DataView</code> access outside its view answer a failed range instead, which TypeScript throws as <code>RangeError</code>.
+A failed range check changes no bytes.</li>
+<li id="INTRINSIC-013(5)" data-kind="clause">Taking a range either makes a second view of the same buffer or copies the bytes into a new one.
+Copying one view into another checks that the whole source fits before it writes, and reads every source element as it was before the copy where the two overlap, at any widths.
+A copy, fill or reversal charges its bytes before it starts.</li>
+<li id="INTRINSIC-013(6)" data-kind="clause">An <code>array&lt;u8&gt;</code> and a <code>Uint8Array</code> hold their bytes apart.
+<code>@byte_storage_from_bytes</code> and <code>@byte_storage_to_bytes</code> copy exactly the bytes of the array or the view.</li>
+</ol>
+<p><strong>Why.</strong>
+A view whose bounds could change after it was made would need its extent checked again at every step of a copy.
+Fixed buffers make one check enough.</p>
+</section>
+<section id="INTRINSIC-014" data-kind="rule">
+<h3>INTRINSIC-014 — Regular expressions by UTF-16 units</h3>
+<ol>
+<li id="INTRINSIC-014(1)" data-kind="clause">
+<p>Identity 259 is <code>RegexUnitCheck</code>, <code>@regex_unit_check(pattern: string, flags: string) -&gt; i64</code>.
+Identity 260 is <code>RegexUnitMatch</code>, <code>@regex_unit_match(pattern: string, flags: string, text: string, start: i32, mode: i32) -&gt; array&lt;f64&gt;?</code>.
+They run synchronously, require no grant and may run in an initializer of a prepared program.
+The caller gives the pattern itself.
+Compiled programs stay private to the VM.
+Both the pattern and the text can contain unpaired surrogates.
+Ill-formed storage traps <code>InvalidString</code>.</p>
+</li>
+<li id="INTRINSIC-014(2)" data-kind="clause">
+<p>The flags are <code>d</code>, <code>g</code>, <code>i</code>, <code>m</code>, <code>s</code>, <code>u</code> and <code>y</code>, each at most once.
+The mode decides how many matches and spans to return, independently of <code>g</code> and <code>d</code>. A pattern has literals, <code>.</code>, classes and ranges, <code>\d</code>, <code>\w</code>, <code>\s</code> and their complements, <code>\b</code> and <code>\B</code>, the anchors <code>^</code> and <code>$</code>, alternation, capturing, named and noncapturing groups, positive and negative lookahead and lookbehind, and greedy and lazy repetitions including counted ones.
+A name is an identifier and may repeat on distinct branches of a disjunction.
+The dot excludes line terminators unless <code>s</code> is set.
+With <code>m</code> the anchors also hold after and before a line terminator respectively.
+Digits are ASCII and whitespace includes ECMAScript's line terminators.
+Escapes include <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\f</code>, <code>\v</code>, <code>\0</code> without a following digit, <code>\c</code> and an ASCII letter, <code>\xHH</code>, <code>\uHHHH</code>, escaped syntax characters and slash, and within a class escaped hyphen and <code>\b</code> for backspace.</p>
+<p>With <code>u</code> a pair is one character, including two successive four-digit Unicode escapes for its halves.
+A lone half stands for itself.
+<code>\u{...}</code> gives a code point up to U+10FFFF.
+<code>\p{...}</code> and <code>\P{...}</code> take a general category or binary character property, or a value of <code>General_Category</code>, <code>Script</code> or <code>Script_Extensions</code> (also <code>gc</code>, <code>sc</code>, <code>scx</code>) in the table's exact spelling.
+Other identity escapes, malformed hexadecimal escapes, loose braces, a stray closing bracket, ranges with a class escape for an endpoint and quantified lookarounds are refused.</p>
+<p>Without <code>u</code> each UTF-16 unit is a character.
+An identity escape of a character outside Unicode identifier continuation is allowed.
+Escaped syntax characters and slash are also allowed.
+Only the ordinary grammar applies.
+Refuse a stray closing bracket, an unescaped brace outside a counted repetition or class, a quantified assertion, a class range with a class escape at either end, an incomplete escape, an identity escape of an identifier letter and a control escape without an ASCII letter.
+Use <code>\]</code>, <code>\{</code> and <code>\}</code> for literal closing brackets and braces.
+Both unit intrinsics report syntax error 1 for these patterns.</p>
+<p>At levels 2 through 4, check a regular expression literal at compilation.
+Apply the same grammar, flags, restrictions and limits to a call or construction of the library <code>RegExp</code> when both the pattern and flags are known.
+A string literal, a constant initialized by a known string and the concatenation of two known strings are known.
+Omitted arguments give empty strings.
+A type annotation or assertion alone supplies no text.
+Report an unsupported pattern, flag or size at the literal or the pattern argument with the same advice for each spelling.
+Refuse references even when the referenced capture exists.
+TypeScript errors take precedence.
+When the pattern or flags depend on a run-time value, the constructor checks them when called.
+Invalid syntax or flags throw <code>SyntaxError</code>.
+For a property escape <code>\p{...}</code> or <code>\P{...}</code> without <code>u</code>, both the compiler and the run-time error say that the escape needs the <code>u</code> flag.
+Level 1 uses the interpreter's JavaScript grammar.</p>
+<p>Neither mode executes numeric or named backreferences or flag groups.
+A reference to an existing capture gives reason 3 after the whole pattern has been parsed.
+A missing capture, an octal escape or a decimal escape inside a class is a syntax error.
+Reversed ranges are refused.
+Limits are 16,384 bytes of pattern before splitting pairs, 128 nested groups, 4,096 syntax nodes, 4,096 for a repetition bound and 4,096 units of expanded pattern weight.
+Building the machine also limits recursion to below 512 and visits to 16,384.
+A check answers zero for an accepted pattern.
+Otherwise the high 32 bits give the parser position (flags by character, pattern by unit without <code>u</code> and by character with it).
+The low 32 bits give 1 for syntax, 2 for flags, 3 for a reference or numeric escape, 5 for an unknown property, 6 for a size limit and 7 for a value beyond the code-point range.</p>
+</li>
+<li id="INTRINSIC-014(3)" data-kind="clause">
+<p>With <code>i</code> and <code>u</code>, equivalent characters have the same Unicode 17.0.0 simple fold (CaseFolding.txt status C or S).
+With <code>i</code> alone the key is the uppercase of one unit, leaving it unchanged if that would take several units or map a non-ASCII unit to ASCII.
+A literal, range or property member accepts any equivalent spelling.
+The complement in <code>\P</code> applies before looking for such a spelling, and negation of a class applies after.
+Word characters are ASCII letters, digits and underscore, with U+017F and U+212A added only with both <code>i</code> and <code>u</code>. Word boundaries use that same set.
+No locale tailoring applies.</p>
+</li>
+<li id="INTRINSIC-014(4)" data-kind="clause">
+<p><code>start</code>, match indices and both ends of every span count UTF-16 units from zero.
+A start outside zero through the length traps <code>InvalidString</code>.
+With <code>u</code> a start between the halves of a pair moves back to its first half.
+Modes 0 through 4 find the first match with captures, all matches with captures, split separators with captures, the first whole match and all whole matches respectively.
+An invalid mode or pattern traps <code>TypeMismatch</code>.
+A search takes the leftmost match in ECMAScript alternative and quantifier order.
+A repetition clears its inner captures.
+An optional iteration must consume a character.
+Lookbehind reads backwards.
+Positive assertions keep their captures.
+Each search resumes at the previous end and advances one character after an empty match.
+With <code>y</code> a match must start where the search stands.
+Split ignores <code>y</code>, leaves out an empty separator at the previous end or initial position and does not start a separator at the end of nonempty text.
+It tests empty text once.</p>
+</li>
+<li id="INTRINSIC-014(5)" data-kind="clause">
+<p>No match answers null.
+Otherwise the first three numbers are the number of groups including group zero, the number of names and the array offset of the first row.
+Each name follows as its group number, its length in code points and those code points.
+Each row gives the match index and then, in group order, the inclusive start and exclusive end of each capture.
+Group zero is the whole match.
+A group that took no part has both ends −1.
+An empty capture has equal nonnegative ends.
+Whole-match modes give group zero alone and no names.</p>
+</li>
+<li id="INTRINSIC-014(6)" data-kind="clause">
+<p>For a fixed pattern the work is linear in the text, including when finding all matches and resolving lookarounds.
+An isolate may reuse compiled patterns.
+The key includes the reading, pattern and flags.
+A hit charges compilation work too.
+Scratch and result storage count against the allocation budget.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A caller can slice the original text at the returned positions, including between halves of a pair.
+The same spans serve a replacement, the indices of a match and a split.</p>
+</section>
+<section id="INTRINSIC-015" data-kind="rule">
+<h3>INTRINSIC-015 — Layout lookups and optional writes</h3>
+<ol>
+<li id="INTRINSIC-015(1)" data-kind="clause"><code>@layout_supports(value: object?, operation: i32) -&gt; bool</code> (266) says whether the value's own class permits a lookup: <code>1</code> read, <code>2</code> own or <code>4</code> membership (<code>RMOD-SECTIONS-007(7)</code>).
+<code>@layout_read(value: object?, key: string) -&gt; object?</code> (267) returns the field with that name: a reference field's reference unchanged, a boolean or <code>f64</code> field's value boxed with its recorded type, and undefined when the name is missing or its field is not present.
+<code>@layout_has(value: object?, key: string, inherited: bool) -&gt; bool</code> (268) says whether the name is present, without reading or boxing its value; with <code>inherited</code> it needs the membership permission, and otherwise own.
+A present field that holds undefined is present.
+None of them requires a grant or calls program code.
+<code>@output_member</code> (263) is retired.</li>
+<li id="INTRINSIC-015(2)" data-kind="clause">A read or a test on a value whose class does not permit it traps <code>TypeMismatch</code>; it is never answered as a missing name.
+A stale or invalid reference traps <code>InvalidHandle</code>, in <code>@layout_supports</code> too.
+Each comparison is charged to the execution budget and each box to the allocation budget.</li>
+<li id="INTRINSIC-015(3)" data-kind="clause">The compiler names only public fields, so these operations never read a private or protected one.
+Printing an object and <code>JSON.stringify</code> both write its public fields only; a class that wants more in its JSON writes a <code>toJSON</code>.</li>
+<li id="INTRINSIC-015(4)" data-kind="clause"><code>@layout_write(receiver: object, ordinal: i32, value: object?) -&gt; void</code> (269) writes the optional field with that zero-based ordinal.
+Only code of the module that defines the receiver's class may call it, and only for a field whose layout permits the write (<code>RMOD-SECTIONS-007(7)</code>); anything else traps <code>TypeMismatch</code>, and an invalid or stale handle traps <code>InvalidHandle</code>.
+It requires no grant and calls no program code.
+The compiler uses it only for public, writable data stored exactly as <code>object?</code>, after it has checked the assignment; readonly members, accessors and checked stores keep their own setters.</li>
+<li id="INTRINSIC-015(5)" data-kind="clause">When the member was not present, its name moves to the end of the object's stored order.
+An object without a stored order has the first names of its layout, as many as the field's write prefix says; when the member is already the last of them, no order is stored.
+A write to a present member leaves the order as it is.
+A value of undefined sets the presence bit, and null is a value like any other.</li>
+<li id="INTRINSIC-015(6)" data-kind="clause">Every check, charge and allocation of a write comes before the first change to the receiver, and order, value and presence are then stored with no collection or failure between them.
+A write that is refused, or that exhausts a budget, leaves the receiver unchanged.</li>
+</ol>
+</section>
+</section>
+<section id="JNJC077ZMF" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="PBG6HJ3VRV" data-kind="table-row"><td>INTRINSIC-001(1)</td><td><code>IntrinsicCatalogTests.StdIntrinsicsV0RuleEveryDeclaredIdHasAnArityEntry</code>, <code>IntrinsicCatalogTests.StdIntrinsicsV0RuleUnknownIdsAreRejected</code>, <code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code>, <code>vm_verifier_tests::VM verifier rejects identities reserved for another stream and not yet assigned</code></td><td>structural</td></tr>
+<tr id="V9SXJK3WED" data-kind="table-row"><td>INTRINSIC-001(2)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code></td><td>structural</td></tr>
+<tr id="HABEH1BQP1" data-kind="table-row"><td>INTRINSIC-001(3)</td><td><code>scheduler_tests::current fibre identity is stable and distinguishes executing fibres</code></td><td>structural</td></tr>
+<tr id="NCKVS0PY33" data-kind="table-row"><td>INTRINSIC-002(1)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code></td><td>structural</td></tr>
+<tr id="E2RFZTXNVV" data-kind="table-row"><td>INTRINSIC-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VPVEXK9NFB" data-kind="table-row"><td>INTRINSIC-002(3)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code></td><td>structural</td></tr>
+<tr id="2X9BAYK9PG" data-kind="table-row"><td>INTRINSIC-002(4)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code>, <code>vm_verifier_tests::every retired iterator intrinsic is rejected regardless of its former arity</code>, <code>vm_verifier_tests::VM verifier rejects calls to retired intrinsic identities</code></td><td>structural</td></tr>
+<tr id="2N3TJ1KGBZ" data-kind="table-row"><td>INTRINSIC-002(5)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code>, <code>ModuleVerifierTests.RmodV6RuleAnIntrinsicThatIsAnInstructionIsNeverCalled</code>, <code>ModuleVerifierTests.RmodV6RuleARetiredIntrinsicIsRefusedAsTheVmRefusesIt</code>, <code>vm_verifier_tests::a module that asks for a collection is refused by the intrinsic's name</code>, <code>vm_verifier_tests::an intrinsic that is an instruction is refused by the names of both</code>, <code>vm_verifier_tests::the retired direct clock read is refused at load and has no handler</code>, <code>vm_verifier_tests::VM verifier rejects calls to retired intrinsic identities</code></td><td>structural</td></tr>
+<tr id="8S8DDRKNB2" data-kind="table-row"><td>INTRINSIC-002(6)</td><td><code>ModuleVerifierTests.AnOrdinaryModuleMayCallEachIntrinsicAndItsDeclaredRegistersAreChecked</code>, <code>open_intrinsics_tests::an ordinary module may call each intrinsic and every declared register is checked</code>, <code>open_intrinsics_tests::each intrinsic refuses forged and wrong-kind operands when it runs</code>, <code>OpenIntrinsicTests.AnOrdinaryModuleCreatesALinkedProviderFromAnIssuedCollection</code></td><td>structural</td></tr>
+<tr id="96FWNYT0PZ" data-kind="table-row"><td>INTRINSIC-003(1)</td><td><code>ModuleVerifierTests.RmodV6RuleIntrinsicArityComesFromThePinnedCatalog</code>, <code>scheduler_tests::current fibre identity is stable and distinguishes executing fibres</code></td><td>structural</td></tr>
+<tr id="6DHV1DYR4Y" data-kind="table-row"><td>INTRINSIC-003(2)</td><td><code>IntrinsicCatalogTests.StdIntrinsicsV0RuleRuntimeAritiesArePinned</code></td><td>structural</td></tr>
+<tr id="42WJAWH5FX" data-kind="table-row"><td>INTRINSIC-004(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="S5V24TPQW4" data-kind="table-row"><td>INTRINSIC-004(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="T0QKTD87CR" data-kind="table-row"><td>INTRINSIC-004(3)</td><td><code>RequiredGrantsTests.AModuleReportsTheFixedGrantsItsIntrinsicCallsNeed</code>, <code>scheduler_tests::the dispatch checks @timer_wait_ms's declared clock grant before its handler runs</code></td><td>structural</td></tr>
+<tr id="PNHS2F9G6M" data-kind="table-row"><td>INTRINSIC-004(4)</td><td><code>RequiredGrantsTests.AModuleReportsTheFixedGrantsItsIntrinsicCallsNeed</code></td><td>structural</td></tr>
+<tr id="JQ3FBSE049" data-kind="table-row"><td>INTRINSIC-004(5)</td><td><code>code_point_tests::a native string array publishes validated text facts with its bytes</code>, <code>json_intrinsic_tests::JSON codec charges work before its next dispatch and traps on low allocation budget</code>, <code>metering_tests::string constants and concatenation charge the byte transfers they perform</code>, <code>open_intrinsics_tests::regex_match charges the text before its start</code></td><td>structural</td></tr>
+<tr id="QTWQQKV3BK" data-kind="table-row"><td>INTRINSIC-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M00WX8F3WF" data-kind="table-row"><td>INTRINSIC-005(2)</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code></td><td>structural</td></tr>
+<tr id="NRC4HWCVCA" data-kind="table-row"><td>INTRINSIC-006(1)</td><td>no evidence required — permitted latitude</td><td>optional</td></tr>
+<tr id="2KENG71MK7" data-kind="table-row"><td>INTRINSIC-006(2)</td><td><code>vm_verifier_tests::isolate spawn has a fixed four handle register window</code></td><td>structural</td></tr>
+<tr id="DHCCTW594Q" data-kind="table-row"><td>INTRINSIC-007(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="4C9144YN79" data-kind="table-row"><td>INTRINSIC-007(2)</td><td><code>code_point_tests::index_of is linear and agrees with the definition on every needle</code></td><td>structural</td></tr>
+<tr id="Y2027RDGVY" data-kind="table-row"><td>INTRINSIC-007(3)</td><td><code>absent_reference_tests::undefined and null are each equal to themselves and to nothing else</code>, <code>ThreadTests.SeparateMachinesOnSeparateThreadsComputeAlike</code></td><td>structural</td></tr>
+<tr id="DZD5K8C21X" data-kind="table-row"><td>INTRINSIC-007(4)</td><td><code>open_intrinsics_tests::a weak table lookup charges the same units whether or not dead keys were collected</code></td><td>structural</td></tr>
+<tr id="V78Q474CA8" data-kind="table-row"><td>INTRINSIC-007(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="B5G50CZHB5" data-kind="table-row"><td>INTRINSIC-008(1)</td><td><code>ModuleVerifierTests.ProviderCreateIsRefusedAsAnIntrinsicCall</code>, <code>open_intrinsics_tests::an ordinary module may contain PROVIDER_CREATE but not call its intrinsic identity</code>, <code>OpenIntrinsicTests.AnArrayTheVmDidNotIssueNamesNoProvider</code>, <code>OpenIntrinsicTests.AnOrdinaryModuleCreatesALinkedProviderFromAnIssuedCollection</code></td><td>structural</td></tr>
+<tr id="WWYSV90FY4" data-kind="table-row"><td>INTRINSIC-008(2)</td><td><code>IntrinsicRoleTests.AProviderBuiltOverAnotherArrayCreatesNothing</code>, <code>OpenIntrinsicTests.AnArrayTheVmDidNotIssueNamesNoProvider</code>, <code>vm_exec_tests::provider_not_found raises ProviderNotFound only for a verified exact-key miss</code></td><td>structural and executable</td></tr>
+<tr id="MTARX4X3M5" data-kind="table-row"><td>INTRINSIC-008(3)</td><td><code>OpenIntrinsicTests.AnArrayTheVmDidNotIssueNamesNoProvider</code></td><td>structural</td></tr>
+<tr id="6J496D2Y3R" data-kind="table-row"><td>INTRINSIC-008(4)</td><td><code>open_intrinsics_tests::an ordinary module stores and finds a weak table entry</code></td><td>structural</td></tr>
+<tr id="QDBW7T869T" data-kind="table-row"><td>INTRINSIC-009</td><td><code>open_intrinsics_tests::the retired request intrinsics are refused by name</code></td><td>structural</td></tr>
+<tr id="QVVM61SPQD" data-kind="table-row"><td>INTRINSIC-010</td><td><code>JsonTests.RecursiveJsonAliasesUseJsonStorage</code></td><td>unattributed</td></tr>
+<tr id="5SBMDQZFQN" data-kind="table-row"><td>INTRINSIC-010(1)</td><td><code>JsonTests.RootNeedsNoGrants</code>, <code>JsonTests.SpawnedIsolateNeedsNoGrants</code></td><td>structural</td></tr>
+<tr id="TZRMGYXC0M" data-kind="table-row"><td>INTRINSIC-010(2)</td><td><code>json_intrinsic_tests::JSON writer rejects malformed tree bytes</code></td><td>structural</td></tr>
+<tr id="M182JK4NJ6" data-kind="table-row"><td>INTRINSIC-010(3)</td><td><code>json_intrinsic_tests::JSON codec enforces the byte and container limits</code>, <code>json_intrinsic_tests::JSON writer rejects malformed tree bytes</code>, <code>JsonStoreDiagnosticsTests.CheckerErrorKeepsTheInnermostJsonStoreRefusal</code>, <code>JsonStoreDiagnosticsTests.EachMapReturnBuildsNestedLiteralsAndFreshCallsAtTheJsonDestination</code>, <code>JsonStoreDiagnosticsTests.ImportedJsonUnionKeepsOnlyTheArgumentErrorAndTheInvalidStore</code>, <code>JsonStoreDiagnosticsTests.InnermostJsonStoreWinsOverEnclosingDiscriminantDecomposition</code>, <code>JsonStoreDiagnosticsTests.JsonStoreNamesTheNarrowedPropertyValue</code>, <code>JsonStoreDiagnosticsTests.UnannotatedMapBuildsNestedSpreadAtTheJsonDestination</code>, <code>JsonTests.DictionaryContextsUseTheIndexSignature</code>, <code>JsonTests.LimitsAreRangeErrors</code>, <code>JsonTests.StringifyPreservesValuesAndPropertyOrder</code>, <code>ResultDataTests.AStoredShapeCannotEnterAJsonElementSlot</code>, <code>ResultDataTests.FreshArraysAllocateAtTheirJsonDestination</code>, <code>ResultDataTests.JsonArrayWritesAcceptRepresentableElements</code></td><td>structural and executable</td></tr>
+<tr id="ZK2920H21K" data-kind="table-row"><td>INTRINSIC-010(4)</td><td><code>json_intrinsic_tests::JSON codec enforces the byte and container limits</code>, <code>JsonTests.LimitsAreRangeErrors</code>, <code>JsonTests.ParseDistinguishesSyntaxAndRepresentationFailures</code>, <code>JsonTests.StringifyPreservesValuesAndPropertyOrder</code></td><td>structural</td></tr>
+<tr id="FR0ZMA4V8F" data-kind="table-row"><td>INTRINSIC-010(5)</td><td><code>json_intrinsic_tests::JSON codec charges work before its next dispatch and traps on low allocation budget</code></td><td>structural</td></tr>
+<tr id="72MM640HYJ" data-kind="table-row"><td>INTRINSIC-011(1)</td><td><code>bigint_tests::bigint radix, binary64 rounding and width conversion agree with source semantics</code>, <code>open_intrinsics_tests::an ordinary module multiplies bigints and is refused an unknown operation</code></td><td>structural</td></tr>
+<tr id="WKES04BQ3P" data-kind="table-row"><td>INTRINSIC-011(2)</td><td><code>bigint_tests::bigint radix, binary64 rounding and width conversion agree with source semantics</code>, <code>open_intrinsics_tests::an ordinary module multiplies bigints and is refused an unknown operation</code></td><td>structural</td></tr>
+<tr id="4MSW12K8PC" data-kind="table-row"><td>INTRINSIC-011(3)</td><td><code>bigint_tests::bigint limb arithmetic matches recorded vectors</code>, <code>bigint_tests::bigint magnitude and work are bounded and heap charges precede allocation</code></td><td>structural</td></tr>
+<tr id="Z3WK79YA86" data-kind="table-row"><td>INTRINSIC-012(1)</td><td><code>IntrinsicCatalogTests.StdIntrinsicsV0RuleRuntimeAritiesArePinned</code>, <code>RegexTests.MatchingNeedsNoCapability</code></td><td>structural</td></tr>
+<tr id="QRQGQABC4Y" data-kind="table-row"><td>INTRINSIC-012(2)</td><td><code>regex_tests::regex syntax agrees with the shared literal corpus</code>, <code>regex_tests::regex Unicode simple folding in both match modes</code>, <code>RegexTests.LiteralParserAgreesWithTheVmCorpus</code>, <code>RegexTests.UnicodeSimpleFoldingWithAndWithoutU</code></td><td>structural and executable</td></tr>
+<tr id="XT9NNWGYGN" data-kind="table-row"><td>INTRINSIC-012(3)</td><td><code>regex_tests::regex Pike and checkpointed paths match recorded captures</code></td><td>structural</td></tr>
+<tr id="38YT4J9EKV" data-kind="table-row"><td>INTRINSIC-012(4)</td><td><code>open_intrinsics_tests::regex_match charges the text before its start</code>, <code>open_intrinsics_tests::regex_match checks the start and the mode an ordinary module gives it</code>, <code>regex_tests::regex Pike and checkpointed paths match recorded captures</code>, <code>RegexTests.GlobalReplacementWorkScalesWithInputAndOutput</code></td><td>structural</td></tr>
+<tr id="D6GGZ942N8" data-kind="table-row"><td>INTRINSIC-012(5)</td><td><code>regex_tests::regex Pike and checkpointed paths match recorded captures</code></td><td>structural</td></tr>
+<tr id="5YBXCZTZ2W" data-kind="table-row"><td>INTRINSIC-012(6)</td><td><code>regex_tests::regex charges linear work and reserves its scratch before use</code></td><td>structural</td></tr>
+<tr id="GD3EZYX77S" data-kind="table-row"><td>INTRINSIC-013(1)</td><td><code>byte_view_tests::byte views trace a shared buffer and keep it alive</code>, <code>byte_view_tests::opaque byte descriptors reject stale handles and allocate atomically</code>, <code>interface_call_tests::a byte-storage role gives the VM the class of any module</code>, <code>IntrinsicCatalogTests.StdIntrinsicsV0RuleRuntimeAritiesArePinned</code>, <code>IntrinsicRoleTests.ATypeScriptClassStatesAByteStorageRole</code>, <code>isolate_tests::isolate bootstrap copies one backing buffer for two captured byte views</code>, <code>open_intrinsics_tests::an ordinary module makes, writes and reads a byte view</code>, <code>TypedArrayTests.BufferOperationsNeedNoCapability</code>, <code>TypedArrayTests.UnsupportedBuiltinsNameSectionSixAndShadowedNamesRemainOrdinary</code></td><td>structural and executable</td></tr>
+<tr id="5WYQGE97PC" data-kind="table-row"><td>INTRINSIC-013(2)</td><td><code>byte_view_tests::opaque byte descriptors reject stale handles and allocate atomically</code>, <code>TypedArrayTests.AnOptionalLengthAndASetReadATypedArray</code>, <code>TypedArrayTests.ConstructorsApplyToIndexAndCheckAlignment</code></td><td>structural and executable</td></tr>
+<tr id="4CVGQDWK60" data-kind="table-row"><td>INTRINSIC-013(3)</td><td><code>byte_view_tests::byte view stores match recorded conversion vectors</code>, <code>TypedArrayTests.ConversionsAndEndianOrderMatchExpectedBytes</code></td><td>structural and executable</td></tr>
+<tr id="H5C9Y8GCFW" data-kind="table-row"><td>INTRINSIC-013(4)</td><td><code>byte_view_tests::byte view fill and copy debit bytes and refused bounds leave bytes alone</code>, <code>open_intrinsics_tests::an ordinary module makes, writes and reads a byte view</code>, <code>TypedArrayTests.SubscriptsTrapAndDataViewRangeErrorsAreCatchable</code></td><td>structural and executable</td></tr>
+<tr id="6NS8NZQZ71" data-kind="table-row"><td>INTRINSIC-013(5)</td><td><code>byte_view_tests::byte view fill and copy debit bytes and refused bounds leave bytes alone</code>, <code>TypedArrayTests.IterationAndCallbacksObserveLiveElementsAndSortingIsNumeric</code>, <code>TypedArrayTests.SubarrayAliasesSliceCopiesAndOverlappingSetUsesOriginalValues</code></td><td>structural and executable</td></tr>
+<tr id="BY8X6SXVK8" data-kind="table-row"><td>INTRINSIC-013(6)</td><td><code>IntrinsicFunctionTests.BytesCrossAsAUint8Array</code></td><td>executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

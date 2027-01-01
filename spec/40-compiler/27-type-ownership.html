@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Type ownership and type rules</title>
+<article id="CMP-OWNERSHIP" data-kind="specification">
+<h1>Type ownership and type rules</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Type ownership and type rules</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CMP-IR</li><li>CONTRACT-RMOD</li></ul></td></tr>
+</table>
+<section id="X8WAHFRVR5" data-kind="section">
+<h2>Purpose</h2>
+<p>Two compilers must agree on how a named source type is represented when it crosses a module boundary.
+The module contract (<code>EXPORTS</code>, <code>TYPES</code>) is the VM's view and does not carry that decision.
+This chapter states which types a compiler may let reach a boundary, and how an importing compiler comes to the same representation as the producer: both apply the same numbered type rules to one description of the types.</p>
+</section>
+<section id="9HX9VQ1K1N" data-kind="section">
+<h2>Model</h2>
+<ul>
+<li>The <strong>ownership rule</strong> sorts every type a compiler emits into one of four kinds and names, in a written register, the modules that own the shared ones.</li>
+<li>The <strong>type rules</strong> decide how a value of each declared type is represented.
+A library states its types once, as TypeScript text, and the number of the rules it was built with.
+An importer with the same rules reads the same representations from the text; one with other rules refuses the library.</li>
+</ul>
+</section>
+<section id="D85G74R332" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-OWNERSHIP-001" data-kind="rule">
+<h3>CMP-OWNERSHIP-001 — Type ownership</h3>
+<ol>
+<li id="CMP-OWNERSHIP-001(1)" data-kind="clause">Every type a compiler emits is exactly one of four kinds:
+<ul>
+<li><strong>A, owned exported nominal:</strong> declared by the module and exported with a descriptor and a fingerprint.</li>
+<li><strong>B, shared nominal:</strong> owned by the one module that clause 4 designates.
+Every other module names it by a Type import.</li>
+<li><strong>C, structural:</strong> an identity the VM interns program-wide: built-ins, arrays, functions, unions, string choices, tuples, shapes, back-references, and constructions over kind A or B nominals (and, inside the module that requests them, over its own kind D nominals; clause 2).</li>
+<li><strong>D, module-private nominal:</strong> every class the module does not export, and the synthesized classes: closure environments, <code>&lt;&gt;async{n}</code> start environments, <code>&lt;&gt;literal</code> classes, <code>&lt;&gt;initialized:f</code> and the like.</li>
+</ul>
+</li>
+<li id="CMP-OWNERSHIP-001(2)" data-kind="clause">A kind D nominal never appears, directly or inside a construction, in an <code>EXPORTS</code> signature, field, base or listing, or in a Type import.
+A module may use its own kind D nominal as a type argument of another module's template in its own code (<code>new Map&lt;string, Entry&gt;()</code> with an unexported <code>Entry</code>): the construction is cached by structural key (<code>VM-GEN-001(2)</code>) and names the argument by its owner's identity, and the first sentence keeps it from reaching another module.
+The producer refuses an export that breaks this clause at the export, with a diagnostic naming the declaration.</li>
+<li id="CMP-OWNERSHIP-001(3)" data-kind="clause">Every synthesized type that a boundary position can reach is kind B or C.</li>
+<li id="CMP-OWNERSHIP-001(4)" data-kind="clause">The kind B register is part of this rule, not inferred from names.
+Each entry is keyed by its owner's module identity, so the register adds no new kind of name:
+<ul>
+<li></li>
+<li><strong>Caldril.TypeScript.Runtime</strong> owns <code>Error</code>, <code>RangeError</code>, <code>TypeError</code>, <code>SyntaxError</code>, <code>SuppressedError</code>, <code>AggregateError</code>, <code>ThrownObject</code>, <code>Map`2</code>, <code>Set`1</code>, <code>WeakMap`2</code>, <code>WeakSet`1</code>, <code>TableEntry`2</code>, <code>Capability`1</code>, <code>URIError</code>, <code>GeneratorValue</code>, <code>AsyncGeneratorValue</code>, <code>IteratorResultValue</code>, <code>RegexIndicesValue</code>, <code>GenericFunction1</code> to <code>GenericFunction16</code>, <code>NeverParameter</code>, <code>OrdinarySymbol</code>, <code>ConsoleService</code>, <code>Supervision</code>, <code>Mailbox</code>, <code>Providers`1</code>, <code>Provider`1</code>, <code>ProviderKey</code>, <code>DateValue</code> (the UTC <code>Date</code> in <code>date.ts</code>), <code>TemplatePieces</code> (the template-strings descriptor), <code>RegexValue</code> and <code>RegexMatchValue</code> (a <code>RegExp</code> and its match), <code>ArrayBufferValue</code>, <code>DataViewValue</code> and the eleven typed-array classes from <code>Int8ArrayValue</code> to <code>BigUint64ArrayValue</code>, and the TypeScript task classes <code>&lt;&gt;Task</code>, <code>&lt;&gt;Promise`1</code> and <code>&lt;&gt;Promise&lt;Void&gt;</code>.
+Every TypeScript producer or consumer of a promise names the shared class owned by its pinned Caldril.TypeScript.Runtime.
+The task keeps that identity when passed to or returned from another project.
+No other module defines a class with a registered name.</li>
+</ul>
+</li>
+<li id="CMP-OWNERSHIP-001(5)" data-kind="clause">The producing compiler enforces this rule.</li>
+</ol>
+</section>
+<section id="CMP-OWNERSHIP-002" data-kind="rule">
+<h3>CMP-OWNERSHIP-002 — One description of a library's types</h3>
+<ol>
+<li id="CMP-OWNERSHIP-002(1)" data-kind="clause">
+<p><strong>One description.</strong>
+A TypeScript library's types are described once, by the TypeScript text in its <code>DECLARATIONS</code> scopes (<code>RMOD-SECTIONS-009</code>).
+No other part of the module repeats a declared type.
+Facts that TypeScript has no syntax for are documentation tags in that text, which only the compiler writes.
+They include <code>@receiver none</code> on a static method or accessor whose body does not use <code>this</code>, <code>@classAlias</code> on a constant that is a class itself, <code>@inert</code> on a function, a static method or a constant that holds a function, when a call of it with inert arguments has no effect, <code>@regexFlags</code> on a constant that holds a regular expression written with flags, <code>@jsonKeys</code> on a constant that holds an object literal, with the keys <code>JSON.stringify</code> writes in their order, and <code>@literal</code> on a constant whose declared type is the one literal it is initialized with.
+The compiler refuses these tags in a source file.</p>
+</li>
+<li id="CMP-OWNERSHIP-002(2)" data-kind="clause">
+<p><strong>Links.</strong>
+<code>EXPORTS</code> links the declarations to the module's code: it states the identity, signature and slot of each export as the module holds it.
+Every register an importer passes, field it stores and override it binds is typed by the use in <code>EXPORTS</code>.
+The class structure (bases, slots, listings) is read from <code>EXPORTS</code> and the dispatch tables.</p>
+</li>
+<li id="CMP-OWNERSHIP-002(3)" data-kind="clause">
+<p><strong>Each use is checked.</strong>
+Before an importer uses a parameter, result, field, accessor, binding, token or base-class slot of a library, it lowers the declared type by its own type rules and compares the result with the use in <code>EXPORTS</code>.
+A method's overloads are one method of the module, so a call of one passes its arguments in the types that method holds and takes its result at the overload's.
+If the module holds the position in another form, the importer refuses that use, and the diagnostic names the position and the reason.
+A type that another project cannot read, such as the library's own mapped type, is refused at the use in the same way.
+Other exports of the library remain usable.</p>
+</li>
+<li id="CMP-OWNERSHIP-002(4)" data-kind="clause">
+<p><strong>The number.</strong>
+A TypeScript library, the runtime library included, holds the number of the type rules it was built with, in decimal, as the text of the reserved scope <code>&lt;caldril:types&gt;</code>.
+The current number is 6.
+An importer whose number differs refuses the library: "rebuild <em>library</em>: it was built with type rules 5, this compiler uses 6".
+A library without the number, or with the retired scope <code>&lt;caldril:named-types&gt;</code>, is refused with a message that says to rebuild it.
+A library whose declarations cannot be read or do not check is refused in the same way, with the error as a note.
+If the program adds declarations to a global, the message names those as a possible cause.</p>
+</li>
+<li id="CMP-OWNERSHIP-002(5)" data-kind="clause">
+<p><strong>Raising the number.</strong>
+Every change to how a declared type is represented raises the number in the same change.
+This includes a change that keeps the carrier and alters only what a value in it means, because clause 3 compares carriers and would not notice it.
+The compiler's tests record how a fixed set of declared types is represented, and fail when the record changes and the number does not.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Two descriptions of one type can disagree, and a check between them only compares one compiler's two outputs.
+With one description, a stale module is refused by its content pin (<code>RMOD-DEPENDENCY-001</code>), a module of another compiler by the number, and a position held in another form at its use.</p>
+</section>
+<section id="CMP-OWNERSHIP-003" data-kind="rule">
+<h3>CMP-OWNERSHIP-003 — Presence of optional members</h3>
+<ol>
+<li id="CMP-OWNERSHIP-003(1)" data-kind="clause">A class the TypeScript compiler synthesizes for an object literal, spread or rest records at least each optional member that is present and holds <code>undefined</code>, an optional method written as <code>undefined</code> included, and never one that is missing.
+The record is private to the class.</li>
+<li id="CMP-OWNERSHIP-003(2)" data-kind="clause">Such a class with an optional property or a written optional method, and a class viewed through a shape with an optional property, lists the shape <code>{&lt;&gt;has(string): bool}</code>.
+The argument is the member's key in the shape's runtime form.
+It is asked only for a member whose slot holds <code>undefined</code>, or for an optional method that has nothing to call, and the result is whether the object has that member.
+For any other member the result has no meaning.</li>
+<li id="CMP-OWNERSHIP-003(3)" data-kind="clause">A reader takes a slot that holds anything but <code>undefined</code>, or an optional method that can be called, as present.
+Otherwise it calls <code>&lt;&gt;has</code> when the object lists the shape, and takes the member as missing when it does not.
+It need not ask where the compiler already knows the answer.</li>
+<li id="CMP-OWNERSHIP-003(4)" data-kind="clause">A source member name beginning with <code>&lt;&gt;</code> is refused.
+A dictionary's key is not a member name.</li>
+</ol>
+</section>
+</section>
+<section id="11JZY4PXBX" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="A7HNWRCVNV" data-kind="table-row"><td>CMP-OWNERSHIP-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7T4RMTKX19" data-kind="table-row"><td>CMP-OWNERSHIP-001(2)</td><td><code>ProjectPositionTests.ALibraryThatExportsAGeneratorIsRefused</code>, <code>TypeRulesTests.TheProducerRefusesAModulePrivateClassInAnExport</code></td><td>structural</td></tr>
+<tr id="FE9XMH7H4E" data-kind="table-row"><td>CMP-OWNERSHIP-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="E8E2RDJ23R" data-kind="table-row"><td>CMP-OWNERSHIP-001(4)</td><td><code>ProjectExportTests.ProjectsAwaitEachOthersTasksThroughFunctionsAndVirtualMethods</code>, <code>TypedArrayTests.ViewsKeepTheirIdentityInsideCarriersAndAcrossProjects</code>, <code>UtcDateTests.DatePassesThroughALinkedLibrary</code></td><td>structural</td></tr>
+<tr id="FHYS01FCZ1" data-kind="table-row"><td>CMP-OWNERSHIP-001(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CQ3Y6YWZ6P" data-kind="table-row"><td>CMP-OWNERSHIP-002(1)</td><td><code>TypeRulesTests.ALibraryFileWhosePathBeginsWithAnAngleBracketIsRefused</code>, <code>TypeRulesTests.ALibraryStatesItsTypesOnceAndTheNumberOfItsRules</code></td><td>structural</td></tr>
+<tr id="E5PX4BBV66" data-kind="table-row"><td>CMP-OWNERSHIP-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PTQ9HA36M1" data-kind="table-row"><td>CMP-OWNERSHIP-002(3)</td><td><code>JsonStoreDiagnosticsTests.ImportedJsonUnionKeepsOnlyTheArgumentErrorAndTheInvalidStore</code>, <code>JsonTests.Case3JsonValueExportRuns</code>, <code>JsonTests.JsonAliasAndFunctionCrossProjectBoundary</code>, <code>JsonTests.JsonValuesCrossSeparatelyCompiledDeclarations</code>, <code>ObjectDomainTests.AnObjectOfEitherDomainCrossesProjects</code>, <code>OpenDictionaryProjectTests.AnIndexSignatureWithNamedMembersIsRefused</code>, <code>OpenDictionaryProjectTests.ARecordResultAndExportedFieldsCrossProjects</code>, <code>OpenDictionaryProjectTests.CatalogueQueriesKeepValuesAndIterationOrder</code>, <code>ProjectExportTests.AnImportedMethodsOverloadsAreHeldInItsOwnTypes</code>, <code>ProjectExportTests.AnObjectTypeAliasCanBeAnImplementedListing</code>, <code>ProjectPositionTests.AccessorsCheckOnlyTheSelectedOperation</code>, <code>ProjectPositionTests.AnExportNoOtherProjectCanUseWarnsAtItsDeclarationAndIsRefusedWhereItIsUsed</code>, <code>ProjectPositionTests.APositionHeldInAnotherFormIsRefusedWhereItIsUsed</code>, <code>ProjectPositionTests.ASubclassUsesEverySlotOfItsBase</code>, <code>ProvisionTests.TwoProvidersRoundTripAndUseTheTokenContractAcrossProjects</code>, <code>SymbolTokenTests.ATokenInAnInertFileCanBeUsedAcrossFilesAndProjects</code>, <code>TypedArrayTests.ViewsKeepTheirIdentityInsideCarriersAndAcrossProjects</code>, <code>TypeRulesTests.AConstructorValueCrossesTheProjectBoundary</code>, <code>UtcDateTests.DatePassesThroughALinkedLibrary</code></td><td>structural</td></tr>
+<tr id="A96R2B000F" data-kind="table-row"><td>CMP-OWNERSHIP-002(4)</td><td><code>LanguageGateTests.ALibraryWhoseDeclarationsFailMustBeRebuilt</code>, <code>TypeRulesTests.ALibraryStatesItsTypesOnceAndTheNumberOfItsRules</code>, <code>TypeRulesTests.AModuleBuiltWithOtherTypeRulesMustBeRebuilt</code>, <code>TypeRulesTests.TheNumberTakesItsPlaceInByteOrder</code></td><td>structural</td></tr>
+<tr id="X1Q8PJNY6K" data-kind="table-row"><td>CMP-OWNERSHIP-002(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="E57MWPGC4B" data-kind="table-row"><td>CMP-OWNERSHIP-003(1)</td><td><code>OptionalPresenceTests.InIsTrueForAMemberThatHoldsNoValue</code>, <code>UndefinedMethodTests.AnOptionalMethodCanBeWrittenAsUndefined</code></td><td>executable</td></tr>
+<tr id="VRXQZE2772" data-kind="table-row"><td>CMP-OWNERSHIP-003(2)</td><td><code>ClassPresenceTests.AnUnsetFieldIsPresentAndAMissingMemberIsNot</code>, <code>CrossModulePresenceTests.EachProjectAsksAboutTheOthersObjects</code>, <code>UndefinedMethodTests.AnOptionalMethodCanBeWrittenAsUndefined</code></td><td>structural and executable</td></tr>
+<tr id="G7GC96RAAN" data-kind="table-row"><td>CMP-OWNERSHIP-003(3)</td><td><code>CrossModulePresenceTests.AnObjectThatCannotAnswerHasWhatItsSlotsHold</code></td><td>structural</td></tr>
+<tr id="4FV99HD137" data-kind="table-row"><td>CMP-OWNERSHIP-003(4)</td><td><code>CompilerMemberNameTests.ADictionaryKeyIsData</code>, <code>CompilerMemberNameTests.AMemberCannotTakeACompilerName</code></td><td>structural and executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

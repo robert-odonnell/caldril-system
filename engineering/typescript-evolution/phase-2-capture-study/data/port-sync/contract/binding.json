@@ -1,0 +1,17 @@
+{
+  "service": "binding",
+  "className": "BindingService",
+  "kind": 32,
+  "version": 1,
+  "errors": [
+    { "name": "UnknownBinding", "code": 1 },
+    { "name": "TypeMismatch", "code": 2 },
+    { "name": "BindingGone", "code": 3 },
+    { "name": "BadRequest", "code": 4 }
+  ],
+  "operations": [
+    { "name": "update", "op": 1, "rights": ["write"], "request": [{ "name": "binding", "type": "i32" }, { "name": "value", "type": "bytes" }], "response": [] },
+    { "name": "read", "op": 2, "rights": ["read"], "request": [{ "name": "binding", "type": "i32" }], "response": [{ "name": "value", "type": "bytes" }] },
+    { "name": "sync", "op": 3, "rights": ["read"], "request": [], "response": [] }
+  ]
+}

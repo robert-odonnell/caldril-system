@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the binder's control flow and namespaces</title>
+<article id="VNPYZTZ9Q3" data-kind="log">
+<h1>Phase 3: the binder's control flow and namespaces</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The binder port trial (<a href="04-binder-port-trial.html">04</a>) left two halves of <code>binder.go</code> deferred: control flow, and namespaces with ambient modules.
+Both are now translated from upstream <code>502a981</code> (<code>tsc/internal</code>), with upstream's names and shapes, because the checker port reads the flow graph for narrowing and needs the lib bound.
+This note records what was ported, how it was measured, the adapter gaps found, and what is still deferred.
+Date: 2026-11-26.</p>
+<section id="AP5ZTR04VP" data-kind="section">
+<h2>1. What was ported</h2>
+<table>
+<thead>
+<tr><th>File</th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Ast/Flow.cs</code></td><td><code>flow.go</code>: <code>FlowFlags</code>, <code>FlowNode</code>, <code>FlowList</code>, <code>FlowLabel</code> (a global alias of <code>FlowNode</code>, as upstream), <code>FlowSwitchClauseData</code>, <code>FlowReduceLabelData</code></td></tr>
+<tr><td><code>Ast/Node.Flow.cs</code></td><td><code>FlowNode</code>, <code>EndFlowNode</code>, <code>ReturnFlowNode</code>, <code>FallthroughFlowNode</code> on nodes; <code>FlowNodeData()</code>, <code>BodyData()</code>, <code>CaseOrDefaultClauseData()</code> dispatching by kind as upstream</td></tr>
+<tr><td><code>Binding/Binder.Flow.cs</code></td><td>The flow half of <code>binder.go</code>: labels, loops, break and continue, return and throw, try/catch/finally with reduce labels, switch clauses, conditions, logical, conditional and optional-chain flow, assignment, call and array-mutation nodes, parameter and binding-element initializers, the narrowing predicates</td></tr>
+<tr><td><code>Binding/Binder.cs</code></td><td>The flow parts of <code>bind</code>, <code>bindContainer</code> and <code>bindChildren</code>, in place: flow starts, IIFEs, <code>HasImplicitReturn</code>/<code>HasExplicitReturn</code>, <code>EndFlowNode</code>, <code>ReturnFlowNode</code>, unreachable marking (<code>NodeFlags.Unreachable</code>), unused labels</td></tr>
+<tr><td><code>Binding/Binder.Modules.cs</code>, <code>Ast/Utilities.Modules.cs</code></td><td><code>bindModuleDeclaration</code>, <code>declareModuleSymbol</code>, <code>getModuleInstanceState</code> (with alias targets), <code>bindNamespaceExportDeclaration</code>, ambient-module names and patterns</td></tr>
+<tr><td><code>Binding/ReferenceResolver.cs</code></td><td><code>referenceresolver.go</code>, with upstream's optional hooks</td></tr>
+<tr><td><code>Ast/Utilities.Flow.cs</code></td><td>The <code>ast</code> predicates the flow half calls</td></tr>
+</tbody>
+</table>
+<p><code>binder.go</code> is now translated except JavaScript, JSX and CommonJS binding, the strict-mode diagnostics (section 5) and the binder pool and arena helpers: 39 of its 168 functions remain.</p>
+<p>Adapter (<code>Ast/AstBuilder.cs</code>, ours):</p>
+<ul>
+<li><code>ModuleDeclaration</code>, with <code>namespace A.B.C</code> built as upstream's parser builds it: a chain of declarations, each inner one starting after its dot with a zero-width implicit <code>export</code>.</li>
+<li><code>declare global</code>, <code>export as namespace</code>, <code>import x = N.M</code>, <code>import x = require("m")</code> and <code>export import</code>.</li>
+<li>The <code>?.</code> token of an optional chain root, which <code>IsOptionalChainRoot</code> reads.</li>
+<li><code>.d.ts</code> files parsed in the ambient context, as upstream does.</li>
+</ul>
+<p><code>Node</code>, <code>SourceFile</code> and <code>Utilities</code> became <code>partial</code>; nothing else in them changed.</p>
+</section>
+<section id="5KVZFRTZHJ" data-kind="section">
+<h2>2. Measuring the flow</h2>
+<p>No baseline prints a flow graph.
+The measurement uses the checker diagnostics that the flow graph and the binder's flags decide.
+The test harness recomputes them from our binder with the checker's rules, and compares them with the <code>.errors.txt</code> baseline of the case's configuration.</p>
+<ul>
+<li><strong>Ported reporting.</strong>
+<code>FlowReachability.cs</code>, in the test project, translates:
+<ul>
+<li><code>isReachableFlowNode</code>;</li>
+<li><code>checkSourceElementUnreachable</code> and <code>isSourceElementUnreachable</code>, with the checker's walk: <code>withinUnreachableCode</code> and deferred function bodies.</li>
+</ul>
+</li>
+<li><strong>Comment directives.</strong>
+<code>@ts-ignore</code> and <code>@ts-expect-error</code> are applied as the program applies them.</li>
+<li><strong>Verdicts the checker decides.</strong>
+A call that may return <code>never</code> or assert, and an exhaustive switch, need types.
+The graph is evaluated twice: with every such node passing, and with every one ending the path.
+A verdict counts only when both agree; otherwise it is "depends on the checker". Call effects that declarations decide are decided:
+<ul>
+<li>a function declared in the file without a <code>never</code> or predicate return type passes;</li>
+<li>an unannotated variable passes;</li>
+<li><code>console.log</code> and the other lib <code>Console</code> methods pass.</li>
+</ul>
+</li>
+</ul>
+<p>Over the same selection as the <code>.symbols</code> comparison: 9,198 eligible cases, of which 8,642 are measured and 556 skipped (parse errors, out-of-profile syntax).</p>
+<table>
+<thead>
+<tr><th>Diagnostic</th><th>Measured where</th><th>Matched</th><th>Mismatched</th><th>Not attempted</th></tr>
+</thead>
+<tbody>
+<tr><td>TS7027 Unreachable code detected</td><td>30 cases with <code>allowUnreachableCode: false</code></td><td>65</td><td>0</td><td>21 (depend on the checker)</td></tr>
+<tr><td>TS2378 A 'get' accessor must return a value (binder flags only)</td><td>every get accessor with a body (343 cases)</td><td>787 (32 reported by both)</td><td>0</td><td>0</td></tr>
+<tr><td>TS2355, TS2366, TS2534, TS7030 missing return</td><td>every function whose diagnostic depends on its end's reachability (4,247 cases)</td><td>1,617 (41 reported by both, 1,576 end unreachable in both)</td><td>0</td><td>15,166</td></tr>
+<tr><td>TS7029 Fallthrough case in switch</td><td>3 cases with <code>noFallthroughCasesInSwitch</code></td><td>26 (4 reported)</td><td>0</td><td>1</td></tr>
+<tr><td>TS7028 Unused label</td><td>1 case with <code>allowUnusedLabels: false</code></td><td>3</td><td>0</td><td>0</td></tr>
+</tbody>
+</table>
+<p>The 15,166 missing-return functions not attempted:</p>
+<table>
+<thead>
+<tr><th>Count</th><th>Reason</th></tr>
+</thead>
+<tbody>
+<tr><td>12,557</td><td>No annotation and <code>noImplicitReturns</code> off: no diagnostic either way</td></tr>
+<tr><td>902</td><td>The return type is a reference the checker resolves: a qualified name, an alias, a generic alias, or a lib type outside a short list</td></tr>
+<tr><td>631</td><td>A get accessor without an annotation, whose type is inferred</td></tr>
+<tr><td>611</td><td>The return type includes <code>void</code>, <code>any</code> or <code>undefined</code></td></tr>
+<tr><td>392</td><td>Generators</td></tr>
+<tr><td>30</td><td>The end's reachability depends on the checker</td></tr>
+<tr><td>43</td><td>Smaller groups: an inferred return type (22), no return statement (12), undefined assignable with <code>noImplicitReturns</code> off (7), TS7030 at a <code>return;</code> statement, which is <code>checkReturnStatement</code>'s type check (2)</td></tr>
+</tbody>
+</table>
+<p>Targeted unit tests (<code>FlowBinderTests</code>, 17 tests) pin the graph's shape on small programs:</p>
+<ul>
+<li>branch and loop labels and their antecedents;</li>
+<li>conditions, including <code>&amp;&amp;</code>, <code>||</code>, <code>!</code> and optional chains (upstream adds an inner outermost chain's condition twice; so do we);</li>
+<li>assignment, call and array-mutation nodes in order;</li>
+<li>reduce labels after <code>finally</code>;</li>
+<li>switch-clause nodes and fallthrough;</li>
+<li>IIFEs inlined into the containing flow;</li>
+<li>constructor and static-block return flow;</li>
+<li>parameter initializers;</li>
+<li>unused labels;</li>
+<li><code>HasImplicitReturn</code>, <code>HasExplicitReturn</code> and <code>EndFlowNode</code>.</li>
+</ul>
+<p>A regression floor asserts 99% agreement over everything attempted, and no crash.</p>
+</section>
+<section id="Z8P6AVPPWD" data-kind="section">
+<h2>3. Namespaces: the <code>.symbols</code> comparison</h2>
+<p>Every eligible case, <code>RILL_TS_BINDER_SAMPLE=all</code>:</p>
+<table>
+<thead>
+<tr><th></th><th>Trial (04)</th><th>Namespaces bound</th><th>And import aliases</th></tr>
+</thead>
+<tbody>
+<tr><td>Cases compared</td><td>7,520</td><td>8,467</td><td>8,642</td></tr>
+<tr><td>Skipped</td><td>1,678 (1,109 namespaces)</td><td>731 (175 at <code>import =</code>)</td><td>556</td></tr>
+<tr><td>Baseline lines in compared cases</td><td>280,140</td><td>345,489</td><td>350,675</td></tr>
+<tr><td><strong>Matched</strong></td><td><strong>236,216 (99.8%)</strong></td><td><strong>287,260 (99.8%)</strong></td><td><strong>291,121 (99.8%)</strong></td></tr>
+<tr><td><strong>Mismatched</strong></td><td><strong>466</strong></td><td><strong>510</strong></td><td><strong>633</strong></td></tr>
+<tr><td>Not attempted</td><td>43,458</td><td>57,719</td><td>58,921</td></tr>
+<tr><td>Extra</td><td>7</td><td>7</td><td>10</td></tr>
+</tbody>
+</table>
+<p>The default sample (400 cases) gives 9,462 matched and 14 mismatched (99.9%).</p>
+<p>The 167 mismatches added since the trial:</p>
+<ul>
+<li><strong>Symbol display (130).</strong>
+Most come from the harness's <code>symbolToString</code> approximation, which leaves aliases out of the accessible chain: for <code>import a = A</code>, the baseline writes <code>Symbol(a, ...)</code> and ours writes <code>Symbol(A, ...)</code>.
+A few are a quoted module name, or <code>A.B.name</code> for an interface merged across namespaces.</li>
+<li><strong>The checker's global merge with the lib (24).</strong>
+These are not binder mismatches.</li>
+<li><strong>Augmentations.</strong>
+One augmentation of a module elsewhere (<code>module_augmentUninstantiatedModule</code>).
+Two references into a module augmentation, which the checker merges with its target.</li>
+<li><strong>Positions (10).</strong>
+<ul>
+<li>3 more declarations hit the trial's grammar recovery divergence (modifier words before a line break).</li>
+<li>6 references differ from the baseline.
+In most, the baseline has no declaration, because the checker leaves an erroneous import alias unresolved.</li>
+<li>1 alignment.</li>
+</ul>
+</li>
+</ul>
+<p>The harness also gained <code>someSymbolTableInScope</code>'s <code>ModuleDeclaration</code> case, so a namespace's exports are in scope for display.
+Without it there were 86 more display mismatches.</p>
+<p><strong>The lib binds.</strong>
+All 116 upstream lib files in <code>tsc/internal/bundled/libs</code> parse, adapt and bind (<code>LibBindingTests</code>).
+That is 43,129 symbols and 31 module declarations, <code>lib.dom.d.ts</code> included.</p>
+</section>
+<section id="85HPTXPE6B" data-kind="section">
+<h2>4. Adapter and grammar gaps</h2>
+<p>Fixed in the adapter:</p>
+<ul>
+<li><code>?.</code> was not recorded.</li>
+<li>Namespaces, <code>declare global</code>, <code>export as namespace</code>, <code>import =</code> and <code>export import</code> were refused.</li>
+<li><code>.d.ts</code> files were not ambient.</li>
+</ul>
+<p>Worth a Phase 1 grammar question:</p>
+<ol>
+<li><strong><code>namespace X;</code> without a body.</strong>
+The grammar's <code>NamespaceDeclaration</code> accepts <code>;</code> or end of statement after an identifier name.
+Upstream accepts that only after a string name (<code>module "m";</code>); after an identifier it reports TS1005 and builds a missing block.
+The adapter refuses the shape ("namespace without a body").
+It never occurs in the eligible cases.</li>
+<li><strong>Error recovery around modifiers.</strong>
+The trial's modifier-before-line-break divergences remain (now 36 declaration and 7 reference positions).</li>
+<li><strong>Parse errors.</strong>
+479 cases still stop at a parse error in our grammar.
+Of these, 449 also have an upstream TS1xxx error, 27 have only checker errors upstream, and 3 have none (unchanged from the trial).</li>
+</ol>
+<p>Refused by rule and not met in the selection: module attributes (<code>declare module "*.css" with { ... }</code>).</p>
+</section>
+<section id="5QG1BGPSBH" data-kind="section">
+<h2>5. Deferred</h2>
+<ul>
+<li><strong>Emit flags.</strong>
+<code>HasAsyncFunctions</code>.</li>
+<li><strong>Parse-error propagation of <code>bind</code>.</strong>
+<code>ThisNodeOrAnySubNodesHasError</code>.
+The adapter refuses files with parse errors.</li>
+<li><strong>Diagnostic spans.</strong>
+<code>errorOnFirstToken</code> reports on the node: <code>BindDiagnostic</code> has no span.</li>
+<li><strong>Strict-mode and contextual-identifier diagnostics.</strong>
+<code>checkStrictMode*</code>, <code>checkContextualIdentifier</code>, <code>checkPrivateIdentifier</code>.</li>
+<li><strong>JavaScript, JSX and CommonJS binding.</strong>
+<code>bindCallExpression</code>, expando and <code>this</code>-property assignments, <code>bindCommonJSTypeExports</code>, <code>declareCommonJSVariable</code>, JSX attributes.</li>
+<li><strong>In the harness:</strong>
+<ul>
+<li>the alias part of the accessible symbol chain;</li>
+<li>effects of dotted-name calls other than <code>console</code>;</li>
+<li>exhaustive switches, which need the checker.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="1JRSD7XN97" data-kind="section">
+<h2>6. Notes for the merge</h2>
+<ul>
+<li><strong><code>Binder.cs</code> was edited in place</strong>, in <code>bind</code>, <code>bindContainer</code>, <code>bindChildren</code>, the ambient-module branch of <code>getDeclarationName</code>, and two <code>setFlowNode</code> calls.
+Everything else is in new partial files.</li>
+<li><strong>Possible duplicates.</strong>
+<code>Ast/Utilities.Flow.cs</code> defines general predicates (<code>IsBlock</code>, <code>NodeIsPresent</code>, <code>IsAssignmentOperator</code>, <code>IsLogicalExpression</code>, <code>IsOptionalChainRoot</code>, ...) that the checker port may also have added.
+A duplicate member is a compile error to resolve by keeping one.</li>
+<li><strong>New node properties.</strong>
+<code>Node.FlowNode</code>, <code>EndFlowNode</code>, <code>ReturnFlowNode</code>, <code>FallthroughFlowNode</code> and <code>QuestionDotTokenSlot</code>.
+The checker reads them as <code>node.FlowNodeData()?.FlowNode</code> and <code>fn.BodyData()?.EndFlowNode</code>.</li>
+</ul>
+</section>
+</article>

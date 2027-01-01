@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Compiler conformance review log</title>
+<article id="J2DY2T3BGC" data-kind="log">
+<h1>Compiler conformance review log</h1>
+<p>This log records rules that currently cannot be given a meaningful executable unit test.
+It does not claim that unlinked rules are implemented or that linked tests pass.
+Failing rule tests must remain failures; this work does not implement the corresponding behavior.</p>
+<table>
+<thead>
+<tr><th>Rule / clause</th><th>Why no unit test can presently establish conformance</th><th>Review needed</th></tr>
+</thead>
+<tbody>
+<tr id="HJRCY719GE" data-kind="table-row"><td>CMP-ANALYSIS-001(1)</td><td>Chapter 14 is explicitly DRAFT and says its proposed refusals have no conformance authority. No adopted refusal set exists against which to test the runtime-counterpart prerequisite. A test asserting that a proposed refusal fires would contradict the chapter's authority statement.</td><td>Adopt specific refusals and their runtime counterparts first.</td></tr>
+<tr id="TFYH2DTZYK" data-kind="table-row"><td>CMP-ANALYSIS-001(2)</td><td>This is a constraint on future analysis ownership. There is no adopted analysis safety rule; existing VM enforcement tests cannot prove that an unspecified future pass is not the sole enforcement point.</td><td>Revisit for each adopted analysis rule.</td></tr>
+<tr id="J84BQQ20B9" data-kind="table-row"><td>CMP-ANALYSIS-002(1)</td><td>No proof-backed refusal is adopted and there is no analysis result or proof-witness API. A synthetic proof model in a test would test the model invented by the test.</td><td>Adopt a refusal and its proof condition.</td></tr>
+<tr id="PEAQ2SVKFK" data-kind="table-row"><td>CMP-ANALYSIS-002(2)</td><td>Warning policy and which warnings are enabled remain explicit open decisions in chapter 14. There is no approved conservative-warning allowance to test.</td><td>Resolve the warning-policy decision.</td></tr>
+<tr id="NFC3YR3H4Q" data-kind="table-row"><td>CMP-ANALYSIS-003(1)</td><td>There are no adopted analysis diagnostics or witness chains to inspect. Ordinary syntax/type diagnostics are not evidence for future analysis witnesses.</td><td>Define an adopted diagnostic with a concrete proof witness.</td></tr>
+<tr id="0AGV0V06Z8" data-kind="table-row"><td>CMP-ANALYSIS-003(2)</td><td>No analysis diagnostic currently provides a defined primary location and ordered proof-note contract. Testing a fabricated diagnostic would only test a fixture.</td><td>Adopt a proof-producing refusal.</td></tr>
+<tr id="ZB0CD39C3C" data-kind="table-row"><td>CMP-ANALYSIS-003(3)</td><td>The bounds refusal is explicitly an example of a proposed rule, not an adopted refusal. Requiring rejection would introduce the unapproved behavior this chapter forbids.</td><td>Adopt A002 and define its source-location contract.</td></tr>
+<tr id="EYE82QPN0V" data-kind="table-row"><td>CMP-ANALYSIS-003(4)</td><td>No public analysis diagnostic vocabulary is adopted; determining whether an explanation uses source vocabulary also requires a concrete witness.</td><td>Review wording with the first adopted analysis diagnostics.</td></tr>
+<tr id="XJ0N6N8M1C" data-kind="table-row"><td>CMP-ANALYSIS-003(5)</td><td>There is no analysis diagnostic output to test for leaked block/value/pass identifiers. An empty-output assertion would pass vacuously.</td><td>Add negative vocabulary assertions when actual diagnostic examples exist.</td></tr>
+<tr id="626Z0PXG0V" data-kind="table-row"><td>CMP-ANALYSIS-003(6)</td><td>This is a rule-adoption criterion requiring editorial judgment about explainability, not an executable compiler behavior.</td><td>Human review when promoting analysis rules.</td></tr>
+</tbody>
+</table>
+</article>

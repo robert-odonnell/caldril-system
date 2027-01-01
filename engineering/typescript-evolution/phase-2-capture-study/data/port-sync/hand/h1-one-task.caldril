@@ -1,0 +1,13 @@
+// H1: two closures and their owner share one binding inside one task. No mailbox is created.
+using Std;
+fn main() -> i32 {
+  let n = capture<i32>(1);
+  let inc = fn() -> void { n.set(n.get() + 1); };
+  let read = fn() -> i32 { return n.get(); };
+  inc();
+  n.set(n.get() * 10);
+  inc();
+  @print_i32(read());              // 21
+  @print_i32(Bindings.served());   // 0: nothing went through a mailbox
+  return 0;
+}

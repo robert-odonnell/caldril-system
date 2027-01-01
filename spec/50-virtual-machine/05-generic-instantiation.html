@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generic instantiation</title>
+<article id="VM-GENERICS" data-kind="specification">
+<h1>Generic instantiation</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Generic instantiation</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-RMOD</li></ul></td></tr>
+</table>
+<p>This chapter specifies load-time instantiation of decoded callable recipes, type references, and template bodies.
+An instantiation request must produce verified concrete functions and runtime types, or fail with the rollback behavior defined below.</p>
+<p>The chapter defines instantiation identity, caching, provisional entries, transactions, patching, and resource budgets.
+CONTRACT-RMOD defines serialized records; CMP-GENERICS defines compiler emission.
+These requirements apply after those records have been decoded.</p>
+<section id="EZ9YG2F8FT" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-GEN-001" data-kind="rule">
+<h3>VM-GEN-001 — instantiation identity and caching</h3>
+<ol>
+<li id="VM-GEN-001(1)" data-kind="clause">
+<p>A callable or function template instantiation is identified by its template together with the ordered list of its already-resolved type arguments, each with its nullability: a nullable and a non-null reference of one runtime type are different arguments, and each instantiation reads its parameter's nullability from its own argument.
+This key is cached per defining module, and a repeat request for the identical key reuses the previously stamped function instead of re-stamping.</p>
+</li>
+<li id="VM-GEN-001(2)" data-kind="clause">
+<p>A type-template instantiation is identified instead by a structural key built from the recipe's shape and resolved argument types; this key is cached once, program-wide across every loaded module, so structurally identical closed instantiations reached from different modules collapse onto a single runtime type.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A stamped function belongs to the defining module that supplies its body, patch sites and callable indices.
+A closed type must have one identity throughout the linked program, or separately compiled users of the same construction could disagree in a cast, witness or dispatch lookup.
+The two cache keys reflect these different consumers.</p>
+</section>
+<section id="VM-GEN-002" data-kind="rule">
+<h3>VM-GEN-002 — provisional publication and status lifecycle</h3>
+<ol>
+<li id="VM-GEN-002(1)" data-kind="clause">
+<p>A cache entry is published in a provisional Stamping state — a function pushed into its per-module cache, or a runtime-type slot reserved and inserted into the program-wide type cache — before the recipe's own fields, slots, or patches are resolved.</p>
+</li>
+<li id="VM-GEN-002(2)" data-kind="clause">
+<p>A template that references itself, directly or through a recursive field or a same-argument call, resolves to that same provisional entry instead of recursing indefinitely or being stamped twice.</p>
+</li>
+<li id="VM-GEN-002(3)" data-kind="clause">
+<p>Each entry then advances from Stamping through VerifiedPending, once its function passes verification, to Ready only when the owning root request completes successfully.</p>
+</li>
+<li id="VM-GEN-002(4)" data-kind="clause">
+<p>There is no fourth state for failure.
+A root that cannot be instantiated fails the whole load, so no later request can reach a cache that a failed root left behind: every entry created under that root, callable/function and type-template alike, is erased along with the runtime state it named.
+A cache therefore only ever holds entries for instantiations that are in progress or have succeeded.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-003" data-kind="rule">
+<h3>VM-GEN-003 — root transactions roll back atomically</h3>
+<ol>
+<li id="VM-GEN-003(1)" data-kind="clause">
+<p>Each root instantiation request opens a paired transaction: a callable/function InstantiationTransaction snapshotting every module's prior function, import, and signature counts, and an RmodTypeInstantiationTransaction snapshotting the prior state of every runtime-type id touched.</p>
+</li>
+<li id="VM-GEN-003(2)" data-kind="clause">
+<p>If any step inside that root's instantiation fails — an invalid recipe, an invalid patch, a verification failure, or an exceeded budget — every function, import, signature, resolved import, and runtime type created during the transaction is restored to its exact pre-transaction size and content, so the root request fails as a single unit with no partial runtime state left behind.</p>
+</li>
+<li id="VM-GEN-003(3)" data-kind="clause">
+<p>Cache entries are no exception to clause 2: every entry either transaction created is erased as well (<code>VM-GEN-002(4)</code>), leaving both caches exactly as the root found them.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-004" data-kind="rule">
+<h3>VM-GEN-004 — instantiation budgets bound recursion</h3>
+<ol>
+<li id="VM-GEN-004(1)" data-kind="clause">
+<p>Every recursive instantiation step is checked against four independent budgets carried on the root transaction: maximum recursion depth, maximum count of newly created instantiation cache keys, maximum cumulative bytes of template code stamped into new functions, and maximum cumulative patch-application work.</p>
+</li>
+<li id="VM-GEN-004(2)" data-kind="clause">
+<p>Depth and new-key counts are shared across callable and type-template recursion together, so a request chain cannot evade either limit by alternating between the two kinds; stamped-code-bytes and patch-work are checked only along the callable/function stamping path.</p>
+</li>
+<li id="VM-GEN-004(3)" data-kind="clause">
+<p>Exceeding any one budget aborts and rolls back the whole root transaction and reports a diagnostic naming the exceeded budget, its configured limit, and the full chain of nested instantiation requests that led to it.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-005" data-kind="rule">
+<h3>VM-GEN-005 — callable binding resolution and import authorization</h3>
+<ol>
+<li id="VM-GEN-005(1)" data-kind="clause">
+<p>A callable-binding recipe resolves a call target one of two ways: Closed, naming an already-concrete callable directly by symbolic identity, or Template, naming a numbered instantiation request whose type arguments are recursively resolved before a concrete function exists.</p>
+</li>
+<li id="VM-GEN-005(2)" data-kind="clause">
+<p>Resolving a template defined in another module additionally requires that the requesting module explicitly declared a generic-callable import naming that exact identity; a same-named template that was never imported is rejected even when it is present elsewhere in the loaded program, as is an ordinary import that targets a template body or a generic import whose provider module exports no matching template.
+This resolution and authorization behavior is identical regardless of which module in the load set was processed first.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-006" data-kind="rule">
+<h3>VM-GEN-006 — template projection and patch application</h3>
+<ol>
+<li id="VM-GEN-006(1)" data-kind="clause">
+<p>A template's raw bytecode, frame, try regions, handlers, and debug spans are copied unchanged into a fresh function before any generic substitution occurs.</p>
+</li>
+<li id="VM-GEN-006(2)" data-kind="clause">
+<p>Substitution is then expressed only as a bounded set of patch sites applied to that copy in place: a ConstTid patch installs a resolved runtime type id in operand 1 of <code>CONST_TID</code> or operand 2 of <code>TYPE_TEST</code>, <code>CAST</code> or <code>CAST_NONNULL</code> (numbering from zero), a CallTemplate patch overwrites a placeholder <code>CALL</code> sentinel with a resolved concrete function index, and a VirtualTemplate patch binds a generic virtual call site to the method instantiations selected for its dispatch class and subclasses (<code>RMOD-TEMPLATE-006(2)</code>, <code>VM-GEN-011</code>).</p>
+</li>
+<li id="VM-GEN-006(3)" data-kind="clause">
+<p>Each patch or relocation destination within one template body must be unique and must target the exact instruction and operand it claims to patch, or the request is rejected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-007" data-kind="rule">
+<h3>VM-GEN-007 — type recipe resolution</h3>
+<ol>
+<li id="VM-GEN-007(1)" data-kind="clause">
+<p>A type recipe is resolved recursively through one of five shapes: already closed to a concrete runtime type (re-expanded if that type is itself a constructed nominal type), a reference to an enclosing template's own type parameter (looked up directly, never stamping anything new), an array of one element recipe, a function signature over component recipes, or a nominal type applied to argument recipes.</p>
+</li>
+<li id="VM-GEN-007(2)" data-kind="clause">
+<p>Composed shapes resolve their component recipes first, and the resulting concrete type is deduplicated by the same structural, program-wide cache as any other type-template instantiation.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-008" data-kind="rule">
+<h3>VM-GEN-008 — GenericAbi slot storage compatibility</h3>
+<ol>
+<li id="VM-GEN-008(1)" data-kind="clause">
+<p>A value slot whose semantic type depends on a still-open template parameter is physically declared with <code>Handle</code> storage under the GenericAbi role.</p>
+</li>
+<li id="VM-GEN-008(2)" data-kind="clause">
+<p>Once the enclosing template's type arguments substitute a concrete semantic type, that Handle storage is accepted as compatible with any reference-kind concrete type, and — only under the GenericAbi role — with a non-reference concrete type as well; any other kind/role/semantic-type combination is rejected.</p>
+</li>
+<li id="VM-GEN-008(3)" data-kind="clause">
+<p>A Transport-role slot is restricted to the raw built-in Handle type, and only where the caller explicitly allows transport.</p>
+</li>
+<li id="VM-GEN-008(4)" data-kind="clause">
+<p>A class or record field, or a closure capture, whose declared type is a template parameter holds a whole 64-bit cell in every instantiation: it spans two consecutive slots, the low slot a reference slot and the high slot scalar, and <code>LD_FIELD_WIDE</code>/<code>ST_FIELD_WIDE</code> move it.
+A template's instructions are shared by all its instantiations, only type ids and call targets being patched (<code>VM-GEN-006</code>), so the instruction that reads or writes a <code>T</code> cannot vary with <code>T</code>.</p>
+</li>
+<li id="VM-GEN-008(5)" data-kind="clause">ARRAY_VIEW uses the linked type argument at each use.
+A specialized array requires a compatible read under VM-LAYOUT-011(5).
+No temporary array or element copy supplies type evidence.
+For other arguments the ordinary typed cast applies.</li>
+</ol>
+</section>
+<section id="VM-GEN-009" data-kind="rule">
+<h3>VM-GEN-009 — closures instantiate per closed argument tuple</h3>
+<ol>
+<li id="VM-GEN-009(1)" data-kind="clause">
+<p>A generic closure environment instantiates once per distinct tuple of closed type arguments: requests differing in even one closed argument produce distinct runtime environment types, distinct stamped closure bodies, and distinct exposed function types, while a request whose arguments are identical to an earlier one reuses that earlier environment's runtime type.</p>
+</li>
+<li id="VM-GEN-009(2)" data-kind="clause">
+<p>A generic class's synthesized closure body is accepted only when its instantiation request's type arguments are exactly the owning type-template's own parameter vector, in the same order and without duplication; a permuted or duplicated argument list is rejected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-GEN-010" data-kind="rule">
+<h3>VM-GEN-010 — generic class bases</h3>
+<ol>
+<li id="VM-GEN-010(1)" data-kind="clause">
+<p>A class type template's base is <code>Object</code>, a closed class, or a class type constructed over a class type template — local, or imported with its template contract — whose arguments are closed (<code>Node&lt;number&gt;</code>) or recipes over the template's own parameters (<code>Node&lt;T&gt;</code>, <code>Node&lt;Box&lt;T&gt;&gt;</code>).
+A type parameter, an array, a function type, an interface, a capture cell or a closure environment is never a base, and a capture cell or closure environment has no constructed base; the load fails with "vm.load: Class base must be Object, a closed class or a constructed class type". A closed, non-template class may derive from a closed constructed class (clause 9), never from a generic definition itself ("vm.load: a closed class cannot derive from a generic definition").
+The TypeScript compiler produces such bases.
+The VM stamps them, rather than a compiler specialising them away, because specialisation spreads to every user of the class and cannot be exported from its module.</p>
+</li>
+<li id="VM-GEN-010(2)" data-kind="clause">
+<p>For an instantiation <code>Leaf&lt;A&gt;</code> whose base recipe resolves to <code>Node&lt;B&gt;</code>, the base is resolved under <code>A</code> first, which stamps <code>Node&lt;B&gt;</code> or reuses it (<code>VM-GEN-001(2)</code>), and the class reads its layout, fields and dispatch only once <code>Node&lt;B&gt;</code> is complete.
+When <code>Node&lt;B&gt;</code> is still being stamped, either it waits, through a chain of bases, for <code>Leaf&lt;A&gt;</code> itself — a base cycle, direct or through other templates' bases, and the root fails with "vm.load: Class base cycle" and rolls back whole (<code>VM-GEN-002(4)</code>, <code>VM-GEN-003</code>) — or a field or signature of <code>Node&lt;B&gt;</code> names <code>Leaf&lt;A&gt;</code>, and <code>Leaf&lt;A&gt;</code> stays provisional and is stamped as soon as <code>Node&lt;B&gt;</code> completes, in the order such classes were found.
+Whether a load succeeds therefore does not depend on which root reaches the pair first.
+A base chain that grows (<code>class C&lt;T&gt; extends C&lt;Box&lt;T&gt;&gt;</code>) exhausts a budget of <code>VM-GEN-004</code> and is reported with its chain.</p>
+</li>
+<li id="VM-GEN-010(3)" data-kind="clause">
+<p><code>Leaf&lt;A&gt;</code>'s layout is <code>Node&lt;B&gt;</code>'s — its header, reference and capability flags and GC map — followed by its own fields (<code>VM-LAYOUT-004(4)</code>), and the header slot counts must be equal (<code>VM-LAYOUT-004(2)</code>).
+Its runtime field table is <code>Node&lt;B&gt;</code>'s, each field at its exact instantiated type and offset, followed by its own: every path that finds a field's exact type by offset — <code>ST_FIELD_WIDE</code>, the write barrier and isolate transfer — finds an inherited type-parameter field's, so a 64-bit argument keeps both halves and scalar bits are never followed as a reference.</p>
+</li>
+<li id="VM-GEN-010(4)" data-kind="clause">
+<p><code>Leaf&lt;A&gt;</code>'s base type is <code>Node&lt;B&gt;</code>, and the subtype chain <code>TYPE_TEST</code>, <code>CAST</code> and dispatch walk (<code>VM-LAYOUT-008(3)</code>) is unchanged: a <code>Leaf&lt;f64&gt;</code> is a <code>Node&lt;f64&gt;</code> and is not a <code>Node&lt;string&gt;</code>.</p>
+</li>
+<li id="VM-GEN-010(5)" data-kind="clause">
+<p>Dispatch stays a complete projection (<code>CMP-GENERICS-011</code>), with a third callable-binding kind, <code>Inherited</code>, which has no payload.
+In a vtable entry for slot <code>k</code> it binds <code>Node&lt;B&gt;</code>'s <code>vtable[k]</code>; in the interface-dispatch entry for <code>I</code>, slot <code>k</code>, it binds <code>Node&lt;B&gt;</code>'s itable entry for <code>I</code>, slot <code>k</code>. It is refused when the template has no base declaring the slot or listing <code>I</code> ("vm.load: Class Inherited vtable recipe has no base slot", "... interface recipe has no base slot") and anywhere else: in a closure body, an instantiation request, a <code>CallTemplate</code> target or a body relocation.
+Closed recipes naming a closed base's methods stay valid.</p>
+</li>
+<li id="VM-GEN-010(6)" data-kind="clause">
+<p>A stamped class records each vtable slot's signature resolved under its arguments, as a closed class does, and each slot's implementation must have that signature exactly ("vm.load: Class vtable slot does not match its implementation").
+For every slot <code>k</code> the base declares, <code>Leaf&lt;A&gt;</code>'s slot <code>k</code> must equal the base's exactly, whether the base is stamped or closed, local or imported; otherwise the root fails with "vm.load: Class vtable slot does not match its base slot". The VM never checks argument types at a call (<code>VM-VER-008(4)</code>), so an override at another signature would be type confusion.
+A producer emits an override with a covariant result at the base slot's signature, or refuses it.</p>
+</li>
+<li id="VM-GEN-010(7)" data-kind="clause">
+<p>A class over a constructed base lists every interface its base lists, since an interface lookup reads only the exact class's table (<code>VM-LAYOUT-008(2)</code>); otherwise the root fails with "vm.load: Class does not repeat its base's interface". <code>TYPE_TEST(I)</code>, <code>MAKE_IFACE</code> and an interface call therefore answer the same for a <code>Leaf</code> as for a <code>Node</code>.</p>
+</li>
+<li id="VM-GEN-010(8)" data-kind="clause">
+<p>Construction and <code>super</code> calls are <code>CallTemplate</code> patches to the base's constructor and methods at <code>B</code> (<code>VM-GEN-006(2)</code>); a base in another module needs generic callable imports of them (<code>VM-GEN-005(2)</code>), which its provider exports.
+The interpreter is unchanged: <code>CALL_VIRT_WINDOW</code>, <code>CALL_IFACE_WINDOW</code>, the field opcodes, <code>TYPE_TEST</code> and <code>CAST</code> run over the stamped tables.</p>
+</li>
+<li id="VM-GEN-010(9)" data-kind="clause">
+<p>A closed class whose base is a closed constructed class type <code>Box&lt;A&gt;</code> is laid out, typed and dispatched against the stamped <code>Box&lt;A&gt;</code>, which is resolved after roots are stamped, stamping it where no root has.
+Its <code>CLASSES</code> layout begins with <code>Box&lt;A&gt;</code>'s: the same header slot count, <code>Box&lt;A&gt;</code>'s reference and capability flags as its prefix, and for each field of <code>Box&lt;A&gt;</code>'s runtime field table a field at the same offset with the same runtime type and reference flag ("vm.load: a closed class's layout does not begin with its constructed base's").
+It gets a runtime field table, <code>Box&lt;A&gt;</code>'s followed by its own, so clause 3 holds for it; a closed class below it gets one the same way.
+A slot it inherits is an Inherited dispatch target (<code>RMOD-TEMPLATE-005</code>), bound by construction to <code>Box&lt;A&gt;</code>'s already verified implementation, never to a function the class names ("vm.load: closed Inherited vtable target has no base slot", "... interface target has no base slot"); a table with one is merged once its base's dispatch is complete, whatever the order of the load set ("vm.load: closed Inherited dispatch has no complete base").
+It lists every interface <code>Box&lt;A&gt;</code> lists (clause 7), and every slot keeps the base slot's signature (clause 6).
+A class template's closed base cannot itself inherit dispatch so: closed bases of templates merge before stamping ("vm.load: a class template's closed base cannot inherit dispatch from a constructed class").</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A template's closed base cannot inherit dispatch from a constructed class (clause 9) because closed bases of templates merge before template stamping.
+At that stage an inherited dispatch target that itself depends on a constructed class may not yet have been resolved and verified.</p>
+</section>
+<section id="VM-GEN-011" data-kind="rule">
+<h3>VM-GEN-011 — virtual generic methods</h3>
+<ol>
+<li id="VM-GEN-011(1)" data-kind="clause">
+<p>A method with type parameters of its own that is overridden takes a generic slot (with exportable roots as specified by <code>RMOD-TEMPLATE-007</code>): <code>GENERIC_DISPATCH</code> (<code>RMOD-TEMPLATE-006</code>) lists each class's generic slots, its base's first, each bound to a method template of the class itself whose own arity is at least 1, or Inherited, its base's binding of the same slot.
+A v-table slot still binds one callable (<code>CMP-GENERICS-014(2)</code>).</p>
+</li>
+<li id="VM-GEN-011(2)" data-kind="clause">
+<p>The loader holds each binding it uses to its class: a template binding names a method of that class with type parameters of its own ("vm.load: generic slot template is not a method of its class with type parameters of its own"), an Inherited binding has a base with the slot ("vm.load: Class Inherited generic slot has no base slot"), and every class below a dispatch class has a binding ("vm.load: Class has no binding for its generic slot").</p>
+</li>
+<li id="VM-GEN-011(3)" data-kind="clause">
+<p>A virtual generic call is <code>CALL_VIRT_WINDOW base, result, flags=1, g</code> with a <code>VirtualTemplate</code> patch naming the method that introduces slot <code>g</code> at the dispatch class's arguments and the call's own.
+At load, with the code's own arguments (closed for a closed body, per instantiation for a template), the call registers a program-wide site, interned by its dispatch class, slot and own arguments, and the instruction's slot operand becomes the site's index.</p>
+</li>
+<li id="VM-GEN-011(4)" data-kind="clause">
+<p>Once dispatch is complete, the load set is a closed world: for every site and every class whose base chain reaches the site's dispatch class, the class's implementation of the slot is stamped at the implementing class's arguments and the site's own, each as a root transaction (<code>VM-GEN-003</code>).
+Stamping may add sites and classes, so this runs to a fixed point, in site order and runtime-id order, and the resolutions together are bounded by the new-key budget of <code>VM-GEN-004</code> ("vm.load: generic virtual dispatch budget exhausted").
+Nothing is stamped while the program runs: stamping on first call would put stamping, budgets and verification on the execution path and let results depend on the order calls run in.
+A provider compiled before its importers cannot know the type arguments they will use, so a separately compiled caller, a generic function value's included, reaches the provider's implementations through this same load-time resolution, within the loader's verification and budgets.</p>
+</li>
+<li id="VM-GEN-011(5)" data-kind="clause">
+<p>Each implementation's signature at its arguments, receiver excluded, equals the introducing method's at the site's arguments, by runtime type, nullability, pass style and mutability; otherwise the load fails ("vm.load: generic slot implementation does not match its slot's signature").</p>
+</li>
+<li id="VM-GEN-011(6)" data-kind="clause">
+<p><code>CALL_VIRT_WINDOW</code> with flags 1 finds the receiver's class in its site's table, sorted by runtime type id, and calls that implementation.
+A class with none traps <code>TypeMismatch</code> ("class has no implementation at the generic virtual site") before any frame is pushed; a loaded program's receivers always have one.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="1J09RXP75B" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="5NANF2QKE8" data-kind="table-row"><td>VM-GEN-001(1)</td><td><code>module_loader_tests::Module loader - repeated template roots reuse the concrete body and preserve its metadata</code></td><td>structural</td></tr>
+<tr id="Q6EXAH01W0" data-kind="table-row"><td>VM-GEN-001(2)</td><td><code>module_loader_tests::Module loader - a generic Class holds a settlement as a capability</code>, <code>module_loader_tests::Module loader - Class stamping reuses an exact recursive key</code>, <code>module_loader_tests::Module loader - Class type roots stamp closed runtime state</code>, <code>module_loader_tests::Module loader - imported Interface type roots link structurally</code>, <code>module_loader_tests::Module loader - Interface type roots stamp closed metadata</code></td><td>structural</td></tr>
+<tr id="0Q7NMJSMMF" data-kind="table-row"><td>VM-GEN-002(1)</td><td><code>module_loader_tests::Module loader - Class stamping reuses an exact recursive key</code>, <code>module_loader_tests::Module loader - failed Interface type stamping rolls back provisional slots</code></td><td>structural</td></tr>
+<tr id="XBXAJ6MC17" data-kind="table-row"><td>VM-GEN-002(2)</td><td><code>generic_base_tests::a base whose field names the derived class is stamped first, whatever the root</code>, <code>module_loader_tests::Module loader - Class stamping reuses an exact recursive key</code></td><td>structural</td></tr>
+<tr id="08BG3C90PQ" data-kind="table-row"><td>VM-GEN-002(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="F9CFX4QRN7" data-kind="table-row"><td>VM-GEN-002(4)</td><td><code>module_loader_tests::a failing second generic root preserves the first root and discards its new type and callable</code></td><td>structural</td></tr>
+<tr id="CZ5XX64VYD" data-kind="table-row"><td>VM-GEN-003(1)</td><td><code>module_loader_tests::a failing second generic root preserves the first root and discards its new type and callable</code></td><td>structural</td></tr>
+<tr id="QB84NQZSZW" data-kind="table-row"><td>VM-GEN-003(2)</td><td><code>generic_base_tests::a base cycle is refused, and its root rolls back whole</code>, <code>module_loader_tests::Module loader - failed Class stamping rolls back type and callable state</code>, <code>module_loader_tests::Module loader - failed foreign call stamping rolls back imports</code>, <code>module_loader_tests::Module loader - failed generic closure stamping rolls back state</code>, <code>module_loader_tests::Module loader - failed Interface type stamping rolls back provisional slots</code>, <code>module_loader_tests::Module loader - failed stamping rolls back appended functions</code>, <code>module_loader_tests::Module loader - missing foreign callable providers fail cleanly</code></td><td>structural</td></tr>
+<tr id="K7MPSTJPEZ" data-kind="table-row"><td>VM-GEN-003(3)</td><td><code>module_loader_tests::a failing second generic root preserves the first root and discards its new type and callable</code></td><td>structural</td></tr>
+<tr id="E7FHXPVKVV" data-kind="table-row"><td>VM-GEN-004(1)</td><td><code>generic_base_tests::a growing base chain exhausts a budget and reports its chain</code>, <code>module_loader_tests::Module loader - each callable expansion budget rejects and rolls back independently</code></td><td>structural</td></tr>
+<tr id="7F500PE53A" data-kind="table-row"><td>VM-GEN-004(2)</td><td><code>module_loader_tests::type and callable stamping consume shared depth and key budgets</code></td><td>structural</td></tr>
+<tr id="RJGS34BJJJ" data-kind="table-row"><td>VM-GEN-004(3)</td><td><code>module_loader_tests::Module loader - rmod instantiation budgets report request chains</code></td><td>structural</td></tr>
+<tr id="F2EJ7P2JNQ" data-kind="table-row"><td>VM-GEN-005(1)</td><td><code>module_loader_tests::closed callable binding does not instantiate a template identity</code></td><td>structural</td></tr>
+<tr id="PP3SVK93HN" data-kind="table-row"><td>VM-GEN-005(2)</td><td><code>module_loader_tests::Module loader - cross-module template calls use imports</code>, <code>module_loader_tests::Module loader - generic callable imports bind exact exported templates</code>, <code>module_loader_tests::Module loader - imported rmod instance templates are load-order independent</code>, <code>module_loader_tests::Module loader - missing foreign callable providers fail cleanly</code></td><td>structural</td></tr>
+<tr id="X5RTQ0HK2W" data-kind="table-row"><td>VM-GEN-006(1)</td><td><code>module_loader_tests::Module loader - repeated template roots reuse the concrete body and preserve its metadata</code></td><td>structural</td></tr>
+<tr id="NCR30SRZNP" data-kind="table-row"><td>VM-GEN-006(2)</td><td><code>module_loader_tests::Module loader - rmod template calls stamp before final verification</code></td><td>structural</td></tr>
+<tr id="HWY1BBSESE" data-kind="table-row"><td>VM-GEN-006(3)</td><td><code>module_format_tests::Module format - a capture cell type template needs relocating stores</code>, <code>module_loader_tests::Module loader - failed stamping rolls back appended functions</code></td><td>structural</td></tr>
+<tr id="AQ8Q7VD7DG" data-kind="table-row"><td>VM-GEN-007(1)</td><td><code>module_loader_tests::Module loader - Interface type roots reject malformed open requests</code>, <code>module_loader_tests::Module loader - Interface type roots stamp closed metadata</code>, <code>module_loader_tests::Module loader - rmod type recipes stamp imported nested templates</code></td><td>structural</td></tr>
+<tr id="97AR21XW45" data-kind="table-row"><td>VM-GEN-007(2)</td><td><code>module_loader_tests::nested composed type recipes deduplicate against the identical closed structural type</code></td><td>structural</td></tr>
+<tr id="PC447JV148" data-kind="table-row"><td>VM-GEN-008(1)</td><td><code>module_loader_tests::Module loader - Class roots reject malformed metadata</code></td><td>structural</td></tr>
+<tr id="GGSC1HR1AG" data-kind="table-row"><td>VM-GEN-008(2)</td><td><code>module_loader_tests::Module loader - non-reference Handle slots require GenericAbi provenance</code></td><td>structural</td></tr>
+<tr id="E9MRSRCT5J" data-kind="table-row"><td>VM-GEN-008(3)</td><td><code>module_loader_tests::a template transport register cannot substitute its raw Handle identity with a type parameter</code></td><td>structural</td></tr>
+<tr id="EANAVYCX7P" data-kind="table-row"><td>VM-GEN-008(4)</td><td><code>GenericSlotTests.TypeParameterCapturesKeepTheCapturesAfterThem</code>, <code>GenericSlotTests.TypeParameterFieldsKeepTheirNeighboursSlots</code>, <code>module_loader_tests::a following class field starts after the generic field's synthesized scalar high slot</code>, <code>module_loader_tests::Module loader - Class type roots stamp closed runtime state</code></td><td>structural</td></tr>
+<tr id="SQBKSVFWE5" data-kind="table-row"><td>VM-GEN-009(1)</td><td><code>module_loader_tests::Module loader - rmod generic closures stamp per closed environment</code></td><td>structural</td></tr>
+<tr id="GE2WBHWJ71" data-kind="table-row"><td>VM-GEN-009(2)</td><td><code>module_loader_tests::Module loader - generic closure templates enforce symbolic mappings</code></td><td>structural</td></tr>
+<tr id="BV893EPWC5" data-kind="table-row"><td>VM-GEN-010(1)</td><td><code>generic_base_tests::a base must be Object, a closed class or a constructed class type</code>, <code>generic_base_tests::a closed class over a constructed class must begin with its stamped layout</code>, <code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>GenericBasesLoweringTests.ALeafIsATemplateOverAConstructedBaseWithInheritedSlots</code>, <code>GenericBasesLoweringTests.OverridesInAChainOfConstructedBasesAreDispatchedAtTheBasesArguments</code>, <code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>module_loader_tests::a Leaf over an imported Node stamps across modules in either order</code></td><td>structural and executable</td></tr>
+<tr id="MK6ZWMXN26" data-kind="table-row"><td>VM-GEN-010(2)</td><td><code>generic_base_tests::a base cycle is refused, and its root rolls back whole</code>, <code>generic_base_tests::a base whose field names the derived class is stamped first, whatever the root</code>, <code>generic_base_tests::a closed constructed base cycle is refused</code>, <code>generic_base_tests::a growing base chain exhausts a budget and reports its chain</code>, <code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>generic_base_tests::a Leaf over a Node stamped at a class argument keeps the base's prefix</code>, <code>generic_base_tests::a Leaf's header must be its stamped base's</code>, <code>GenericBasesLoweringTests.ALeafOverANodeInheritsItsFieldsAndDispatchesThroughItsSlots</code>, <code>GenericBasesTests.ALeafOverANodeRunsThroughItsBaseSlotsAndSurvivesACollection</code></td><td>structural and executable</td></tr>
+<tr id="3R6QYESFB4" data-kind="table-row"><td>VM-GEN-010(3)</td><td><code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>GenericBasesLoweringTests.ALeafOverANodeInheritsItsFieldsAndDispatchesThroughItsSlots</code>, <code>GenericBasesLoweringTests.InheritedTypeParameterFieldsSurviveCollectionsAndKeepTheirBits</code>, <code>GenericBasesTests.ALeafOverANodeRunsThroughItsBaseSlotsAndSurvivesACollection</code></td><td>structural and executable</td></tr>
+<tr id="RT3GB3EHT2" data-kind="table-row"><td>VM-GEN-010(4)</td><td><code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>GenericBasesLoweringTests.OverridesInAChainOfConstructedBasesAreDispatchedAtTheBasesArguments</code>, <code>GenericBasesTests.ALeafOverANodeRunsThroughItsBaseSlotsAndSurvivesACollection</code>, <code>GenericsCompletenessTests.AnInstanceIsUsedAtTheArgumentsAnAnnotationOrAGuardNames</code></td><td>structural and executable</td></tr>
+<tr id="B6GWC1VGR1" data-kind="table-row"><td>VM-GEN-010(5)</td><td><code>generic_base_tests::an Inherited recipe binds the base's slot, and an override replaces it</code>, <code>generic_base_tests::an Inherited recipe needs a base slot</code>, <code>GenericBasesLoweringTests.ALeafIsATemplateOverAConstructedBaseWithInheritedSlots</code>, <code>GenericBasesLoweringTests.ALeafOverANodeInheritsItsFieldsAndDispatchesThroughItsSlots</code>, <code>GenericBasesTests.ALeafOverANodeRunsThroughItsBaseSlotsAndSurvivesACollection</code>, <code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>module_loader_tests::a Leaf over an imported Node stamps across modules in either order</code></td><td>structural and executable</td></tr>
+<tr id="7B493C7HWZ" data-kind="table-row"><td>VM-GEN-010(6)</td><td><code>AcceptedFormsTests.AClosedClassOverridesAGenericBaseAtOtherTypes</code>, <code>generic_base_tests::a slot's declared signature must be its implementation's</code>, <code>generic_base_tests::an Inherited recipe binds the base's slot, and an override replaces it</code>, <code>generic_base_tests::an override whose slot signature differs from its base's is refused</code>, <code>GenericBasesLoweringTests.OverridesInAChainOfConstructedBasesAreDispatchedAtTheBasesArguments</code>, <code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>module_loader_tests::an override of an imported closed base's slot must keep its signature</code></td><td>structural and executable</td></tr>
+<tr id="C6HNBRBXQR" data-kind="table-row"><td>VM-GEN-010(7)</td><td><code>generic_base_tests::a Leaf repeats its base's interfaces, whose slots it may inherit</code>, <code>GenericBasesLoweringTests.AClassOverAnotherInstantiationRepeatsItsBasesInterface</code>, <code>GenericBasesLoweringTests.AnImportersClassRepeatsTheInterfaceOfALibrarysGenericBase</code>, <code>InternalErrorRegressionTests.AGenericClassInheritsAGenericMethodForAnInterface</code></td><td>structural and executable</td></tr>
+<tr id="P1TNF77RJF" data-kind="table-row"><td>VM-GEN-010(8)</td><td><code>GenericBasesLoweringTests.ALeafOverANodeInheritsItsFieldsAndDispatchesThroughItsSlots</code></td><td>executable</td></tr>
+<tr id="A5TP7SPH9M" data-kind="table-row"><td>VM-GEN-010(9)</td><td><code>ClassSweepTests.AClosedClassInheritsAGenericSlotThroughAClosedBase</code>, <code>generic_base_tests::a closed class over a constructed class must begin with its stamped layout</code>, <code>GenericBasesLoweringTests.AClassOverAnotherInstantiationRepeatsItsBasesInterface</code>, <code>GenericBasesLoweringTests.AnImportersClassRepeatsTheInterfaceOfALibrarysGenericBase</code>, <code>generics_completeness_tests::a chain of inheriting closed classes listed leaf first draws on the loader's work allowance</code>, <code>generics_completeness_tests::a class template's closed base cannot itself inherit dispatch from a constructed class</code>, <code>generics_completeness_tests::a closed class over a constructed base binds the stamped base's slots and inherits its field table</code>, <code>generics_completeness_tests::a closed class over a constructed base is refused where it does not keep the base's layout or slots</code>, <code>GenericsCompletenessTests.AClosedClassOverAnInstantiationInheritsItsLayoutAndSlots</code>, <code>GenericsCompletenessTests.AClosedClassOverAnInstantiationIsAClosedClassWithInheritedTargets</code></td><td>structural and executable</td></tr>
+<tr id="TMR7M0CHAY" data-kind="table-row"><td>VM-GEN-011(1)</td><td><code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>GenericsCompletenessTests.AMethodWithTypeParametersOfItsOwnIsOverriddenAndCalledVirtually</code>, <code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural and executable</td></tr>
+<tr id="039ESS7A4Z" data-kind="table-row"><td>VM-GEN-011(2)</td><td><code>generics_completeness_tests::a virtual generic call is refused at load where a class's generic slot is missing or wrong</code>, <code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural</td></tr>
+<tr id="PCNRA4CJ3P" data-kind="table-row"><td>VM-GEN-011(3)</td><td><code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>generics_completeness_tests::generic virtual call sites are in program-counter order whatever order their patches are listed in</code>, <code>GenericsCompletenessTests.AMethodWithTypeParametersOfItsOwnIsOverriddenAndCalledVirtually</code>, <code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural and executable</td></tr>
+<tr id="Y55XND4DD3" data-kind="table-row"><td>VM-GEN-011(4)</td><td><code>generics_completeness_tests::a virtual generic call is refused at load where a class's generic slot is missing or wrong</code>, <code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>GenericsCompletenessTests.AMethodWithTypeParametersOfItsOwnIsOverriddenAndCalledVirtually</code>, <code>GenericsCompletenessTests.WhatVirtualGenericMethodsCannotExpressIsRefusedAtItsSource</code></td><td>structural and executable</td></tr>
+<tr id="WPPH3C6CR1" data-kind="table-row"><td>VM-GEN-011(5)</td><td><code>generics_completeness_tests::a virtual generic call is refused at load where a class's generic slot is missing or wrong</code></td><td>structural</td></tr>
+<tr id="MWPXHWNS0E" data-kind="table-row"><td>VM-GEN-011(6)</td><td><code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>GenericsCompletenessTests.AMethodWithTypeParametersOfItsOwnIsOverriddenAndCalledVirtually</code></td><td>structural and executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

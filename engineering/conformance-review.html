@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Conformance test review log</title>
+<article id="N957RWDQ19" data-kind="log">
+<h1>Conformance test review log</h1>
+<p>This log records rules for which a unit test cannot establish the specified obligation.
+An entry is a justification for review, not a passing test or a promotion of conformance status.
+Testable behavior remains in scope even when a related ownership statement is listed here.
+Failing conformance tests remain enabled; production implementations are not changed to make them pass.</p>
+<p>Specialist reviews are recorded in <code>conformance-review-parser.html</code>, <code>conformance-review-compiler.html</code>, <code>conformance-review-native.html</code>, <code>conformance-review-hosting.html</code>, <code>conformance-review-language-grammar.html</code>, and <code>conformance-review-opcodes.html</code>.</p>
+<table>
+<thead>
+<tr><th>Rule</th><th>Why no unit test establishes this obligation</th><th>Review evidence / follow-up</th></tr>
+</thead>
+<tbody>
+<tr id="3G1TGMV68W" data-kind="table-row"><td>LANG-EXT-002</td><td>This applies only to a future reserved syntax form. LANG-EXT-001 explicitly says this language version reserves none, so there is no valid source input that exercises a reservation diagnostic. Inventing a reserved form would change the language being tested.</td><td>Retain the ordinary diagnostic-bag tests and the retired-code tests. Add a reservation-specific test when a reservation is adopted.</td></tr>
+<tr id="F4Z9KTFTNX" data-kind="table-row"><td>STD-RESULT-009(3)</td><td>This states that a proposed refusal has no conformance authority until adopted. Authority is an editorial decision, not executable behavior.</td><td><code>ArrayAndResultClauseConformanceTests</code> tests actual result discarding. Review authority metadata before adopting the proposed refusal.</td></tr>
+<tr id="Q20C5Q2CGN" data-kind="table-row"><td>CMP-EMIT-007(3)</td><td>The pipeline's conversion of an emission-only NotSupportedException cannot currently be reached with an identified valid source fixture: the chapter's example of a generic struct or record is rejected by the grammar, and the emitter's unsupported identity projection accepts internal metadata rather than a source program. CompilerPipeline has no replaceable emission phase or fault-injection seam. A fabricated diagnostic would not test its catch boundary, and adding a production injection seam is outside this test-only task.</td><td>The new emission tests exercise unsupported identity classification directly; pipeline tests cover ordinary stage diagnostics and invariant propagation. Review the catch in CompilerPipeline.Run, and add an end-to-end case when a valid unsupported RMOD shape or a phase-injection test seam is available.</td></tr>
+<tr id="X7Y7755ASW" data-kind="table-row"><td>DOC-CONFORMANCE-003</td><td>Promotion requires semantic approval, resolution of open decisions, implementation evidence, and an explicit decision to declare a revision normative. A unit test cannot establish that a human review or approval actually occurred; changing metadata would not prove the process.</td><td>Review promotion history and evidence. The documentation gate checks the mechanically enforceable metadata separately. No promotion is performed by this task.</td></tr>
+<tr id="Y3SP7NQ99R" data-kind="table-row"><td>DOC-RULES-003</td><td>Whether notation is implementation-neutral and appropriate to the subject is an editorial judgment. Language-specific listings are explicitly permitted for certain purposes, so rejecting every such listing would contradict the rule.</td><td>Review schema/algorithm notation in context.</td></tr>
+<tr id="PW0N7407CZ" data-kind="table-row"><td>DOC-RULES-004</td><td>Whether a diagram is useful, minimal, meaningfully labeled, and understandable without color requires semantic and visual review. A text-presence or diagram-count assertion cannot establish those obligations.</td><td>Review diagrams together with their adjacent normative prose; structural document checks remain in eng/check-docs.ps1.</td></tr>
+</tbody>
+</table>
+<p>Unlinked rules not listed here or in a specialist review are unfinished work, not implicitly exempt.</p>
+<p>Twenty-nine clauses that this log and its specialist reviews previously carried have moved out of it, into the specification itself.
+They were the clauses that assign ownership to another chapter, exclude a subject from scope, give the reasoning for their neighbours, or grant permitted latitude — clauses no implementation could violate, and so none could ever evidence.
+Each now records what it binds with a <code>Reference:</code>, <code>Editorial:</code>, or <code>Optional:</code> marker under <code>DOC-CONFORMANCE-006</code>, the generator reports them separately, and they no longer count against the evidence denominator.
+A justification in this file was the right place to record why a test was impossible; it was the wrong place to record that a clause never needed one.</p>
+<p><code>CONTRACT-DISCIPLINE-002(6)</code> left this log for the opposite reason: the ledger join it describes is exactly what <code>IntrinsicLifecycleTests</code> already checks, so it is now cited rather than excused.</p>
+<p><code>VM-MACH-005(2)</code> has an observable teardown test: destroying one of two parked sessions must end its service request while the other session remains runnable (<code>CONTRACT-SERVICE-002</code> explicitly requires cancellation on isolate exit).
+This does not prove reclamation of every private allocation named by the clause.
+<code>VmSession::State</code> owns those containers and memory manager without a test allocator or lifetime observer; exhaustive allocation reclamation still requires lifetime/source inspection or a leak-checking gate.
+No production instrumentation is added here.</p>
+<p><code>VM-EXEC-013(1)</code> has finite execution evidence at 256 and 4096 recursive calls, with work after each return to require distinct live frames.
+No finite depth proves an unbounded stack.
+The clause's additional absence of a depth setting or stack-overflow trap remains an API/configuration and trap-taxonomy review obligation, as does the universal requirement over every possible call depth.</p>
+</article>

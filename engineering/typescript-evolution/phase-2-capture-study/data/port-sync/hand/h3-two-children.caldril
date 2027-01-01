@@ -1,0 +1,22 @@
+// H3: two child tasks update one binding of their parent. Each write is a request the parent
+// answers in message order; a reader waits for the requests already queued, so nothing is lost.
+using Std;
+async fn child(tag: string, rounds: i32, add: fn(string) -> void) -> i32 {
+  let mut i: i32 = 0;
+  while (i < rounds) { add(tag); Fib.yield(); i = i + 1; }
+  return 0;
+}
+async fn run() -> i32 {
+  let log = capture<string>("");
+  let total = capture<i32>(0);
+  let add = fn(t: string) -> void { log.set(log.get().concat(t)); total.set(total.get() + 1); };
+  let a = child("a", 3, add);
+  let b = child("b", 3, add);
+  await a;
+  await b;
+  Console.println(log.get());        // abaabb: six writes, none lost; the order is the order the requests reached the owner
+  @print_i32(total.get());           // 6
+  @print_i32(Bindings.served());     // 17: 12 updates and 5 syncs
+  return 0;
+}
+fn main() -> i32 { return run().get(); }

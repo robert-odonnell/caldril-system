@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Execution and calls</title>
+<article id="VM-EXECUTION" data-kind="specification">
+<h1>Execution and calls</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Execution and calls</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-OPCODES</li></ul></td></tr>
+</table>
+<p>This chapter specifies the VM's core execution cycle: how the interpreter fetches, decodes, and dispatches bytecode instructions one at a time from the running fiber's active call frame, and how control transfers between frames on a call or a return.
+Its input is a verified module's bytecode plus a live fiber's call stack; its output is forward progress to the next instruction, a frame pushed or popped, or a defined trap that ends the current step with a <code>TrapCode</code> and a reconstructed stack trace.</p>
+<p>It covers the call-family opcodes (<code>call</code>, <code>call_window</code>, <code>call_import_window</code>, <code>call_closure_window</code>, <code>call_iface_window</code>, <code>call_virt_window</code>, <code>call_intrinsic</code>), the calling convention that threads argument and return values through fixed registers, the branch opcodes that redirect control within a frame, per-instruction register-bounds checking, and the two host-facing instrumentation hooks (trace and single-step) that observe the same instruction boundary.
+Bytecode encoding is CONTRACT-OPCODES's concern — this chapter describes only what executing an already-decoded instruction does.
+Exception unwinding triggered by throw/rethrow/finally opcodes is VM-TRAPS' boundary, and isolate lifecycle and spawn semantics belong to VM-ISOLATES; this chapter notes only where isolate cancellation and join-fault checks intercept the ordinary dispatch loop.</p>
+<section id="5C4YXD0C6R" data-kind="section">
+<h2>Model</h2>
+<p>A resumed fiber passes through two one-time gates before its ordinary dispatch loop begins: a pending isolate cancellation is checked first, then (if not cancelled) a pending join fault is delivered through the original join instruction (<code>VM-FIBER-005</code>).
+Once inside the loop, the interpreter performs the same ordered set of checks on every iteration, ahead of running the decoded instruction's handler — including re-checking isolate cancellation on every pass, not just the first:</p>
+<pre><code data-lang="mermaid">flowchart TD
+    Z[runFiber resumes fiber] --&gt; Y{isolate cancel\npending?}
+    Y -- yes --&gt; U0[begin unwind, or report\nCancelled if stack empty]
+    Y -- no --&gt; W{join fault\npending?}
+    W -- yes --&gt; WA[Unwind from the await]
+    WA -- handler found --&gt; A
+    WA -- unhandled --&gt; WF[Awaiting fiber faults]
+    W -- no --&gt; A[Top-of-stack call frame]
+    A --&gt; C{isolate cancel\npending? recheck}
+    C -- yes --&gt; U0
+    C -- no --&gt; B{funcId in range and\npc within code?}
+    B -- no --&gt; T1[trap InvalidFunction / FellOffEnd]
+    B -- yes --&gt; D[decodeInst: read opcode + operands,\nadvance pc to fall-through]
+    D -- decode error --&gt; T2[trap InvalidOpcode / TruncatedInstruction]
+    D -- ok --&gt; E[trace hook fires /\nstep snapshot captured]
+    E --&gt; F[dispatch to opcode handler]
+    F --&gt; G{handler outcome}
+    G -- call that pushes a frame --&gt; H[push new CallFrame,\nreturnPc recorded]
+    G -- ret --&gt; I[pop CallFrame,\ndeliver caller result]
+    G -- branch taken --&gt; J[pc rewritten to target]
+    G -- normal fall-through --&gt; K[fall through to\nalready-advanced pc]
+    G -- invalid operand/state --&gt; T3[trap: InvalidReg, BadBranch,\nInvalidCallArgs, ...]
+    H -.-&gt;|next instruction| C
+    I -.-&gt;|next instruction| C
+    J -.-&gt;|next instruction| C
+    K -.-&gt;|next instruction| C</code></pre>
+<p>On normal completion, calls that push a frame and returns are the only handlers that change which frame is on top of the stack.
+Suspension, retry and exception transfer follow <code>VM-EXEC-007(2)</code> and <code>VM-TRAP-006</code>.</p>
+</section>
+<section id="G59FX4PARZ" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-EXEC-001" data-kind="rule">
+<h3>VM-EXEC-001 — one instruction per step</h3>
+<ol>
+<li id="VM-EXEC-001(1)" data-kind="clause">
+<p>The interpreter executes the top-of-stack call frame's function one instruction at a time: each loop iteration fetches that frame's function and program counter, decodes exactly one instruction, and dispatches it to the opcode's handler.</p>
+</li>
+<li id="VM-EXEC-001(2)" data-kind="clause">
+<p>Decoding a valid instruction advances the program counter to the next instruction before the handler runs, so control falls through to that address by default unless the handler itself redirects execution — a call, a return, or a taken branch.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-002" data-kind="rule">
+<h3>VM-EXEC-002 — invalid frame state traps, never runs</h3>
+<ol>
+<li id="VM-EXEC-002(1)" data-kind="clause">
+<p>Before decoding each instruction — and after that iteration's isolate-cancellation check — the loop verifies that the active frame's module index and function id are still valid, and that its program counter has not run past the end of that function's code.</p>
+</li>
+<li id="VM-EXEC-002(2)" data-kind="clause">
+<p>An invalid module index or out-of-range function id traps <code>InvalidFunction</code>; a program counter past the end of the code array traps <code>FellOffEnd</code>.
+Neither condition is reachable through ordinary call and branch opcodes against a verified module.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-003" data-kind="rule">
+<h3>VM-EXEC-003 — malformed bytecode traps at decode</h3>
+<ol>
+<li id="VM-EXEC-003(1)" data-kind="clause">
+<p>Decoding an instruction can itself fail: an unrecognized opcode byte traps <code>InvalidOpcode</code>, and an operand stream too short for that opcode's fixed layout traps <code>TruncatedInstruction</code>.
+This is a defined execution-time trap, distinct in cause from build-time verifier rejection.</p>
+</li>
+<li id="VM-EXEC-003(2)" data-kind="clause">
+<p>The same <code>InvalidOpcode</code> trap also covers a decodable opcode with no registered dispatch-table handler, every defined opcode must have a handler.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-004" data-kind="rule">
+<h3>VM-EXEC-004 — registers and locals are distinct stores</h3>
+<ol>
+<li id="VM-EXEC-004(1)" data-kind="clause">
+<p>Each call frame owns two storage areas sized from the callee's declared metadata at call time: a register file for call-scratch values addressed by register operands, and a locals array for the callee's declared local variables.</p>
+</li>
+<li id="VM-EXEC-004(2)" data-kind="clause">
+<p>Both are zero-initialized when the frame is pushed.</p>
+</li>
+<li id="VM-EXEC-004(3)" data-kind="clause">
+<p>A call preserves every caller register outside its call window.
+Fixed-window calls use <code>r0</code> and the argument registers <code>r1</code> through <code>rN</code> for that site.
+An explicit-window call preserves every caller register except the result destination.
+This guarantee also applies to native and intrinsic calls, including a fiber operation that suspends and later resumes the caller.
+On normal return, the result goes to the call's destination.
+A checked closure call that discards its result leaves <code>r0</code> untouched (VM-EXEC-017(5)).</p>
+<ul>
+<li>On exception transfer, discarded frames lose their registers and locals (VM-TRAP-006).
+In the surviving frame, entering a catch writes zero to <code>r0</code> and the catalogue code (or <code>ProgramCode</code>) to <code>r1</code>, when those registers exist.
+Entering a finally writes no registers.
+An awaited fiber's fault uses the same unwind rules (VM-FIBER-005).</li>
+<li>Locals persist for the frame's lifetime.</li>
+</ul>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Registers hold call operands and intermediate results, and locals hold declared variables.
+Each is a cell, so every move and every call argument has one width.</p>
+</section>
+<section id="VM-EXEC-005" data-kind="rule">
+<h3>VM-EXEC-005 — Return and argument registers</h3>
+<ol>
+<li id="VM-EXEC-005(1)" data-kind="clause">The fixed-window instructions pass arguments in <code>r1..rN</code> and return values in <code>r0</code>.
+Each explicit-window form encodes its argument base and result destination.
+The direct and imported forms obtain their argument count from the callee.
+Closure, interface and virtual forms obtain it from the verified call-site signature and include the closure or receiver at the base.
+They copy arguments to the callee before writing a result, so the destination may overlap an argument.
+A void or never result uses destination <code>0xffff</code> and leaves the caller registers intact.</li>
+</ol>
+</section>
+<section id="VM-EXEC-006" data-kind="rule">
+<h3>VM-EXEC-006 — Uniform call-frame requirements</h3>
+<ol>
+<li id="VM-EXEC-006(1)" data-kind="clause">
+<p><code>call</code> and <code>call_window</code>, <code>call_import_window</code>, <code>call_closure_window</code>, <code>call_iface_window</code>, and <code>call_virt_window</code> each resolve a concrete target function through a distinct addressing path — a module-local function index, a cross-module import table, a closure heap object's type, an interface box's itable slot (or, for a raw-receiver <code>call_iface_window</code>, the receiver class's itable for the site's interface, <code>VM-EXEC-015</code>), or a class's vtable slot — but all must satisfy the same call-frame requirements.</p>
+</li>
+<li id="VM-EXEC-006(2)" data-kind="clause">
+<p><code>call</code> carries no explicit argument count of its own: it traps <code>InvalidCallArgs</code> only when the caller's register file is too small to hold as many arguments as the resolved callee declares.
+<code>call_window</code> and <code>call_import_window</code> use that same arity starting at the encoded base.</p>
+</li>
+<li id="VM-EXEC-006(3)" data-kind="clause">
+<p><code>call_closure_window</code>, <code>call_iface_window</code>, and <code>call_virt_window</code> each take their argument count from the verified signature at their instruction offset.
+<code>call_iface_window</code> and <code>call_virt_window</code> additionally trap <code>InvalidCallArgs</code> when it does not equal the resolved callee's declared count.
+A <code>call_closure_window</code>'s site always names its signature (<code>VM-LOAD-015(1)</code>): it passes a closure that takes fewer parameters the first of its arguments (<code>VM-EXEC-017(4)</code>), and traps <code>InvalidCallArgs</code> only when the closure takes more.</p>
+</li>
+<li id="VM-EXEC-006(4)" data-kind="clause">
+<p>Interface calls also overwrite the callee's receiver local with the concrete object resolved from the interface box (or, for a raw-receiver call, with the class instance itself: the raw receiver, or a box's target), regardless of what raw value the call site's named register held; virtual calls instead pass the receiver through the ordinary argument window unchanged.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-007" data-kind="rule">
+<h3>VM-EXEC-007 — intrinsic calls skip the frame</h3>
+<ol>
+<li id="VM-EXEC-007(1)" data-kind="clause">
+<p><code>call_intrinsic</code> validates its argument count against a fixed, per-intrinsic expected count, trapping <code>InvalidIntrinsic</code> for an unknown intrinsic id or <code>InvalidCallArgs</code> for a mismatched count.</p>
+</li>
+<li id="VM-EXEC-007(2)" data-kind="clause">
+<p><code>call_intrinsic</code> uses the current frame's registers without pushing a call frame.
+On normal completion, control continues at the immediately following instruction (<code>VM-EXEC-001(2)</code>).
+An intrinsic can suspend its caller (<code>VM-FIBER-001(1)</code>, <code>VM-FIBER-005(1)</code>).
+Exceptions transfer control through the normal unwind rules (<code>VM-TRAP-006</code>), including faults rethrown by <code>@fiber_await</code> (<code>VM-FIBER-005(4)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-008" data-kind="rule">
+<h3>VM-EXEC-008 — return pops one frame, delivers one value</h3>
+<ol>
+<li id="VM-EXEC-008(1)" data-kind="clause">
+<p><code>ret</code> reads its return value from the named register; at the outermost frame it ends the fiber with that value as the result.
+Otherwise it pops exactly one call frame and delivers the value to the saved caller destination, when present.</p>
+</li>
+<li id="VM-EXEC-008(2)" data-kind="clause">
+<p>The delivered value is the register's whole cell, and no return copies anything else.</p>
+</li>
+<li id="VM-EXEC-008(3)" data-kind="clause">
+<p>The declared return type decides what the cell holds: the scalar's bits or a reference, and for one of a template's own type parameters a GenericAbi cell, which holds its type argument's representation (<code>VM-VER-014(2)</code>).
+The RMOD frame's return memory size is zero in every module (<code>VM-VER-004(1)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-009" data-kind="rule">
+<h3>VM-EXEC-009 — branch targets are relative and bounds-checked</h3>
+<ol>
+<li id="VM-EXEC-009(1)" data-kind="clause">
+<p><code>br</code>, <code>br_true</code>, and <code>br_false</code> compute their target as the address immediately after the branch instruction plus a relative offset; a target outside the current function's instruction bounds traps <code>BadBranch</code>.</p>
+</li>
+<li id="VM-EXEC-009(2)" data-kind="clause">
+<p><code>br_true</code> and <code>br_false</code> branch only when their condition register is nonzero or zero respectively, and otherwise leave the decoder's default fall-through pc unchanged.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-010" data-kind="rule">
+<h3>VM-EXEC-010 — every register reference is bounds-checked</h3>
+<ol>
+<li id="VM-EXEC-010(1)" data-kind="clause">
+<p>Before an instruction reads or writes a register operand, the VM must validate its index against the current frame's register count.</p>
+</li>
+<li id="VM-EXEC-010(2)" data-kind="clause">
+<p>An out-of-range register index must trap <code>InvalidReg</code>.
+This requirement applies to all instruction kinds, including calls and returns.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-011" data-kind="rule">
+<h3>VM-EXEC-011 — trace and step observe the same instruction boundary</h3>
+<ol>
+<li id="VM-EXEC-011(1)" data-kind="clause">
+<p>The dispatch loop exposes two host-visible instrumentation modes at the same point, before a decoded instruction's handler runs: a trace hook that fires on every instruction, and a debugger step budget that captures one snapshot per instruction and yields control back to the host once the budget is exhausted.</p>
+</li>
+<li id="VM-EXEC-011(2)" data-kind="clause">
+<p>Both are handed the same per-instruction snapshot — module, function, program counter, opcode, and source span.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-012" data-kind="rule">
+<h3>VM-EXEC-012 — a trap's stack trace reflects live frame state</h3>
+<ol>
+<li id="VM-EXEC-012(1)" data-kind="clause">
+<p>When a trap occurs, its reported call stack is built from the fiber's live call frames at that moment, ordered innermost-first.</p>
+</li>
+<li id="VM-EXEC-012(2)" data-kind="clause">
+<p>The innermost frame reports the actually-faulting program counter; every caller frame reports its last-executed program counter instead of its current one.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-013" data-kind="rule">
+<h3>VM-EXEC-013 — call depth follows the isolate budget</h3>
+<ol>
+<li id="VM-EXEC-013(1)" data-kind="clause">
+<p>A frame can be created only within the isolate's configured call-depth and memory budgets.
+The entry frame has depth one.
+A call that would exceed the maximum depth traps with <code>BudgetExhausted</code> before allocating its frame.</p>
+</li>
+<li id="VM-EXEC-013(2)" data-kind="clause">
+<p>The depth limit applies to all calls that push a frame, including recursive calls.
+The recorded peak depth counts the entry frame.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-014" data-kind="rule">
+<h3>VM-EXEC-014 — cancellation and join faults preempt dispatch</h3>
+<ol>
+<li id="VM-EXEC-014(1)" data-kind="clause">
+<p>Before decoding the next instruction, the loop checks for a pending isolate cancellation on the fiber and, if set, begins an exception unwind instead of continuing normal dispatch; an empty stack under pending cancellation reports the fiber as cancelled immediately.</p>
+</li>
+<li id="VM-EXEC-014(2)" data-kind="clause">
+<p>Before dispatch resumes, a joiner delivers its pending fault.
+<code>@fiber_await</code> unwinds from the await instruction with the producer's exception (<code>VM-FIBER-005(3)</code>, <code>VM-FIBER-005(4)</code>).
+AWAIT uses the same delivery and raise sites even after the worker has retired.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-015" data-kind="rule">
+<h3>VM-EXEC-015 — Raw-receiver interface calls</h3>
+<ol>
+<li id="VM-EXEC-015(1)" data-kind="clause">
+<p>A <code>call_iface_window</code> with flags <code>1</code> takes a raw receiver.
+Its interface <code>I</code> is the runtime type the loader resolved from the site's Interface evidence (<code>VM-LOAD-015(2)</code>), never anything the value carries.
+It runs these steps in order, and every trap comes before a frame is pushed and before any state changes:</p>
+<ol>
+<li>the frame checks of flags <code>0</code>: a non-zero argument count that fits the register file, and a valid register (<code>InvalidCallArgs</code>, <code>InvalidReg</code>);</li>
+<li>the receiver decodes as an object handle: zero traps <code>NullDeref</code>; a negative value, a string or array tag, or a stale handle traps <code>InvalidHandle</code>;</li>
+<li>an <code>IfaceBox</code> receiver is replaced by its target, and the box's itable index is ignored;</li>
+<li>a receiver whose runtime kind is not <code>Class</code> (a host object, a scalar, aggregate or result box) traps <code>TypeMismatch</code>;</li>
+<li>a class that does not list <code>I</code> traps <code>TypeMismatch</code> with the message "class <code>C</code> does not implement interface <code>I</code>", in the runtime display names; nothing falls back to a base class, a member name or a box's index;</li>
+<li>the slot is found in that class's itable entry for <code>I</code>, as for flags <code>0</code>, and the argument count must equal the target's (<code>InvalidCallArgs</code>);</li>
+<li>the callee's receiver local is the class instance, and the other arguments are copied as for every call.
+A shape test and cast use this same receiver evidence.
+A structural projection returns the original handle.
+A property read uses its getter slot, a write its setter slot, and a method call the corresponding callable slot.
+A required member without a usable slot cannot be assumed.
+A missing optional read produces undefined and a missing write without storage traps.
+Presence and the stored value are separate when own undefined is distinguishable from missing.
+An assertion about current member values uses a checked predicate on the concrete receiver.
+Check its presence flags first and do not invoke a user getter to choose an arm.
+A later assertion repeats the predicate because aliases can change the contents.</li>
+</ol>
+</li>
+<li id="VM-EXEC-015(2)" data-kind="clause">
+<p>A raw-receiver call allocates nothing: it writes no heap slot, runs no write barrier and is not a collection point.
+It is one instruction boundary, charged for the interface table it scans (<code>OPCODE-006</code>), and its traps and messages are the same natively and in WebAssembly.</p>
+</li>
+<li id="VM-EXEC-015(3)" data-kind="clause">
+<p>A site whose function has no resolved interface site at that instruction cannot be verified (<code>VM-VER-008(3)</code>); should one execute, it traps <code>InvalidCallArgs</code>, "invalid indirect call window".</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A raw receiver is the original object handle.
+A class may implement several interfaces with different methods at the same slot ordinal, so the handle alone cannot identify the intended interface.
+The loader resolves that identity from the call-site evidence, and at execution the VM checks that the receiver implements it and uses that interface's table.
+This removes the temporary box without turning dispatch into a name search.</p>
+</section>
+<section id="VM-EXEC-016" data-kind="rule">
+<h3>VM-EXEC-016 — Module initializers run before the entry, and module state</h3>
+<ol>
+<li id="VM-EXEC-016(1)" data-kind="clause">
+<p>Before an isolate's entry function executes its first instruction — a run's or a stepped session's entry, a host's selected export, a child's entry or bootstrap closure — its module state is initialized.
+The VM runs the initializers, not the entry, because a host may enter any export and a child isolate runs a closure rather than <code>main</code>.
+On the fresh path the isolate runs the initializer of every module in the program's initialization order (<code>VM-LOAD-018</code>), one at a time, on its entry fiber, each in a frame the VM pushes above the entry frame.
+The prepared path copies the result of running that same sequence (<code>VM-ISO-011</code>).</p>
+</li>
+<li id="VM-EXEC-016(2)" data-kind="clause">
+<p>An initializer's frame returns to no caller: its <code>ret</code> delivers nothing to the frame below it.
+Its module's state must have been published by then; otherwise the fiber traps <code>InvalidIntrinsic</code>, "module initializer returned without publishing its module state". The next initializer then runs, and after the last the entry frame runs from its first instruction.</p>
+</li>
+<li id="VM-EXEC-016(3)" data-kind="clause">
+<p>An exception an initializer's frame does not handle is not unwound into the frame below it, which has not started: the fiber ends with it as though that frame were the bottom of its stack (<code>VM-TRAP-005</code>, <code>VM-TRAP-008</code>); it is the entry fiber, so the run ends with that trap (<code>VM-TRAP-011</code>).
+Hard traps end the fiber as they do anywhere.</p>
+</li>
+<li id="VM-EXEC-016(4)" data-kind="clause">
+<p><code>IntrinsicId::ModuleState</code> takes no operands and returns the state object of the module whose code is running — a stamped instance's is its template's module — in the executing isolate.
+Before that module's initializer has published it there, the call traps <code>InvalidIntrinsic</code>, "module state is read before its module's initializer published it".</p>
+</li>
+<li id="VM-EXEC-016(5)" data-kind="clause">
+<p><code>IntrinsicId::ModuleStatePublish</code> takes the state object.
+It succeeds only while its module's own initializer is the isolate's running initializer, only once per module and isolate, and only for a non-null instance of exactly the module's state class: a call outside the initializer or a second call traps <code>InvalidIntrinsic</code>, and any other value traps <code>TypeMismatch</code>.
+The published handle is the result, which later reads return; nothing is copied.</p>
+</li>
+</ol>
+</section>
+<section id="VM-EXEC-017" data-kind="rule">
+<h3>VM-EXEC-017 — A closure call checks its closure against its site signature</h3>
+<ol>
+<li id="VM-EXEC-017(1)" data-kind="clause">
+<p>A <code>call_closure_window</code> or <code>call_adapted</code>, whose site names its signature (<code>VM-LOAD-015(1)</code>, <code>VM-VER-019</code>), checks the closure it receives, once it has resolved the closure object's type and before it pushes a frame: the closure's exposed function type (<code>VM-LAYOUT-010(3)</code>) must be the site's function type, or one callable through it under <code>VM-VER-017(3)</code>.
+Otherwise the call traps <code>TypeMismatch</code>: <code>call_closure's site signature &lt;type&gt; cannot call a closure of &lt;type&gt;</code>.
+An object without a callable closure target traps before a callee frame is pushed.
+A closure of another signature would read the site's arguments, and hand back its result, at types they do not have, and the handle checks cannot see scalar bits that happen to name a live object.</p>
+</li>
+<li id="VM-EXEC-017(2)" data-kind="clause">
+<p>The loader computes, once, every pair of a function type of the program and a closure's exposed function type callable through it, over the whole program; the call looks its pair up, as type tests and casts do (<code>VM-LAYOUT-010(5)</code>).
+A function type whose shape the loader has not recorded is in no pair: only a closure of exactly that type is callable through it.
+The answer does not depend on the order of calls, the isolate or the machine.</p>
+</li>
+<li id="VM-EXEC-017(3)" data-kind="clause">
+<p>With the callee's <code>ret</code> held to its declared result (<code>VM-VER-017(1)</code>), the result a checked call delivers into its result register is one that agrees with the site signature's (clause 5 aside), whatever path staged the closure in its window.
+A <code>call_closure_window</code> or <code>call_adapted</code> whose function has no resolved site at that instruction cannot load (<code>VM-LOAD-015(1)</code>, <code>VM-VER-008(2)</code>); should one execute, it traps <code>InvalidCallArgs</code>, "invalid indirect call window", before it pushes a frame.</p>
+</li>
+<li id="VM-EXEC-017(4)" data-kind="clause">
+<p>Arguments a closure does not take are dropped.
+A checked call whose closure takes fewer parameters than the site passes copies the closure and the first of its arguments into the callee's first locals, as many as the closure declares, the environment first (<code>VM-LAYOUT-010(2)</code>); the other staged arguments are not read.
+For a closure that takes more parameters than the site passes, only an adapted call may supply the suffix.
+Every omitted parameter must be nullable and passed by value (VM-VER-017(3)).
+The loader records the omitted count.
+The VM copies only the supplied prefix and initializes each omitted local to undefined without reading beyond the caller window.
+An ordinary closure call needing this adaptation traps TypeMismatch.
+An invalid window extent traps InvalidCallArgs.</p>
+</li>
+<li id="VM-EXEC-017(5)" data-kind="clause">
+<p>A result the site's type does not want is discarded.
+At a checked site whose signature's result is <code>void</code> or <code>never</code>, the closure's <code>ret</code> delivers nothing: the caller's <code>r0</code> keeps what it held.
+Every other call delivers its result as <code>VM-EXEC-008</code> says.</p>
+</li>
+<li id="VM-EXEC-017(6)" data-kind="clause">
+<p><code>CALL_ADAPTED</code> (182) encodes a u16 window base and u16 result register, both little-endian.
+Use 65535 for the result only when the signature takes none.
+The site's verified Closure record supplies the window extent and the function type.
+The loader derives a conversion plan for each callable pair from its two closed signatures under VM-VER-017(3).
+The module cannot select conversions.
+A pair requiring conversion at an ordinary closure call traps TypeMismatch before entering the callee.
+The caller keeps all inputs live.
+Copy the environment and accepted prefix and apply each checked extraction or box before publishing the callee frame.
+Poll for collection after publication.
+The callee records the result conversion through suspension.
+On successful return apply the result conversion when required and deliver it into the caller before polling.
+An exception bypasses conversion.
+Discarded results need no box.
+The closure a slot of the wider function type holds, the one a call receives and the one a type test or cast answers for are the same object, so <code>i32_eq</code> compares it by identity, and the same listener passed later, to unsubscribe it for example, is found.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+TypeScript permits a callback to ignore trailing arguments, for example a handler that uses the value and ignores its index.
+Passing the accepted prefix to the closure itself keeps the original closure's identity, so it can later be compared or removed.
+A virtual or interface slot already fixes the method signature, and therefore its arity, so those calls require an exact count (<code>VM-EXEC-006(3)</code>).</p>
+</section>
+<section id="VM-EXEC-018" data-kind="rule">
+<h3>VM-EXEC-018 — The floating-point environment is independent of the host</h3>
+<ol>
+<li id="VM-EXEC-018(1)" data-kind="clause">
+<p>The interpreter uses round-to-nearest, ties-to-even (<code>VM-EXEC-019(5)</code>), preserves subnormal operands and results, and masks hardware floating-point exceptions.
+Native interpreter entry saves the calling thread's floating-point controls, sets these canonical controls, and restores the saved controls on return or unwinding.
+On x86-64 this saves and restores the full MXCSR and x87 control word and sets MXCSR to <code>0x1f80</code> and the x87 control word to <code>0x037f</code>.
+On AArch64 it saves and restores FPCR and sets FPCR to zero.
+This applies to preparation, blocking execution, and each stepped or debug drive.
+WebAssembly provides the same arithmetic behavior directly.</p>
+<p>A native execution context starts or resumes an isolate only when these canonical controls are already in effect: on x86-64 the MXCSR controls and the x87 rounding and exception-mask controls, on AArch64 FPCR; accrued exception flags do not count.
+Otherwise blocking root entry and child startup trap <code>FloatingPointEnvironment</code>, and a stepped or debug drive refuses the entry or continuation with <code>RILL_E_STATE</code> and that diagnostic before guest execution advances.
+Preparation keeps saving, canonicalizing and restoring the host's controls.
+A native method or factory must leave the canonical controls in place: the VM checks them when it returns or unwinds, restores them, and then traps the calling fiber <code>FloatingPointEnvironment</code> (<code>CONTRACT-NATIVES-004(9)</code>).</p>
+</li>
+<li id="VM-EXEC-018(2)" data-kind="clause">
+<p>Host callbacks reached from the native interpreter run with the saved host settings.
+On callback return or unwinding the interpreter restores the settings in effect before the callback.
+A reentrant interpreter entry saves the settings in effect at that entry.
+A native bind or teardown callback outside the interpreter runs with its caller's settings, which are restored on callback return or unwinding.</p>
+</li>
+</ol>
+</section>
+
+<section id="VM-EXEC-019" data-kind="rule">
+<h3>VM-EXEC-019 — numeric arithmetic</h3>
+<ol>
+<li id="VM-EXEC-019(1)" data-kind="clause"><code>i32</code> addition and <code>&lt;&lt;</code> wrap in two's complement; <code>&gt;&gt;</code> is arithmetic and <code>I32_SHR_U</code> logical; a shift count is taken modulo 32. Bitwise and, or and xor take the whole word.</li>
+<li id="VM-EXEC-019(2)" data-kind="clause">A <code>u8</code> operation is the <code>i32</code> one on the value zero-extended to 32 bits, and <code>U8_WRAP</code> then keeps the low 8 bits, so addition and <code>&lt;&lt;</code> wrap modulo 256.</li>
+<li id="VM-EXEC-019(3)" data-kind="clause">An <code>i64</code> and an <code>f32</code> have no arithmetic and no comparison.</li>
+<li id="VM-EXEC-019(4)" data-kind="clause">No integer operation traps.</li>
+<li id="VM-EXEC-019(5)" data-kind="clause"><code>f64</code> <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, and unary <code>-</code> follow IEEE 754 binary64 with round-to-nearest-even and never trap: division by zero gives an infinity or NaN.</li>
+<li id="VM-EXEC-019(6)" data-kind="clause">Every NaN an operation produces is the same quiet NaN, so a result is the same bits on every host.</li>
+<li id="VM-EXEC-019(7)" data-kind="clause">For <code>i32</code>, <code>u8</code> and <code>f64</code>, <code>==</code> and <code>!=</code> compare values, and <code>&lt;</code> orders them; <code>f64</code> has the other relational operators too.</li>
+<li id="VM-EXEC-019(8)" data-kind="clause">The <code>f64</code> comparisons are IEEE 754: NaN is unordered, so every comparison with a NaN operand is <code>false</code> except <code>!=</code>, which is <code>true</code>, and <code>0.0 == -0.0</code>.</li>
+<li id="VM-EXEC-019(9)" data-kind="clause">The <code>f64</code> remainder, <code>F64_REM</code>, is the truncated-quotient remainder.
+A nonzero result has the dividend's sign; a zero result preserves its sign.
+A zero divisor, infinite dividend or NaN operand produces NaN; a finite dividend modulo infinity is the dividend.
+These cases do not trap.</li>
+</ol>
+</section>
+
+<section id="VM-EXEC-020" data-kind="rule">
+<h3>VM-EXEC-020 — numeric conversions</h3>
+<ol>
+<li id="VM-EXEC-020(1)" data-kind="clause">A conversion between numeric types gives the following result.
+<table>
+<thead>
+<tr><th>From</th><th>To</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>i32</code>, <code>u8</code></td><td><code>f64</code></td><td>the same value</td></tr>
+<tr><td><code>i64</code></td><td><code>f64</code></td><td>the nearest <code>f64</code></td></tr>
+<tr><td>an <code>i32</code> read as unsigned (<code>U32_TO_F64</code>)</td><td><code>f64</code></td><td>the unsigned value</td></tr>
+<tr><td><code>f64</code></td><td><code>i32</code></td><td>truncated toward zero, saturating at the target's bounds; NaN gives <code>0</code></td></tr>
+<tr><td><code>f64</code> (<code>F64_TO_I32_WRAP</code>)</td><td><code>i32</code></td><td>truncated, then the low 32 bits; an infinity and NaN give <code>0</code></td></tr>
+<tr><td><code>u8</code></td><td><code>i32</code></td><td>the same value</td></tr>
+<tr><td><code>i32</code>, <code>i64</code></td><td><code>u8</code></td><td>the low 8 bits (<code>300</code> to <code>u8</code> is <code>44</code>, <code>-1</code> to <code>u8</code> is <code>255</code>)</td></tr>
+</tbody>
+</table></li>
+<li id="VM-EXEC-020(2)" data-kind="clause">A numeric conversion never traps.</li>
+</ol>
+</section>
+</section>
+<section id="Q7CPQADN6W" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="YR69T91JQ4" data-kind="table-row"><td>VM-EXEC-001(1)</td><td><code>vm_debug_tests::A step past a breakpoint dispatches the instruction it names</code>, <code>vm_debug_tests::VmSession stepping reports monotonic bytecode positions and spans</code></td><td>structural</td></tr>
+<tr id="3NWJB0KF77" data-kind="table-row"><td>VM-EXEC-001(2)</td><td><code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural</td></tr>
+<tr id="3QE999NS72" data-kind="table-row"><td>VM-EXEC-002(1)</td><td><code>scheduler_tests::interpreter rejects corrupted frame identity and code position before dispatch</code></td><td>structural</td></tr>
+<tr id="J7WE8XYP5H" data-kind="table-row"><td>VM-EXEC-002(2)</td><td><code>vm_exec_tests::vm_exec traps FellOffEnd when the pc runs past the last instruction</code></td><td>structural</td></tr>
+<tr id="AY1EGXMJQN" data-kind="table-row"><td>VM-EXEC-003(1)</td><td><code>cell_stack_tests::a frame's cells keep their place and their values while deeper frames come and go</code>, <code>vm_exec_tests::vm_exec traps InvalidOpcode on a byte no opcode is numbered</code>, <code>vm_exec_tests::vm_exec traps TruncatedInstruction on a short operand stream</code></td><td>structural</td></tr>
+<tr id="MCQ1Q4XY7C" data-kind="table-row"><td>VM-EXEC-003(2)</td><td><code>vm_debug_tests::every decodable defined opcode reaches a registered execution handler</code></td><td>structural</td></tr>
+<tr id="N4E0N2X4BP" data-kind="table-row"><td>VM-EXEC-004(1)</td><td><code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural</td></tr>
+<tr id="CWAJYYCT9M" data-kind="table-row"><td>VM-EXEC-004(2)</td><td><code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural</td></tr>
+<tr id="N3K6BSP2VT" data-kind="table-row"><td>VM-EXEC-004(3)</td><td><code>AllocationTests.AScalarLiteralGoesStraightToTheTupleAfterANestedCall</code>, <code>RegisterAllocationTests.ACallerKeepsAnOperandAcrossACall</code>, <code>RegisterAllocationTests.AnUnaddressedVariableStaysInItsRegisterAcrossACall</code>, <code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural and executable</td></tr>
+<tr id="3Q8DT8D6FP" data-kind="table-row"><td>VM-EXEC-005</td><td><code>BytecodeAssemblerTests.CallFramesUseTheFixedVmArgumentWindow</code>, <code>type_flow_tests::call windows preserve other caller registers across nested and void calls</code>, <code>vm_exec_tests::vm_exec call returns 42</code>, <code>vm_exec_tests::vm_exec nested calls</code></td><td>structural</td></tr>
+<tr id="QPNJ46EFJN" data-kind="table-row"><td>VM-EXEC-006(1)</td><td><code>interface_call_tests::raw-receiver interface calls dispatch through the site's interface</code>, <code>scheduler_tests::all five call paths enforce frame windows and interface calls unwrap the receiver</code></td><td>structural</td></tr>
+<tr id="BVZP1Z5AWY" data-kind="table-row"><td>VM-EXEC-006(2)</td><td><code>RegisterAllocationTests.AnUnaddressedVariableStaysInItsRegisterAcrossACall</code>, <code>scheduler_tests::all five call paths enforce frame windows and interface calls unwrap the receiver</code></td><td>structural</td></tr>
+<tr id="ZT8MBSYRJ7" data-kind="table-row"><td>VM-EXEC-006(3)</td><td><code>function_variance_tests::a closure call always names its signature and may pass exactly as many arguments as the closure takes</code>, <code>scheduler_tests::all five call paths enforce frame windows and interface calls unwrap the receiver</code></td><td>structural</td></tr>
+<tr id="4RJ77W2YT9" data-kind="table-row"><td>VM-EXEC-006(4)</td><td><code>interface_call_tests::raw-receiver interface calls dispatch through the site's interface</code>, <code>scheduler_tests::all five call paths enforce frame windows and interface calls unwrap the receiver</code></td><td>structural</td></tr>
+<tr id="E5KWTJRTYP" data-kind="table-row"><td>VM-EXEC-007(1)</td><td><code>vm_exec_tests::invalid intrinsic windows and register operands report named runtime traps</code></td><td>structural</td></tr>
+<tr id="133D1ZRTDA" data-kind="table-row"><td>VM-EXEC-007(2)</td><td><code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural</td></tr>
+<tr id="9SBR4X9P3C" data-kind="table-row"><td>VM-EXEC-008</td><td><code>type_flow_tests::call windows preserve other caller registers across nested and void calls</code></td><td>unattributed</td></tr>
+<tr id="QMN7ZGQJAY" data-kind="table-row"><td>VM-EXEC-008(1)</td><td><code>vm_exec_tests::vm_exec call returns 42</code>, <code>vm_exec_tests::vm_exec nested calls</code>, <code>vm_exec_tests::vm_exec returns constant</code></td><td>structural</td></tr>
+<tr id="MPG43CJ4P3" data-kind="table-row"><td>VM-EXEC-008(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="YQ0Y8P6MGZ" data-kind="table-row"><td>VM-EXEC-008(3)</td><td><code>module_format_tests::a function whose frame holds a struct or an address is refused at load</code></td><td>structural</td></tr>
+<tr id="YJ7ZR9B44H" data-kind="table-row"><td>VM-EXEC-009(1)</td><td><code>vm_exec_tests::relative branches calculate from their end and reject either out of bounds direction</code></td><td>structural</td></tr>
+<tr id="7EC710MWJ1" data-kind="table-row"><td>VM-EXEC-009(2)</td><td><code>vm_exec_tests::vm_exec if/else</code>, <code>vm_exec_tests::vm_exec while loop</code></td><td>structural</td></tr>
+<tr id="0JXPA28YWJ" data-kind="table-row"><td>VM-EXEC-010(1)</td><td><code>scheduler_tests::a cast into a type parameter's cell keeps the value when the argument is object</code>, <code>vm_exec_tests::invalid intrinsic windows and register operands report named runtime traps</code>, <code>vm_gc_tests::an array slot used again forgets the element kind of the array before it</code></td><td>structural</td></tr>
+<tr id="53G0YPSDMM" data-kind="table-row"><td>VM-EXEC-010(2)</td><td><code>LoopEmissionTests.IntegerIndexRequiresAClosedUnitInduction</code>, <code>LoopEmissionTests.IntegerIndexRestoresNumberOnBreakAndPreservesBoundsChecks</code>, <code>vm_exec_tests::invalid intrinsic windows and register operands report named runtime traps</code></td><td>structural</td></tr>
+<tr id="DVP93W2MJV" data-kind="table-row"><td>VM-EXEC-011(1)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="VBZHTERW16" data-kind="table-row"><td>VM-EXEC-011(2)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="04W5JMFTMV" data-kind="table-row"><td>VM-EXEC-012(1)</td><td><code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural</td></tr>
+<tr id="NQM8JFJED5" data-kind="table-row"><td>VM-EXEC-012(2)</td><td><code>vm_debug_tests::trap stack uses the faulting PC and callers last executed call PCs</code></td><td>structural</td></tr>
+<tr id="KMF4VMXE3P" data-kind="table-row"><td>VM-EXEC-013</td><td><code>resource_budget_tests::recursive calls trap at a portable depth</code>, <code>scheduler_tests::a fiber's frames return what they charged, even after their heap is gone</code></td><td>unattributed</td></tr>
+<tr id="79N3MJYW65" data-kind="table-row"><td>VM-EXEC-013(1)</td><td><code>vm_debug_tests::the entry frame is charged to the isolate and counts toward peak depth</code>, <code>vm_exec_tests::recursive calls retain and return through thousands of distinct frames</code></td><td>structural</td></tr>
+<tr id="TCPCDKZG9W" data-kind="table-row"><td>VM-EXEC-013(2)</td><td><code>vm_debug_tests::the entry frame is charged to the isolate and counts toward peak depth</code></td><td>structural</td></tr>
+<tr id="3EGX3QV36E" data-kind="table-row"><td>VM-EXEC-014(1)</td><td><code>scheduler_tests::pending cancellation and joined faults preempt the next instruction</code></td><td>structural</td></tr>
+<tr id="VY40PJNWRM" data-kind="table-row"><td>VM-EXEC-014(2)</td><td><code>scheduler_tests::pending cancellation and joined faults preempt the next instruction</code>, <code>task_fault_tests::fiber await searches the awaiter's handlers and keeps the raise site</code></td><td>structural</td></tr>
+<tr id="CM2WAY8AKM" data-kind="table-row"><td>VM-EXEC-015(1)</td><td><code>interface_call_tests::a raw-receiver call unwraps a box and uses the site's interface, not the box's</code>, <code>interface_call_tests::a template's interface call site resolves per instantiation</code>, <code>interface_call_tests::raw-receiver calls trap before any frame on a receiver they cannot dispatch</code>, <code>interface_call_tests::raw-receiver interface calls dispatch through the site's interface</code>, <code>scheduler_tests::a raw-receiver interface call refuses host objects stale handles and unlisting classes</code>, <code>shape_identity_tests::a class from one module passes another module's test and call through its own spelling</code></td><td>structural</td></tr>
+<tr id="Q8V8FB58HJ" data-kind="table-row"><td>VM-EXEC-015(2)</td><td><code>interface_call_tests::ten thousand raw-receiver calls complete within a four KiB heap</code>, <code>scheduler_tests::ten thousand raw-receiver interface calls allocate nothing</code></td><td>structural</td></tr>
+<tr id="P6BYGG1BKA" data-kind="table-row"><td>VM-EXEC-015(3)</td><td><code>scheduler_tests::a raw-receiver interface call refuses host objects stale handles and unlisting classes</code>, <code>vm_verifier_tests::VM verifier accepts a raw-receiver call_iface only with a resolved site</code></td><td>structural</td></tr>
+<tr id="XH5QD7EJKZ" data-kind="table-row"><td>VM-EXEC-016(1)</td><td><code>FunctionIdentityTests.AnImportedFunctionIsTheSameValueInEveryFile</code>, <code>module_initialization_tests::a module's initializer publishes its state before the entry runs, and its code reads it</code>, <code>module_initialization_tests::a stepped session runs the initializers as a run does</code>, <code>module_initialization_tests::initializers run in dependency order, whatever order the modules load in</code>, <code>ModuleInitializationTests.ThePinnedVmRunsTheInitializerBeforeTheEntry</code>, <code>ProjectTests.AShorthandPropertyReadsItsVariable</code>, <code>ProjectTests.FilesImportFunctionsClassesAndLiveBindings</code></td><td>structural and executable</td></tr>
+<tr id="QKFWRZAYZ6" data-kind="table-row"><td>VM-EXEC-016(2)</td><td><code>module_initialization_tests::an initializer that returns without publishing its state traps</code></td><td>structural</td></tr>
+<tr id="FQ0KMXB6AN" data-kind="table-row"><td>VM-EXEC-016(3)</td><td><code>module_initialization_tests::an exception an initializer does not handle ends the run, and the entry's handlers never see it</code>, <code>ModuleInitializationTests.AnExceptionAnInitializerDoesNotHandleEndsTheRun</code></td><td>structural and executable</td></tr>
+<tr id="FJ8F1C1S23" data-kind="table-row"><td>VM-EXEC-016(4)</td><td><code>module_initialization_tests::a module's initializer publishes its state before the entry runs, and its code reads it</code>, <code>module_initialization_tests::a module's state read before its initializer published it traps</code>, <code>ModuleInitializationTests.ThePinnedVmRunsTheInitializerBeforeTheEntry</code>, <code>ProjectTests.FilesImportFunctionsClassesAndLiveBindings</code></td><td>structural and executable</td></tr>
+<tr id="8K5Y0DRQ2N" data-kind="table-row"><td>VM-EXEC-016(5)</td><td><code>module_initialization_tests::a module's initializer publishes its state before the entry runs, and its code reads it</code>, <code>module_initialization_tests::state is published once, by the module's running initializer, as an instance of its state class</code>, <code>ModuleInitializationTests.StateIsPublishedOncePerIsolate</code>, <code>ModuleInitializationTests.ThePinnedVmRunsTheInitializerBeforeTheEntry</code>, <code>ProjectTests.FilesImportFunctionsClassesAndLiveBindings</code></td><td>structural and executable</td></tr>
+<tr id="QRJ9YRZ9CP" data-kind="table-row"><td>VM-EXEC-017(1)</td><td><code>function_variance_tests::a closure call drops the arguments a closure does not take and discards an unwanted result</code>, <code>function_variance_tests::a closure call refuses a closure not callable through its site's type</code>, <code>function_variance_tests::a shape in a function type agrees with object and nothing else</code>, <code>FunctionVarianceTests.ClassParametersAndResultsRelateWithoutConversion</code>, <code>stricter_checks_tests::a closure call calls only a closure its site's function type could be</code></td><td>structural and executable</td></tr>
+<tr id="YEJ4TXDNZW" data-kind="table-row"><td>VM-EXEC-017(2)</td><td><code>function_variance_tests::a closure call drops the arguments a closure does not take and discards an unwanted result</code>, <code>stricter_checks_tests::a closure call calls only a closure its site's function type could be</code></td><td>structural and executable</td></tr>
+<tr id="EJ7DKXXDNP" data-kind="table-row"><td>VM-EXEC-017(3)</td><td><code>stricter_checks_tests::a closure call calls only a closure its site's function type could be</code></td><td>executable</td></tr>
+<tr id="3VBMX8E6HE" data-kind="table-row"><td>VM-EXEC-017(4)</td><td><code>function_variance_tests::a closure call drops the arguments a closure does not take and discards an unwanted result</code>, <code>function_variance_tests::closure windows drop extra arguments and preserve caller registers</code>, <code>FunctionIdentityTests.ADeclaredHandlerIsTheSameValueAtEveryMention</code>, <code>FunctionVarianceTests.ACallbackOfFewerParametersFillsANullableFunctionField</code>, <code>FunctionVarianceTests.AGenericClassCallsCallbacksOfFewerParameters</code>, <code>FunctionVarianceTests.AGenericFunctionCallsCallbacksOfFewerParameters</code>, <code>FunctionVarianceTests.AnEventBusKeepsListenersOfFewerParametersAsTheSameValues</code>, <code>FunctionVarianceTests.AUnionNarrowsToAFunctionTypeAClosureIsCallableThrough</code>, <code>FunctionVarianceTests.CallbacksWhoseResultsAreIgnoredAreStoredAndPassed</code>, <code>FunctionVarianceTests.IdenticalObjectTypesInFunctionTypesAreOneType</code>, <code>FunctionVarianceTests.ModuleStateHoldsFunctionsOfFewerParameters</code></td><td>structural and executable</td></tr>
+<tr id="2776214A64" data-kind="table-row"><td>VM-EXEC-017(5)</td><td><code>function_variance_tests::a closure call drops the arguments a closure does not take and discards an unwanted result</code>, <code>function_variance_tests::closure windows drop extra arguments and preserve caller registers</code>, <code>FunctionVarianceTests.ACallbackOfFewerParametersFillsANullableFunctionField</code>, <code>FunctionVarianceTests.AGenericFunctionCallsCallbacksOfFewerParameters</code>, <code>FunctionVarianceTests.AnAsyncCallbackRunsWhereAVoidOneIsExpected</code>, <code>FunctionVarianceTests.AnEventBusKeepsListenersOfFewerParametersAsTheSameValues</code>, <code>FunctionVarianceTests.CallbacksWhoseResultsAreIgnoredAreStoredAndPassed</code>, <code>FunctionVarianceTests.IdenticalObjectTypesInFunctionTypesAreOneType</code></td><td>structural and executable</td></tr>
+<tr id="DP75J8KC6W" data-kind="table-row"><td>VM-EXEC-017(6)</td><td><code>function_variance_tests::a closure is a value of every function type it is callable through</code>, <code>FunctionVarianceTests.AnEventBusKeepsListenersOfFewerParametersAsTheSameValues</code></td><td>structural and executable</td></tr>
+<tr id="7NJQHPG7AB" data-kind="table-row"><td>VM-EXEC-018(1)</td><td><code>FloatingPointTests.CanonicalSnapshotMatchesFreshInitializationUnderHostFloatingPointModes</code>, <code>FloatingPointTests.FreshExecutionUsesCanonicalFloatingPointAcrossNativeCalls</code>, <code>native_interface_tests::a child refuses a context with non-default floating-point controls</code>, <code>native_interface_tests::natives: non-default floating-point controls refuse a drive or trap a native</code></td><td>structural</td></tr>
+<tr id="CPM117308R" data-kind="table-row"><td>VM-EXEC-018(2)</td><td><code>FloatingPointTests.FreshExecutionUsesCanonicalFloatingPointAcrossNativeCalls</code>, <code>FloatingPointTests.ManagedNativeThatChangesRoundingTrapsAndRestoresControls</code>, <code>native_interface_tests::natives: non-default floating-point controls refuse a drive or trap a native</code></td><td>structural</td></tr>
+<tr id="GREAK6BC35" data-kind="table-row"><td>VM-EXEC-019(1)</td><td>implemented at <code>components/caldril-compiler/src/csharp/Caldril.Backend/Emission/RegisterAllocation.cs</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="RJCHNX4GTX" data-kind="table-row"><td>VM-EXEC-019(2)</td><td><code>vm_exec_tests::vm_exec narrowing to a byte keeps the low eight bits</code></td><td>executable</td></tr>
+<tr id="P65HTHVFVY" data-kind="table-row"><td>VM-EXEC-019(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="0NZPF889GB" data-kind="table-row"><td>VM-EXEC-019(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="RSV4QFW0XN" data-kind="table-row"><td>VM-EXEC-019(5)</td><td><code>FloatingPointTests.CanonicalSnapshotMatchesFreshInitializationUnderHostFloatingPointModes</code>, <code>FloatingPointTests.FreshExecutionUsesCanonicalFloatingPointAcrossNativeCalls</code></td><td>structural</td></tr>
+<tr id="C87RNVZ9MQ" data-kind="table-row"><td>VM-EXEC-019(6)</td><td><code>vm_exec_tests::vm_exec f64 arithmetic canonicalizes NaN and conversions saturate</code></td><td>executable</td></tr>
+<tr id="4320Z7T86Y" data-kind="table-row"><td>VM-EXEC-019(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VRXSME7TM7" data-kind="table-row"><td>VM-EXEC-019(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="F3HXPP8D51" data-kind="table-row"><td>VM-EXEC-019(9)</td><td><code>f64_math_tests::exact f64 operations match the recorded f64 math</code></td><td>structural</td></tr>
+<tr id="EDKKCQHP81" data-kind="table-row"><td>VM-EXEC-020(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="88T1Y77145" data-kind="table-row"><td>VM-EXEC-020(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

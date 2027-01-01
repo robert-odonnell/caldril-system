@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Closed property keys and conversion function values</title>
+<article id="9J0EW5NV07" data-kind="log">
+<h1>Closed property keys and conversion function values</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p><a href="14-owner-decisions-2026-11-26.html">Owner decisions 71 and 72</a> settle the two remaining first causes in the 90-program corpus.
+The language rules are in <a href="03-profile.html">profile sections 2 and 6</a>.</p>
+<section id="GYYXCWQWH9" data-kind="section">
+<h2>Selecting a property</h2>
+<p>In <code>ensemble-parts</code>, the predicate on <code>letter</code> narrows its type to the seven names of <code>pitchClass</code>.
+The checker retains these literal types even though lowering carries each as a string.
+The frontend asks for the key type at the access, before translating literals into carriers.
+An unrelated member never contributes to the result type or to the checks on a write.</p>
+<p>The compiler emits a chain of string comparisons in ordinal name order.
+A match executes the ordinary slot operation, including virtual accessors, bound methods, optional-member reads and checked field initialization.
+A read converts each branch to the result carrier.
+A write checks writability and assignability for every candidate.
+Snapshotting the receiver and key before dispatch preserves their order across a getter, a right-hand side with effects, and the final store.
+For <code>k in o</code>, the key is evaluated first.
+The final mismatch traps.
+Even an incorrect user-defined type predicate cannot select another field.</p>
+<p>The comparison chain uses existing IR and requires neither an intern table nor a new VM operation.
+A generic body dispatches using its object constraint.
+A structural subtype may add fields, so checking a concrete key argument against that constraint matters.
+A result such as <code>T[K]</code> may use a union carrier inside the template and a single member type at the call.</p>
+</section>
+<section id="3M8M9RCYZQ" data-kind="section">
+<h2>Passing a conversion</h2>
+<p><code>queens-orbits</code> maps <code>Number</code> over text.
+The TypeScript runtime module owns the three unary functions and provides typed getters for their declared closures.
+Its ordinary module initializer creates each closure once per isolate.
+Two separately compiled consumers link the same runtime and read the same function.
+The runtime export check verifies each getter's parameter and result carriers, including its returned function signature.</p>
+<p>The number conversion uses the same trimmed decimal parser as a direct call.
+The string conversion uses the profile's number formatting, spelling for absence and text-method dispatch.
+Where a callback accepts an object in its union carrier, the compiler records the object's required text-method slot before erasing its type.
+A callable field is read on each conversion and a method with default arguments receives an ordinary empty call.
+If the object is an instantiation or an imported class without that view, a known <code>String</code> conversion can call its text method while its concrete type is still in scope.
+An arbitrary callback needs the structural view it declares.
+The boolean conversion tests the explicit false cases.
+Array callbacks use the existing argument-dropping and argument conversion paths.
+A diagnostic for <code>parseInt</code> explains the index-as-radix effect and gives an arrow with an explicit radix.</p>
+</section>
+<section id="Z38MBFKX15" data-kind="section">
+<h2>Verification</h2>
+<p>The source tests exercise flow-narrowed and iterated keys, unions of member types, class accessors, side effects, optional presence, generic constraints, conversion identity and refused operations.
+The former refusal tests for a fixed key now use an unrestricted string to retain coverage of the boundary.</p>
+<p>The class and optional-chain refusal fixtures now check the original Map suggestion on an unrestricted key.
+The ordinary shape fixture checks the Record suggestion.
+Library-value fixtures check the three admitted conversions and the arrow-function suggestion for other library methods.
+These changes keep the refusal boundary covered as the two former corpus failures pass.</p>
+<table>
+<thead>
+<tr><th>Measurement</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Corpus on the native VM</td><td>88/90 before this wave, 90/90 after</td></tr>
+<tr><td>Corpus on release WASM</td><td>All 90 matched the native output byte for byte and exited successfully</td></tr>
+<tr><td>Node reference</td><td>Both formerly failing programs matched their expected files. Five new source fixtures matched Node, native and WASM</td></tr>
+<tr><td>TypeScript frontend tests</td><td>1,479/1,479, including the corpus</td></tr>
+<tr><td>Caldril compiler, RMOD fragments and Index</td><td>2,333/2,333, 361/361 and 58/58</td></tr>
+<tr><td>Native VM and portable tests</td><td>8/8 CTest targets. The portable suite passed 177/177 on native and 177/177 on WASM</td></tr>
+<tr><td>Compiler build</td><td>0 warnings and 0 errors</td></tr>
+</tbody>
+</table>
+</section>
+</article>

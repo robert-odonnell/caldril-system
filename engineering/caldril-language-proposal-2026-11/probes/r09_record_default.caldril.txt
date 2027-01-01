@@ -1,0 +1,2 @@
+record P(x: f64, y: f64 = 0.0);
+fn main() -> i32 { return 0; }

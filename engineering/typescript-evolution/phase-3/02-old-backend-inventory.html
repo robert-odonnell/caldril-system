@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>What the old backend consumes: a map for the new compiler</title>
+<article id="DZ09QBMVYF" data-kind="log">
+<h1>What the old backend consumes: a map for the new compiler</h1>
+<blockquote>
+<p><strong>Status.</strong>
+This was written as an extraction plan for the existing compiler.
+The owner then chose a second compiler built from scratch (see <a href="01-new-compiler.html"><code>01-new-compiler.html</code></a>).
+Sections 1, 2 and the appendix remain useful as a map of what an RMOD producer has to produce and where the old compiler does it.
+Sections 3 to 5 (abstractions, adapters, decisions) are superseded.</p>
+</blockquote>
+<p>Revision <code>489aff7</code> on <code>ts-phase3</code> (Phase 2 implementation included).
+All paths are under <code>compiler/src/csharp/</code>.
+This is a proposal for review; no code has changed.</p>
+<section id="9A64S2KPS3" data-kind="section">
+<h2>Direction this serves</h2>
+<p>Agreed with the owner on 2026-11-26:</p>
+<ul>
+<li>Each language has its own frontend: parser, binding, type system, inference and flow analysis, semantic lowering.</li>
+<li>One execution backend sits beneath them and does not know which frontend it is serving.
+It covers executable types, representation, MIR, verification and RMOD emission.</li>
+<li>The backend contract is what Caldril's backend already needs.
+It is not a general IR.</li>
+<li>Build order:
+<ol>
+<li>introduce the abstractions;</li>
+<li>put existing code behind them;</li>
+<li>build the new parts fresh;</li>
+<li>strangle the old code out last.</li>
+</ol>
+</li>
+<li>The current legacy TypeScript frontend is <strong>frozen</strong> and kept: elaborator, Caldril syntax tree, and the TypeScript policy in the shared checker.
+The new TypeScript frontend is built beside it.</li>
+</ul>
+</section>
+<section id="5QQFMQHM6H" data-kind="section">
+<h2>1. The backend's input today</h2>
+<ul>
+<li><code>MirCompiler.Lower(HirProgram, TypeCheckResult, BindingResult)</code> and <code>RmodV6Emitter.Emit(MirProgram, TypeCheckResult, BindingResult, EmitEnvironment)</code>.</li>
+<li><code>MirProgram</code> keeps the whole <code>TypeCheckResult</code>, so emission and the MIR verifier reach HIR, binding and facts through it (<code>Mir/MirModel.cs:616-628</code>).</li>
+<li>Mir is about 14,300 lines and Emit about 6,000.
+The producers are in <code>Caldril.Compiler.Semantics</code>, about 20,000 lines.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Input</th><th>What the backend reads</th></tr>
+</thead>
+<tbody>
+<tr><td>HIR (<code>Caldril.Hir</code>)</td><td>Every node kind: 33 expression kinds and all statements. Dispatch is <code>MirCompiler.cs:2855-2899</code> and <code>:5042-5087</code>. Emit also reads HIR directly (<code>RmodV6Emitter.cs:210, 251, 715, 2125</code>).</td></tr>
+<tr><td>Binding (<code>BindingResult</code>)</td><td>The declaration table is the backend's symbol and identity model. <code>GetDeclaration</code> has about 30 call sites. Emit also scans <code>DeclarationCount</code> to find aggregates, enums and tokens, and reads declaration classes and <code>DeclarationFlags</code>. Syntax-keyed lookups are never used.</td></tr>
+<tr><td><code>TypeCheckFacts</code></td><td>29 tables; 28 are read. 19 are keyed by HIR <code>ExprId</code>. Detail in the appendix.</td></tr>
+<tr><td><code>TypeSystem</code>, <code>KnownTypes</code></td><td><code>TypeSystem</code> is in Core and language-neutral: the backend canonicalizes and reads shapes and never builds types. <code>KnownTypes</code> carries logic (<code>IsNullableScalar</code>, <code>IsBoxableScalar</code>).</td></tr>
+<tr><td><code>SemanticModuleContract</code></td><td>Export surface plus representation metadata and intrinsic descriptors. Emit reads it, and the verifier reads dependency contracts.</td></tr>
+</tbody>
+</table>
+<p>Of the 29 fact tables:</p>
+<ul>
+<li><strong>10 are representation</strong> (R): <code>Templates</code>, <code>Representations</code>, <code>Layouts</code>, <code>Closures</code>, <code>Cells</code>, <code>ConstantInitializations</code>, the R half of <code>ObjectModel</code>, the async plan in <code>Declarations</code>, <code>Values</code> types, and <code>KnownTypes</code>.</li>
+<li><strong>13 are resolved source decisions</strong> (S): which callee, which equality, how a null test, a string concatenation, a union read or a <code>typeof</code> behaves.</li>
+<li><strong>The rest are mixed</strong> (M).
+For example, a <code>CallResolution</code> names the callee (S) and carries the vtable slot and generic ABI plan (R).</li>
+</ul>
+</section>
+<section id="FXRCRZJB67" data-kind="section">
+<h2>2. Why this cannot simply be relabelled as the contract</h2>
+<ol>
+<li><strong>HIR is not self-contained.</strong>
+<ul>
+<li>It holds the Caldril <code>SyntaxModule</code>; reference equality is enforced at <code>HirCompiler.cs:22</code> and <code>TypeChecker.cs:63</code>.</li>
+<li>Unresolved types are <code>SyntaxNodeId</code>s.</li>
+<li>Its constructors are <code>internal</code> to Semantics.</li>
+<li>No other frontend can produce it without a Caldril syntax tree.</li>
+</ul>
+</li>
+<li><strong>Lowering is steered by side tables.</strong>
+<ul>
+<li>Eight fact kinds point at <em>other</em> HIR expressions: <code>PropertyAccesses</code>, <code>FactoryCallees</code>, <code>DefaultArguments</code>, <code>RestArguments</code>, <code>CallTarget.FunctionValue</code>, <code>NullTestResolution.Operand</code>, <code>DictionaryElement</code>, and <code>InitializerResolution.FactoryExpression</code>.</li>
+<li>The lowerer picks a path by whether a fact exists (<code>MirCompiler.cs:2857-2894</code>).</li>
+<li>The meaning of a program is therefore split between the tree and about 20 tables.</li>
+</ul>
+</li>
+<li><strong>Typing and representation planning are one pass.</strong>
+<ul>
+<li><code>RecordRepresentation</code> is called from about 40 sites interleaved with type resolution.</li>
+<li>Layouts are built lazily during typing (<code>TypeResolver.cs:866</code>, <code>CallResolver.ObjectShapes.cs:131</code>).</li>
+<li>Generic ABI and storage-access plans are built inline in <code>BodyTyping</code>/<code>CallResolver</code>.</li>
+<li>The checker reads representation to decide typing: union admissibility at <code>TypeResolver.Unions.cs:23, 31</code>, and field storage at <code>CallResolver.ObjectShapes.cs:122</code>.</li>
+<li>Representation is therefore a service the type checker calls, not a pass after it.</li>
+</ul>
+</li>
+<li><strong>The backend calls Semantics code, not only data.</strong>
+<ul>
+<li><code>ModuleTypeProjector</code>, via <code>InternalsVisibleTo("Caldril.Compiler.Emit")</code>.</li>
+<li><code>NativeContracts</code>, which reads the <strong>syntax tree</strong> (<code>Natives/NativeContracts.cs:33-36</code>), from <code>MirCompiler.cs:4348-4396</code> and <code>RmodV6Emitter.cs:1904</code>.</li>
+<li><code>ObjectModelSlots.SlotOf</code> and the <code>KnownTypes</code> helpers.</li>
+<li>The binding declaration classes.</li>
+</ul>
+</li>
+<li><strong>TypeScript concepts are in the shared vocabulary.</strong>
+<ul>
+<li><code>FieldInfo.SourceAliases/SourceOptional/SourceReadonly/BooleanLiteral/DefaultRecordType</code>, <code>StorageAccessAbiPlan.SourceOptional</code>, <code>NullTestResolution.UndefinedTest/AlwaysAbsent</code>, <code>UnionText*</code>.</li>
+<li>TypeScript-only HIR nodes (<code>TypeOfValue</code>, <code>FieldPresence</code>, <code>PropertyAccess</code>, source collection <code>New</code>, spreads) and <code>DeclarationFlags.PerIterationBinding</code> are read by Mir.</li>
+<li>Mir has <strong>no language checks</strong>, but it implements about 10 operations only the frozen TypeScript path produces.</li>
+</ul>
+</li>
+<li><strong>Language checks elsewhere.</strong>
+<ul>
+<li>Semantics has 29 source language sites in 13 files (27 decisions, 2 plumbing) and two inside HIR lowering (<code>HirLowerer.cs:458, 697</code>).</li>
+<li>About 10 groups of TypeScript semantics run without a check.</li>
+<li>Two of them leak into native Caldril today: <code>startsWith</code> and <code>toFixed</code> resolve for any source (<code>CallResolver.SourceMethods.cs:59, 86-90</code>).</li>
+<li>The checker binds 43 member names to <code>Std</code> functions, and 13 <code>Std</code> files exist only for TypeScript.</li>
+</ul>
+</li>
+</ol>
+<p>The useful finding is the converse: <strong>Mir and Emit have no language checks and no syntax references</strong>.
+The backend is already almost frontend-agnostic in what it <em>does</em>.
+It is not yet agnostic in what it <em>reads</em>.</p>
+</section>
+<section id="YN4ERFABT6" data-kind="section">
+<h2>3. Proposed abstractions</h2>
+<p>Four pieces.
+Only the second is new in kind.</p>
+<section id="0H15EDCP4Q" data-kind="section">
+<h3>3.1 Executable type model: a library frontends call</h3>
+<ul>
+<li><code>TypeSystem</code> (Core), plus representation planning extracted as a service:
+<ul>
+<li>storage class per type;</li>
+<li>layouts;</li>
+<li>object model (fields, slots, vtables, interface maps);</li>
+<li>generic ABI and storage-access plans;</li>
+<li>closure and cell environment layouts;</li>
+<li>template roots;</li>
+<li>the once-per-isolate constant protocol;</li>
+<li>the <code>KnownTypes</code> logic.</li>
+</ul>
+</li>
+<li>A frontend <em>calls</em> it while checking, which is what finding 3 requires.
+It is not a pass after checking.</li>
+<li>Language-neutral by construction.
+The TypeScript-only field properties of §2.5 move into the frozen path's own tables.</li>
+<li><code>ObjectModelSlots</code>, <code>ModuleTypeProjector</code> and the representation parts of <code>SemanticModuleContract</code> move here, so the backend stops calling Semantics.</li>
+</ul>
+</section>
+<section id="115PEXCE96" data-kind="section">
+<h3>3.2 Executable program: the backend's single input</h3>
+<ul>
+<li><strong>A declaration table owned by the backend:</strong>
+<ul>
+<li>functions, aggregates, enums, tokens, constants, fields, natives;</li>
+<li>identity, owner, flags, type parameters, signatures as executable types;</li>
+<li>native contracts as data, not read from syntax.</li>
+</ul>
+</li>
+<li><strong>Bodies as a resolved, typed tree.</strong>
+<ul>
+<li>Every node carries its executable type and its operation already resolved: the call target with slot, ABI plan and pass styles; the coercion kind; the runtime operation; the null test; the union read; the field access plan.</li>
+<li>The node replaces the fact keyed by <code>ExprId</code>; nothing is held in side tables.</li>
+<li>No syntax ids, no unresolved types, no source-language concepts.</li>
+<li>It sits <strong>above MIR</strong>.
+Closure conversion, async lowering, generic ABI realisation and construction stay in one place in the backend and are not repeated per frontend.
+It is not a new general IR: it is HIR with the checker's answers inlined, exactly as Caldril's backend needs today.</li>
+</ul>
+</li>
+<li><strong>Its node set</strong> is today's executable HIR minus the steering nodes.
+<code>PropertyAccess</code> and <code>FactoryCallees</code> resolve to the chosen node; default and rest arguments become explicit argument lists.
+To that are added neutral operations for what the frozen path needs:
+<ul>
+<li>dictionary element read and write;</li>
+<li>"test a union case and produce a string" for <code>typeof</code>;</li>
+<li>presence test;</li>
+<li>optional-field storage, as a field-access plan kind;</li>
+<li>await of a completed value.</li>
+</ul>
+</li>
+<li><strong>Two shared mechanisms are named explicitly:</strong>
+<ul>
+<li><strong>Cells.</strong>
+The tree says "this local lives in cell C". Neither reference capture nor the per-iteration flag reaches the backend.
+The per-iteration <em>copy</em> becomes an explicit statement the frontend emits.</li>
+<li><strong>Relocating stores.</strong>
+The requirement is a property of the program, set by the frontend.
+Emit no longer infers it from the source language.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="TAEXZC2N9Y" data-kind="section">
+<h3>3.3 Frontend interface</h3>
+<ul>
+<li>Source set in, then:
+<ul>
+<li>diagnostics, rendered by the frontend itself (this ends the five wording switches in the shared checker);</li>
+<li>an executable program;</li>
+<li>its module contract for dependants.</li>
+</ul>
+</li>
+<li>The driver chooses a frontend per source.
+A default choice to propose: by extension, with a project setting that selects the new TypeScript frontend for <code>.ts</code> sources.
+Mixed-source modules link at the program level.</li>
+</ul>
+</section>
+<section id="SSK79CJWH7" data-kind="section">
+<h3>3.4 Backend entry</h3>
+<ul>
+<li><code>Backend.Compile(ExecutableProgram, environment)</code> produces an RMOD:
+<ol>
+<li>MIR lowering;</li>
+<li>MIR verifier;</li>
+<li>emission.</li>
+</ol>
+</li>
+<li>It references Core, the executable type model and <code>Caldril.Rmod.Assembler</code> only.
+It does not reference Semantics or Syntax.</li>
+</ul>
+</section>
+</section>
+<section id="PRP3M62WG4" data-kind="section">
+<h2>4. How existing code goes behind it</h2>
+<ol>
+<li><strong>Introduce 3.1 and 3.2 as new projects.</strong>
+Extract representation planning into 3.1 by moving code, not rewriting it.
+The current checker calls the extracted service.
+Native Caldril and current TypeScript RMODs stay byte-identical; that is the gate for this step.</li>
+<li><strong>Write the backend's lowering from 3.2 fresh.</strong>
+It is a new <code>MirCompiler</code> front half that walks resolved nodes instead of looking up facts.
+MIR, the verifier and emission below it are reused, with emission's HIR, binding and Semantics reads replaced by 3.2 reads.</li>
+<li><strong>Build the adapter</strong> from today's (HIR, binding, facts) to 3.2.
+It is not thin: it is where today's fact interpretation, now in <code>MirCompiler</code>'s dispatch, moves to.
+<ul>
+<li>Proof that it is right: native Caldril and the frozen TypeScript path produce byte-identical RMODs through adapter plus new backend versus the old route, across the compiler test suite, <code>Std</code> and the corpus.</li>
+<li>Until then, the old route keeps running untouched.</li>
+</ul>
+</li>
+<li><strong>Build the new TypeScript frontend fresh against 3.1–3.3,</strong> using the ported upstream binder and checker over the RDPG tree.</li>
+<li><strong>Strangle last.</strong>
+Once the adapter is proven, delete the old <code>MirCompiler</code> front half and emission's direct reads.
+<ul>
+<li>The frozen legacy TypeScript path stays, behind the Caldril frontend's adapter.</li>
+<li>Later, a native Caldril frontend can emit 3.2 directly and the adapter can retire.
+That is optional, not required.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="M04QDTSPZZ" data-kind="section">
+<h2>5. Decisions for the owner</h2>
+<ol>
+<li><strong>Where the contract sits.</strong>
+<ul>
+<li><em>Proposed:</em> a resolved typed tree above MIR (3.2).</li>
+<li><em>Alternative:</em> frontends emit MIR directly.
+That would duplicate closure, async and generic lowering per frontend, or need a MIR-building library, which is the general-IR direction the owner ruled out.</li>
+</ul>
+</li>
+<li><strong>Fresh lowering from 3.2 versus refactoring <code>MirCompiler</code> in place.</strong>
+Proposed fresh, per the owner's approach.
+The cost is a period with two lowerings.
+The byte-identical comparison in step 4.3 is what ends it.</li>
+<li><strong>Representation planning as a library the checker calls</strong> (3.1), rather than a pass after checking.
+Finding 3 leaves little choice.
+Confirm.</li>
+<li><strong>How a project selects the TypeScript frontend.</strong>
+Proposed: a project setting, with the frozen frontend as the default until the new one is accepted.</li>
+<li><strong>The two leaks into native Caldril</strong> (<code>startsWith</code>, <code>toFixed</code>).
+Fix them before the freeze (a behaviour change for any Caldril program that uses them), or record them and leave them.</li>
+<li><strong>Freeze point.</strong>
+Assumed: the end of Phase 2 (<code>ts-phase2-impl</code> merged).</li>
+</ol>
+</section>
+<section id="KDHP35PZPZ" data-kind="section">
+<h2>Appendix: fact tables</h2>
+<p>Class: R representation, S resolved source decision, M mixed.
+Counts are direct reads in Mir plus Emit.</p>
+<table>
+<thead>
+<tr><th>Fact</th><th>Class</th><th>Reads</th><th>Keyed by</th><th>Note</th></tr>
+</thead>
+<tbody>
+<tr><td>Expressions (types, members, awaits)</td><td>M</td><td>24</td><td>ExprId</td><td><code>MemberResolution</code> holds R access plans; TS <code>map.get</code>, task adoption</td></tr>
+<tr><td>Coercions</td><td>M</td><td>1</td><td>ExprId</td><td>Kinds are representation conversions</td></tr>
+<tr><td>Equalities</td><td>S</td><td>3</td><td>ExprId</td><td></td></tr>
+<tr><td>Calls</td><td>M</td><td>7</td><td>ExprId</td><td>Callee S; slots, generic ABI and pass styles R</td></tr>
+<tr><td>RuntimeOperations</td><td>S</td><td>8</td><td>ExprId</td><td>Already a resolved intrinsic op</td></tr>
+<tr><td>Initializers</td><td>M</td><td>4</td><td>ExprId</td><td>TS spread</td></tr>
+<tr><td>Templates</td><td>R</td><td>3</td><td>GenericOwner</td><td></td></tr>
+<tr><td>Representations</td><td>R</td><td>24</td><td>TypeId</td><td></td></tr>
+<tr><td>Values</td><td>M</td><td>2</td><td>Local/ParameterId</td><td></td></tr>
+<tr><td>Declarations</td><td>M</td><td>22</td><td>DeclarationId</td><td>Async lowering plan is R</td></tr>
+<tr><td>EnumValues</td><td>S</td><td>0</td><td>DeclarationId</td><td>Unused by the backend</td></tr>
+<tr><td>Symbols</td><td>S</td><td>3</td><td>SymbolId</td><td></td></tr>
+<tr><td>Closures</td><td>R</td><td>6</td><td>HirClosureOwner</td><td></td></tr>
+<tr><td>Cells</td><td>R</td><td>6</td><td>SymbolId</td><td></td></tr>
+<tr><td>TokenWitnesses</td><td>M</td><td>1</td><td>ExprId</td><td></td></tr>
+<tr><td>ObjectModel</td><td>M</td><td>21</td><td>TypeId</td><td><code>FieldInfo</code> Source* fields are TS</td></tr>
+<tr><td>Layouts</td><td>R</td><td>12</td><td>TypeId</td><td></td></tr>
+<tr><td>StringConcatenations</td><td>S</td><td>2</td><td>ExprId</td><td>TS union-to-text rules</td></tr>
+<tr><td>PropertyAccesses</td><td>S</td><td>1</td><td>ExprId to ExprId</td><td>Steering</td></tr>
+<tr><td>ScalarBoxes</td><td>M</td><td>2</td><td>ExprId</td><td></td></tr>
+<tr><td>NullTests</td><td>S</td><td>2</td><td>ExprId</td><td>TS <code>undefined</code></td></tr>
+<tr><td>ConstantReads</td><td>S</td><td>1</td><td>ExprId</td><td></td></tr>
+<tr><td>ConstantInitializations</td><td>R</td><td>3</td><td>DeclarationId</td><td></td></tr>
+<tr><td>DefaultArguments</td><td>S</td><td>3</td><td>ExprId</td><td>Steering</td></tr>
+<tr><td>RestArguments</td><td>M</td><td>3</td><td>ExprId</td><td>Steering</td></tr>
+<tr><td>UnionReads</td><td>S</td><td>2</td><td>ExprId</td><td></td></tr>
+<tr><td>TypeOfValues</td><td>S</td><td>1</td><td>ExprId</td><td>TS only</td></tr>
+<tr><td>FactoryCallees</td><td>S</td><td>1</td><td>ExprId to ExprId</td><td>Steering, TS only</td></tr>
+<tr><td>DictionaryWrites</td><td>S</td><td>1</td><td>ExprId</td><td>TS only</td></tr>
+</tbody>
+</table>
+</section>
+</article>

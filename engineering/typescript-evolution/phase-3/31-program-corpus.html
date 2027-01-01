@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: a corpus of real programs</title>
+<article id="SXXJCY9KK1" data-kind="log">
+<h1>Phase 3: a corpus of real programs</h1>
+<p>The corpus contains 180 ordinary TypeScript projects.
+The runner compiles each project, runs it on the native VM when compilation succeeds, and compares stdout with the checked-in reference.
+Section 12 gives the wave 17 pass counts and first causes on <code>cf16f2ef</code>.
+Section 11 gives the wave 15 pass counts and first causes on <code>0df05318</code>.
+Section 10 gives the wave 13 pass counts and first causes on <code>8ffec689</code>.
+Section 9 gives the wave 11 pass counts, first causes and Release build times on <code>f2833807</code>.
+Section 8 gives the wave 10 results on <code>94c4d8b9</code>.
+Sections 3–7 preserve the wave 7 results on <code>6d4c4976</code>.</p>
+<section id="ASPC5D7F5M" data-kind="section">
+<h2>1. The programs</h2>
+<p><code>compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/&lt;name&gt;/</code>, each a TypeScript project: an <code>.rproj</code> with <code>language: typescript</code> and <code>main:</code>, its files, and <code>expected.txt</code>.
+The first 30 programs are listed below.
+Sections 1.3, 1.4 and 1.5 list the next three cohorts of 30, section 11.2 the fifth and section 12.1 the sixth.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td><code>arith-parser</code></td><td>A tokenizer and recursive-descent parser for arithmetic with variables and functions, a tagged-union AST, evaluation, and parse errors with positions</td></tr>
+<tr><td><code>mini-interpreter</code></td><td>An interpreter for a small language: a lexer, a precedence-climbing parser, a class-based AST with abstract <code>evaluate</code>/<code>execute</code>, environments, closures and <code>return</code> by exception</td></tr>
+<tr><td><code>word-count</code></td><td>Word frequencies over a paragraph: <code>Map</code> counts, stop words in a <code>Set</code>, ranking, grouping by length</td></tr>
+<tr><td><code>csv-report</code></td><td>CSV parsing with quoted fields into <code>Record&lt;string, string&gt;</code> rows, typed records, per-department totals, a formatted table</td></tr>
+<tr><td><code>text-table</code></td><td>A generic table renderer (<code>Table&lt;Row&gt;</code>, <code>Column&lt;Row&gt;</code>) with alignment, word wrap and box drawing</td></tr>
+<tr><td><code>linked-list</code></td><td>A generic <code>LinkedList&lt;T&gt;</code>: append, prepend, find, remove, reverse, <code>map</code>/<code>filter</code>/<code>reduce</code></td></tr>
+<tr><td><code>binary-search-tree</code></td><td>A generic BST with a comparator: insert, delete, min/max, height, range queries, levels</td></tr>
+<tr><td><code>priority-queue</code></td><td>A generic binary heap; task scheduling, k smallest, merging sorted lists, a running median</td></tr>
+<tr><td><code>trie</code></td><td>A trie over <code>Map&lt;string, TrieNode&gt;</code>: insert, lookup, prefix counts, completion, removal</td></tr>
+<tr><td><code>lru-cache</code></td><td>A generic LRU cache (a <code>Map</code> and a doubly linked list) with an eviction callback, and memoization</td></tr>
+<tr><td><code>sorting</code></td><td>Six sorting algorithms, generic over a comparator, checked against the built-in sort; stability; binary search</td></tr>
+<tr><td><code>graph-search</code></td><td>A road network: BFS, DFS, components, fewest hops, Dijkstra, topological sort with cycle errors</td></tr>
+<tr><td><code>dynamic-programming</code></td><td>Fibonacci with memo, LCS, edit distance, 0/1 knapsack, coin change, longest increasing subsequence, grid paths</td></tr>
+<tr><td><code>bank-account</code></td><td>Accounts with an abstract base, overdraft and interest, a string enum of transaction kinds, an error hierarchy, transfers and statements</td></tr>
+<tr><td><code>inventory</code></td><td>Products with a numeric enum category, <code>Partial&lt;Pick&lt;…&gt;&gt;</code> updates, stock errors, reports</td></tr>
+<tr><td><code>event-system</code></td><td>A typed <code>Signal&lt;T&gt;</code> with priorities, <code>once</code> and unsubscription, and a topic bus with wildcards</td></tr>
+<tr><td><code>async-pipeline</code></td><td>An async pipeline of stages built with a generic <code>Pipeline&lt;In, Out&gt;</code>, retries over a flaky source, <code>Promise.all</code></td></tr>
+<tr><td><code>state-machine</code></td><td>A traffic light over <code>Record&lt;Light, Light&gt;</code>, a generic table-driven machine with guards, an order workflow over a tagged union of events</td></tr>
+<tr><td><code>matrix</code></td><td>A matrix class: products, transpose, LU determinant, Gauss-Jordan inverse, solving, rotations</td></tr>
+<tr><td><code>json-printer</code></td><td>A JSON-like tagged union with builders, compact and pretty printers, a parser with error offsets, path queries</td></tr>
+<tr><td><code>map-set</code></td><td>Grouping, enrolment sets, union/intersection/difference, an inverted index, insertion order while mutating, <code>NaN</code> keys</td></tr>
+<tr><td><code>game-of-life</code></td><td>Conway's Life on a torus or a bounded grid, period detection, a HighLife rule</td></tr>
+<tr><td><code>number-formatting</code></td><td>Roman numerals both ways, numbers in words, ordinals, bases 2 to 36, thousands separators, byte sizes</td></tr>
+<tr><td><code>fractions</code></td><td>An exact <code>Fraction</code> class: arithmetic, parsing, harmonic numbers, continued fractions, Egyptian fractions</td></tr>
+<tr><td><code>sudoku</code></td><td>A Sudoku solver: backtracking with the fewest-candidates heuristic, validation of the givens</td></tr>
+<tr><td><code>validation</code></td><td>Form validation with a <code>Result&lt;T, E&gt;</code> union, composable rules, collecting errors</td></tr>
+<tr><td><code>markdown-lite</code></td><td>A small Markdown-to-HTML converter: blocks as a tagged union, inline markup, a table of contents</td></tr>
+<tr><td><code>std-geometry</code></td><td>Shapes over an interface, polygon area and centroids, a convex hull; imports Std for <code>atan2</code>, <code>acos</code>, <code>hypot</code>, <code>cbrt</code>, <code>log10</code>, <code>log2</code></td></tr>
+<tr><td><code>std-statistics</code></td><td>Descriptive statistics over Std's <code>List&lt;number&gt;</code>, correlation, Std's <code>Map</code> for a tally</td></tr>
+<tr><td><code>std-text</code></td><td>Character classes through Std's <code>Text</code>, a Caesar cipher, Shannon entropy with Std's <code>log2</code>, slugs</td></tr>
+</tbody>
+</table>
+<section id="FZ1Z994APB" data-kind="section">
+<h3>1.1 How the original programs were written</h3>
+<p>As a TypeScript developer writes such programs, within the profile, and not to exercise or avoid particular compiler features:</p>
+<ul>
+<li><strong>The profile's written rules are kept.</strong>
+Conditions are <code>boolean</code>, equality is <code>===</code>, there is no <code>any</code>, <code>for…in</code>, regular expression, <code>Date</code> or <code>JSON</code>, no read past an array's end, and an import used only for types says so.
+A program that broke one of these was corrected: it is not a gap.</li>
+<li><strong>Everything else is used as people use it:</strong> library members (<code>shift</code>, <code>find</code>, <code>toFixed</code>, <code>Number(x)</code>, <code>Array.from</code>, <code>Promise.all</code>), utility types, parameter properties, rest parameters, callbacks that ignore their trailing parameters, destructuring, generic classes holding interfaces.
+Whether the compiler supports one is what the corpus measures.</li>
+<li><strong>Each program was checked</strong> by <code>tsc</code> 5.9.3 with the profile's fixed options (<code>strict</code>, <code>noImplicitOverride</code>, <code>useUnknownInCatchVariables</code>; ES2022 library, Node module resolution with <code>.ts</code> imports), and run by Node.</li>
+</ul>
+<p>Corrections made to keep the written rules:</p>
+<ul>
+<li>before the first measurement: two comparators used <code>||</code> on numbers (section 5 of the profile), and two programs read one element past an array's end (Q2 makes that a trap);</li>
+<li>after it: four import bindings used only as types, in three imports, gained <code>type</code>.
+The compiler's diagnostic named each one (section 6.1).</li>
+</ul>
+</section>
+<section id="P84ZFM81PB" data-kind="section">
+<h3>1.2 Expected output for the original programs</h3>
+<ul>
+<li><strong>Programs without Std (27):</strong> the output of Node 24.22.
+Ten run under <code>node --experimental-strip-types</code>.
+Seventeen use an enum or a parameter property, which the strip-only mode refuses, so they run under <code>--experimental-transform-types</code>, which erases the same syntax and also emits enums and parameter properties.</li>
+<li><strong>Programs importing Std (3):</strong> checked by hand.
+Each was run under Node with Std's members replaced by the JavaScript functions they are specified to equal (Std's <code>Math</code> computes V8's bits, STD-CORE-008; <code>List</code> and <code>Map</code> behave as <code>std/collections.caldril</code> defines).
+The output was then checked line by line: angles, areas, counts, quartiles and character classes.</li>
+<li><strong>No expected line depends on a documented difference from Node.</strong>
+These differences are negative zero's <code>-0</code>, <code>pow</code>, an async body's start, <code>typeof null</code>, a default for an explicit <code>null</code>, and string positions in code points.
+Where a printed value could be negative zero, the program maps it to <code>0</code> itself, as a careful developer does.
+Every async call whose output is printed is awaited where it is made.
+Every non-ASCII character in the corpus is in the Basic Multilingual Plane, where code points and UTF-16 units agree.</li>
+</ul>
+</section>
+<section id="RZQ7K8W8NH" data-kind="section">
+<h3>1.3 Wave 10 additions</h3>
+<p>The 30 new projects contain 41 TypeScript files.
+Eleven have two files.
+All use fixed inputs and print their results through <code>console.log</code>.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>What its output checks</th></tr>
+</thead>
+<tbody>
+<tr><td><code>query-tokens</code></td><td>A search lexer reports token columns, quoted phrases, escapes, and the position of malformed input</td></tr>
+<tr><td><code>layered-ini</code></td><td>INI sections inherit defaults across configuration layers, including explicit empty overrides and values containing an equals sign</td></tr>
+<tr><td><code>mail-template</code></td><td>A compiled template closes over literal and field segments and renders several data sets with fallback text</td></tr>
+<tr><td><code>archive-path</code></td><td>Archive members resolve to absolute and relative paths, preserve directory endings, and reject traversal above root</td></tr>
+<tr><td><code>concordance</code></td><td>A book index ranks words by page coverage and frequency, then collapses consecutive page numbers into ranges</td></tr>
+<tr><td><code>transit-fares</code></td><td>Dijkstra reconstructs the cheapest directed route, including a free connection and unreachable stops</td></tr>
+<tr><td><code>cable-groups</code></td><td>Union by size and path compression track connected circuits, redundant links and invalid sockets</td></tr>
+<tr><td><code>sample-window</code></td><td>A generic ring buffer reports evictions, sampling means and peaks across wraparound, then clears without changing an earlier snapshot</td></tr>
+<tr><td><code>dispatch-heap</code></td><td>A binary heap dispatches tickets by severity and filing order while new tickets arrive</td></tr>
+<tr><td><code>route-trie</code></td><td>A segment trie serves the longest registered prefix and prunes empty branches when a handler is removed</td></tr>
+<tr><td><code>room-overlaps</code></td><td>A tree indexed by start time and maximum end finds occupied rooms across half-open booking windows</td></tr>
+<tr><td><code>sparse-grid</code></td><td>Sparse matrix transposition and matrix-vector products reflect overwritten and deleted cells</td></tr>
+<tr><td><code>stock-movements</code></td><td>A warehouse posts a discriminated union of receipts, reservations, releases and shipments, reporting balances before and after rejected postings</td></tr>
+<tr><td><code>clearing-ledger</code></td><td>A ledger validates both legs before posting and distinguishes duplicate references from posting errors, including a successful retry</td></tr>
+<tr><td><code>fulfilment</code></td><td>An order reducer replays payment, dispatch, cancellation and delivery events against tagged order states</td></tr>
+<tr><td><code>branch-loans</code></td><td>A generic lending library constrained by catalogue identity tracks renewals, check-ins and overdue notices</td></tr>
+<tr><td><code>report-plugins</code></td><td>An interface-based registry orders text filters by dependency, applies shared prerequisites once and detects a cycle or missing plugin</td></tr>
+<tr><td><code>spelling-edits</code></td><td>Edit distance with traceback prints the insertions, deletions and replacements at their original source positions</td></tr>
+<tr><td><code>field-kit</code></td><td>A 0/1 knapsack reconstructs the instruments chosen at each capacity and replans around a required item</td></tr>
+<tr><td><code>blocked-queens</code></td><td>Backtracking counts queen placements and renders the first solution around blocked squares</td></tr>
+<tr><td><code>lift-sweep</code></td><td>An elevator simulation boards riders by direction, passes opposite-direction calls, then reverses to serve them</td></tr>
+<tr><td><code>firing-cells</code></td><td>Brian's Brain on a bounded board reports each generation and its firing and refractory populations</td></tr>
+<tr><td><code>pump-calibration</code></td><td>A bracketed Newton solver inverts pump curves, handling zero slope, endpoints and unreachable demands</td></tr>
+<tr><td><code>workcell-schedule</code></td><td>A preemptive scheduler ages waiting jobs, breaks ties by arrival order and accounts for idle ticks</td></tr>
+<tr><td><code>parcel-rates</code></td><td>An abstract tariff, overridden insurance charge, validated fuel setter and shared static count price parcels across weight thresholds</td></tr>
+<tr><td><code>batch-translations</code></td><td>Async catalogue loads through <code>Promise.all</code> produce ordered previews with language fallback, duplicate-key errors and a missing catalogue</td></tr>
+<tr><td><code>score-timing</code></td><td>A score uses numeric enum note lengths, dotted notes and tempo changes to compute playing time and identify short and overfull bars</td></tr>
+<tr><td><code>scanline-codec</code></td><td>A two-bit palette and six-bit run length round-trip scanlines, including a run crossing a byte's capacity and invalid encodings</td></tr>
+<tr><td><code>seat-allocation</code></td><td>Largest-remainder apportionment allocates council seats using integer arithmetic, including a tied final seat</td></tr>
+<tr><td><code>snapshot-diff</code></td><td>A merge walk classifies added, removed and replaced files, checks the byte delta and rejects unsorted snapshots</td></tr>
+</tbody>
+</table>
+</section>
+<section id="S07WJTR0BA" data-kind="section">
+<h3>1.4 Wave 11 additions</h3>
+<p>Each project has its own manifest, sources and Node reference output.
+Several build on data structures from earlier programs.
+The new scenarios exercise those structures together, such as a cache of shortest-path maps or a priority heap queried against an interval calendar.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">TS files</th><th align="right">TS lines</th><th align="right">Output lines</th><th>What its output checks</th></tr>
+</thead>
+<tbody>
+<tr><td><code>bulletin-editions</code></td><td align="right">4</td><td align="right">408</td><td align="right">41</td><td>A notice board selects bulletins by station, priority and day, applies editor defaults, and renders escaped HTML, inline markup and contents.</td></tr>
+<tr><td><code>cold-chain</code></td><td align="right">4</td><td align="right">270</td><td align="right">34</td><td>Two ring buffers drive threshold notices, excursion durations and exposure calculations over gapped temperature readings.</td></tr>
+<tr><td><code>colony-census</code></td><td align="right">3</td><td align="right">255</td><td align="right">47</td><td>Conway and HighLife generations produce footprints, birth and death counts, connected component sizes and an oscillator period.</td></tr>
+<tr><td><code>component-demand</code></td><td align="right">4</td><td align="right">260</td><td align="right">24</td><td>A sparse component matrix propagates net demand through an assembly DAG after drawing from stock, and transposes the bill to find parent assemblies.</td></tr>
+<tr><td><code>consignment-import</code></td><td align="right">3</td><td align="right">298</td><td align="right">33</td><td>A CSV importer handles quoted newlines, doubled quotes and physical line numbers, rejects invalid lots, and aggregates weights by port.</td></tr>
+<tr><td><code>edition-ingest</code></td><td align="right">4</td><td align="right">268</td><td align="right">18</td><td>A typed async fetch/index pipeline retries busy editions. Promise.all preserves request order across successes, missing editions and invalid articles.</td></tr>
+<tr><td><code>ensemble-parts</code></td><td align="right">3</td><td align="right">261</td><td align="right">31</td><td>An enum-typed score maps written pitches to concert pitch and checks exact dotted durations and ties across bar lines.</td></tr>
+<tr><td><code>exhibit-publisher</code></td><td align="right">3</td><td align="right">266</td><td align="right">15</td><td>Object-literal and class plugins compose a museum panel through a dependency graph, sharing prerequisites and diagnosing cycles and missing plugins.</td></tr>
+<tr><td><code>ferry-diversions</code></td><td align="right">4</td><td align="right">332</td><td align="right">21</td><td>A service closure invalidates cached Dijkstra route maps. Journeys compare the fastest crossing with the fewest legs, including suspended routes.</td></tr>
+<tr><td><code>formula-workbook</code></td><td align="right">4</td><td align="right">341</td><td align="right">21</td><td>A formula tokenizer and parser feed a dependency evaluator that recalculates a budget and identifies circular references.</td></tr>
+<tr><td><code>glossary-editor</code></td><td align="right">3</td><td align="right">254</td><td align="right">22</td><td>Replacing a source page updates word frequencies, removes obsolete trie branches and re-ranks accented completions. Edit-distance traceback explains spelling suggestions.</td></tr>
+<tr><td><code>interlibrary-holds</code></td><td align="right">3</td><td align="right">287</td><td align="right">19</td><td>Branch queues allocate constrained generic catalogue items by hold order and pickup location. Returns trigger reassignment with transit allowances.</td></tr>
+<tr><td><code>island-survey</code></td><td align="right">3</td><td align="right">269</td><td align="right">47</td><td>Union-find measures dry islands, coastline and summits at successive tides. A flood fill distinguishes lakes from the sea and measures the effect of a breached embankment.</td></tr>
+<tr><td><code>kit-assembly</code></td><td align="right">3</td><td align="right">275</td><td align="right">41</td><td>A workshop aggregates shared parts across kit recipes before reserving inventory. Discriminated movements release or ship complete orders.</td></tr>
+<tr><td><code>lift-dispatch</code></td><td align="right">4</td><td align="right">265</td><td align="right">49</td><td>Two dispatch policies serve identical calls through a priority heap. Passenger journeys reconcile boarding, waiting, travel distance and peak load.</td></tr>
+<tr><td><code>meter-contracts</code></td><td align="right">4</td><td align="right">277</td><td align="right">26</td><td>A four-level tariff hierarchy crosses a re-exporting module. Serial numbers, a rate setter, allowances and caps appear on itemized bills.</td></tr>
+<tr><td><code>order-projections</code></td><td align="right">3</td><td align="right">282</td><td align="right">11</td><td>Typed events publish accepted order transitions to a board. Invalid payments, duplicate deliveries of an event and refunds update the projected totals.</td></tr>
+<tr><td><code>preference-count</code></td><td align="right">3</td><td align="right">259</td><td align="right">36</td><td>Preferential ballots transfer after exclusions. Prior rounds break ties, and pairwise counts account for exhausted and invalid ballots.</td></tr>
+<tr><td><code>press-deadlines</code></td><td align="right">3</td><td align="right">260</td><td align="right">24</td><td>A deadline heap feeds two presses around indexed maintenance windows. The shift report reconciles setup, printing, idle time and tardiness.</td></tr>
+<tr><td><code>queens-orbits</code></td><td align="right">3</td><td align="right">266</td><td align="right">54</td><td>Backtracking partitions placements by the symmetries that preserve obstacles, then selects distinguishing clues and identifies forced squares.</td></tr>
+<tr><td><code>radio-lineup</code></td><td align="right">3</td><td align="right">268</td><td align="right">44</td><td>Multiple-choice knapsack respects mandatory artists and station IDs. Traceback produces a timed cue sheet and replans when a recording is withdrawn.</td></tr>
+<tr><td><code>rational-mixing</code></td><td align="right">2</td><td align="right">259</td><td align="right">32</td><td>Pivoted exact-fraction elimination inverts recipe matrices, checks each recipe by multiplication and distinguishes negative weights from singular mixtures.</td></tr>
+<tr><td><code>settings-patches</code></td><td align="right">4</td><td align="right">425</td><td align="right">19</td><td>Recursive merge patches replace arrays and remove nested members. Idempotence and undo are checked against parsed, immutable revisions.</td></tr>
+<tr><td><code>settlement-batches</code></td><td align="right">3</td><td align="right">269</td><td align="right">41</td><td>Bank batches classify parse, posting and duplicate-reference errors, replay corrected transactions and reconcile each account against the journal.</td></tr>
+<tr><td><code>signal-codebook</code></td><td align="right">2</td><td align="right">262</td><td align="right">28</td><td>A weighted object heap builds a Huffman codebook. Bit packing round-trips accented messages, empty messages and a one-symbol alphabet.</td></tr>
+<tr><td><code>site-link-audit</code></td><td align="right">4</td><td align="right">260</td><td align="right">49</td><td>Relative links resolve against each source page. A directed graph counts referrers and reports broken fragments and unreachable pages before and after a site edit.</td></tr>
+<tr><td><code>std-harbour-survey</code></td><td align="right">3</td><td align="right">260</td><td align="right">28</td><td>Depth-filtered sounding hulls produce areas, centroids, headings and a triangulation. A projected track reports nearby marks using Std math.</td></tr>
+<tr><td><code>std-process-control</code></td><td align="right">2</td><td align="right">269</td><td align="right">23</td><td>Std lists and math calibrate control limits, classify production batches and group consecutive warnings for review.</td></tr>
+<tr><td><code>std-swatch-book</code></td><td align="right">3</td><td align="right">259</td><td align="right">31</td><td>Std validates hexadecimal colour components. Weighted colour distances select stock inks for blend ramps and group panels for mixing.</td></tr>
+<tr><td><code>studio-reservations</code></td><td align="right">3</td><td align="right">316</td><td align="right">14</td><td>An ordered reservation index and a half-open interval tree find the earliest available room, then reopen a slot after cancellation.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="15C8XQ65TV" data-kind="section">
+<h3>1.5 Wave 13 additions</h3>
+<p>The 30 new projects avoid the domains of the first 90. They add miniature interpreters and compilers, simulations, text and data tools, graph and cache algorithms, bit manipulation, typed domain models, async runners, generic libraries, and three programs over Caldril Std.
+Twenty-six have two to five source files.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">TS files</th><th align="right">TS lines</th><th align="right">Output lines</th><th>What its output checks</th></tr>
+</thead>
+<tbody>
+<tr><td><code>stack-vm</code></td><td align="right">4</td><td align="right">581</td><td align="right">28</td><td>An assembler resolves labels for a stack machine with call frames. Factorial, recursive Fibonacci, GCD and a prime search run within step limits, and faults and assembly errors name their position.</td></tr>
+<tr><td><code>pratt-calc</code></td><td align="right">4</td><td align="right">506</td><td align="right">51</td><td>A hand-written tokenizer feeds a Pratt parser with prefix, postfix, right-associative and conditional operators. Each expression prints its tree and value, and syntax errors point at their column.</td></tr>
+<tr><td><code>toy-typecheck</code></td><td align="right">4</td><td align="right">512</td><td align="right">60</td><td>A type checker for a small functional language infers functions, lists and records with width subtyping, and rejects 18 ill-typed terms with the offending term.</td></tr>
+<tr><td><code>bank-queue</code></td><td align="right">3</td><td align="right">294</td><td align="right">47</td><td>A seeded generator drives customers through generalist and specialised teller desks. Waits, abandonments and utilisation are compared across four staffing plans.</td></tr>
+<tr><td><code>traffic-junction</code></td><td align="right">1</td><td align="right">282</td><td align="right">29</td><td>A signal controller cycles two approaches, holds a green for a long queue and inserts a pedestrian phase. Queues, waits and phase counts reconcile.</td></tr>
+<tr><td><code>meadow-ecosystem</code></td><td align="right">2</td><td align="right">325</td><td align="right">56</td><td>Grass, rabbits and foxes share a wrapped grid under a 32-bit generator built on <code>Math.imul</code> and <code>&gt;&gt;&gt;</code>. Censuses report births, predation, starvation and old age with and without predators.</td></tr>
+<tr><td><code>line-diff</code></td><td align="right">3</td><td align="right">367</td><td align="right">41</td><td>A longest-common-subsequence diff of two line arrays produces unified hunks at several context sizes and a side-by-side view. Patches apply forwards and reversed, and a wrong file is refused.</td></tr>
+<tr><td><code>doc-layout</code></td><td align="right">4</td><td align="right">489</td><td align="right">60</td><td>A relaxed JSON reader builds a tagged value tree. A Wadler-style document layout prints it at several widths and styles, re-reads its own output, and reports read errors by offset.</td></tr>
+<tr><td><code>md-table-format</code></td><td align="right">1</td><td align="right">282</td><td align="right">45</td><td>Markdown pipe tables are re-padded with declared alignments, escaped pipes and code spans. Ragged rows produce warnings, fenced code is left alone, and a second pass changes nothing.</td></tr>
+<tr><td><code>unicode-wrap</code></td><td align="right">3</td><td align="right">332</td><td align="right">60</td><td>Display widths treat combining marks as zero columns and CJK and fullwidth characters as two. Text wraps without splitting clusters, honours kinsoku punctuation, justifies and truncates.</td></tr>
+<tr><td><code>build-order</code></td><td align="right">2</td><td align="right">340</td><td align="right">30</td><td>Kahn's algorithm orders build targets deterministically, layers them into waves and finds the critical path. Closures, affected sets, cycles and missing targets are reported.</td></tr>
+<tr><td><code>call-graph-scc</code></td><td align="right">1</td><td align="right">305</td><td align="right">29</td><td>An iterative Tarjan finds mutually recursive functions in three call graphs, condenses them into a DAG, orders it bottom-up and lists unreachable functions. A ring of 2,000 nodes is one component.</td></tr>
+<tr><td><code>grid-astar</code></td><td align="right">4</td><td align="right">410</td><td align="right">46</td><td>A* with a stable binary heap routes across walls, mud and water with Manhattan and diagonal moves, and is compared with Dijkstra. Corner cutting, walled-in goals and bad maps are handled.</td></tr>
+<tr><td><code>lfu-cache</code></td><td align="right">1</td><td align="right">303</td><td align="right">27</td><td>A constant-time LFU cache evicts the oldest entry of the lowest use count, memoises a function and reports hit rates. A subclass ages counts so that old popularity fades.</td></tr>
+<tr><td><code>clock-cache</code></td><td align="right">3</td><td align="right">335</td><td align="right">38</td><td>FIFO, CLOCK, LRU and 2Q replacement run behind one interface against Belady's optimum on textbook, skewed and scanning reference strings, including Belady's anomaly.</td></tr>
+<tr><td><code>bit-fields</code></td><td align="right">3</td><td align="right">335</td><td align="right">41</td><td>Population count, bit reversal, rotation and signed/unsigned views use <code>&gt;&gt;&gt;</code>, masks, <code>Math.clz32</code> and <code>Math.imul</code>. A packed bit set runs a sieve, and CRC-32, FNV-1a and Adler-32 hash UTF-8 bytes.</td></tr>
+<tr><td><code>event-ledger</code></td><td align="right">4</td><td align="right">483</td><td align="right">45</td><td>Commands are decided against state folded from events. An event store keeps per-account versions, snapshots, optimistic concurrency and atomic transfers, and a subscribed read model agrees with the replay.</td></tr>
+<tr><td><code>access-policies</code></td><td align="right">3</td><td align="right">373</td><td align="right">44</td><td>Principals, resources, grants and decisions are discriminated unions. Role grants inherit down folders, denies win, and suspension, token scopes, confidentiality and locks give distinct reasons.</td></tr>
+<tr><td><code>unit-measures</code></td><td align="right">3</td><td align="right">301</td><td align="right">50</td><td>Branded number types keep lengths, durations, masses and derived quantities apart. Units convert with factors and offsets, format in the best unit and parse from text.</td></tr>
+<tr><td><code>job-runner</code></td><td align="right">3</td><td align="right">334</td><td align="right">32</td><td>Async jobs run in batches through <code>Promise.all</code> with outcomes in input order, failures captured or stopping later batches, and the same results at every concurrency. <code>mapLimit</code> and an async pipeline keep order.</td></tr>
+<tr><td><code>retry-policies</code></td><td align="right">4</td><td align="right">406</td><td align="right">48</td><td>A hierarchy of error classes decides what is retried. Fixed, linear and capped exponential backoff advance a simulated clock under attempt and time budgets, and a circuit breaker opens, half-opens and closes.</td></tr>
+<tr><td><code>typed-emitter</code></td><td align="right">3</td><td align="right">339</td><td align="right">30</td><td>An emitter typed by an event map delivers payloads by priority, with once-listeners, removal during an emit, error handling and forwarding between two event maps.</td></tr>
+<tr><td><code>result-option</code></td><td align="right">4</td><td align="right">371</td><td align="right">44</td><td>Generic <code>Option</code> and <code>Result</code> combinators (map, flatMap, zip, collect, partition) validate booking forms, stopping at the first invalid field or reporting every one.</td></tr>
+<tr><td><code>di-container</code></td><td align="right">3</td><td align="right">456</td><td align="right">30</td><td>Typed tokens resolve singleton, scoped and transient services without casts. Scopes share singletons, disposal runs newest first, and cycles and missing registrations report the resolution path.</td></tr>
+<tr><td><code>big-decimal</code></td><td align="right">3</td><td align="right">457</td><td align="right">50</td><td>Arbitrary-precision naturals in base 10^7 limbs compute factorials, Fibonacci numbers and GCDs. Exact decimals add, multiply, divide, round and take square roots for an invoice and compound interest.</td></tr>
+<tr><td><code>query-engine</code></td><td align="right">5</td><td align="right">600</td><td align="right">54</td><td>A tokenizer and recursive-descent parser read SQL-like queries. An executor filters, groups, aggregates, orders and limits rows of mixed literals, with <code>LIKE</code> patterns and positioned errors.</td></tr>
+<tr><td><code>undo-buffer</code></td><td align="right">4</td><td align="right">478</td><td align="right">56</td><td>A line buffer applies insert, delete, replace and composite commands. Typing merges into words, undo and redo restore text and cursor, and a bounded history forgets its oldest steps.</td></tr>
+<tr><td><code>std-orbit-table</code></td><td align="right">3</td><td align="right">263</td><td align="right">37</td><td>Std math solves Kepler's equation by Newton's method for six orbits. Periods, radii, positions and longitudes are tabulated, and equal areas and a Mars opposition are checked.</td></tr>
+<tr><td><code>std-tone-analysis</code></td><td align="right">3</td><td align="right">304</td><td align="right">39</td><td>Samples held in a Std list are analysed with a direct Fourier transform and Goertzel's algorithm through Std math: peaks, note names, window leakage and a moving-average filter.</td></tr>
+<tr><td><code>std-token-scan</code></td><td align="right">3</td><td align="right">353</td><td align="right">51</td><td>A scanner classifies characters with Std's ASCII predicates and collects tokens in a Std list. Identifiers are split into words and converted between naming styles.</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="MEFVTPSA3K" data-kind="section">
+<h2>2. The runner</h2>
+<p><code>ProgramCorpusTests</code> (<code>compiler/tests/Caldril.TypeScript.Frontend.Tests/ProgramCorpusTests.cs</code>):</p>
+<ul>
+<li><strong>One case per program</strong> (<code>ProgramPrintsItsExpectedOutput</code>).
+The programs are found as <code>Programs/*/</code> directories that hold an <code>.rproj</code>, read in place, so a program is added by adding a directory.</li>
+<li><strong>Compiled as caldril-compile compiles a TypeScript project.</strong>
+<code>ProjectManifestParser</code> reads the manifest, the files are passed in manifest order with project-relative paths, and <code>TypeScriptCompiler.CompileProject</code> builds against the toolchain's Std.</li>
+<li><strong>Run on the native VM</strong> with the console granted and a 1,000,000,000-instruction budget.
+At wave 18 the largest of the 148 runnable programs used 183,135,845 instructions.
+The thirty-minute process-tree hang backstop also covers a VM waiting on host work.
+Counts appear in <code>RILL_TS_PROGRAMS_DUMP</code> with the output of each executed program.</li>
+<li><strong>Kept for the parity harness.</strong>
+With <code>RILL_TS_KEEP_DIR</code>, each module that ran is kept as <code>Program-&lt;name&gt;.rmod</code> with its native output as <code>Program-&lt;name&gt;.native.txt</code>, which <code>wasm-parity.sh</code> re-runs on the WASM VM.</li>
+<li><strong>The first cause</strong> of a program that does not pass, on one line:
+<ul>
+<li><code>compile: &lt;file&gt;:&lt;line&gt;:&lt;column&gt;: &lt;message&gt;</code>: the first error diagnostic;</li>
+<li><code>crash: &lt;exception&gt;</code>: the compiler threw;</li>
+<li><code>run: exit &lt;status&gt;: &lt;first stderr line&gt;</code>: a trap or failing exit after correct output;</li>
+<li><code>output: line &lt;n&gt;: expected "…", got "…"</code>, or a count of missing or extra lines;</li>
+<li><code>budget: instruction budget &lt;limit&gt; exhausted at &lt;count&gt;</code> for a budget stop (status 3 with the matching diagnostic), including when the program printed partial output;</li>
+<li><code>timeout: …</code> for the wall-clock hang backstop.
+A wrong printed line is reported before a trap that follows it.</li>
+</ul>
+</li>
+</ul>
+<p><code>Programs/known-failures.txt</code> lists each failing program with its first cause.
+Each case holds its program to the list exactly: a program that passes must not be listed, a listed one must fail with its recorded cause, and an unlisted failure fails.
+The suite stays green while the list is the measure, and any change to it is visible.
+Two settings serve the measurement:</p>
+<ul>
+<li><strong><code>RILL_TS_PROGRAMS_RECORD=1</code></strong> rewrites the list from what the programs do.
+The cases record the observed first cause in this mode.
+A TypeMismatch trap still fails the case.</li>
+<li><strong><code>RILL_TS_PROGRAMS_DUMP=&lt;dir&gt;</code></strong> writes <code>&lt;dir&gt;/&lt;program&gt;.txt</code>: the first cause, every diagnostic with its position, and the full stdout and stderr of a run.</li>
+</ul>
+<p>A third serves debugging, in the whole suite and not only the corpus:</p>
+<ul>
+<li><strong><code>RILL_TS_KEEP_TEMP=1</code></strong> keeps what the tests write.
+Each run writes under one directory, <code>&lt;temp&gt;/ts-frontend-&lt;process id&gt;-&lt;random&gt;</code>, and removes it when it ends; a program's module is in <code>ts-program-&lt;id&gt;/</code> there while it runs.
+With the setting, nothing is removed (<a href="../../test-suite-speed.html">test-suite-speed.html</a>, "Temporary directories").</li>
+</ul>
+<p><code>KnownFailuresNameProgramsOfTheCorpus</code> checks that every listed name is a program of the corpus.</p>
+<p>The runner's own paths were checked with throw-away probe programs, not committed: a pass, a wrong line, a trap after correct output, a missing line, a missing final newline, a listed program that now passes, and one that fails differently.
+Each probe's module was kept and agreed on the WASM VM (section 5).</p>
+</section>
+<section id="W3XGBNXAPW" data-kind="section">
+<h2>3. At the base, <code>6d4c4976</code>: none of the 30 passes</h2>
+<p>Every program stops at compile time.
+The first causes fall in three places:</p>
+<table>
+<thead>
+<tr><th>Where</th><th>Programs stopped</th></tr>
+</thead>
+<tbody>
+<tr><td>The profile library's declarations (<code>Library/lib.profile.d.ts</code>), reported by the checker</td><td>14</td></tr>
+<tr><td>Lowering's representations (<code>Lowering/Lowerer.*.cs</code>, and the seam's <code>CheckerTypes.*.cs</code> representability checks)</td><td>13</td></tr>
+<tr><td>The profile check's own rules, where they differ from TypeScript's (<code>Lowering/CheckerTypes.*.cs</code>)</td><td>3</td></tr>
+</tbody>
+</table>
+<section id="DM8ZBCHGEW" data-kind="section">
+<h3>3.1 First causes, ranked by the programs each one stops</h3>
+<table>
+<thead>
+<tr><th>#</th><th>Cause</th><th>Programs stopped</th><th>First diagnostic (example)</th><th>Where it comes from</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Library members not declared</td><td>9: <code>fractions</code>, <code>matrix</code> (<code>toExponential</code>), <code>graph-search</code> (<code>shift</code>), <code>inventory</code> (<code>toFixed</code>), <code>json-printer</code> (<code>find</code>), <code>map-set</code> (<code>flatMap</code>), <code>number-formatting</code> (<code>replace</code>), <code>priority-queue</code> (<code>reverse</code>), <code>sudoku</code> (<code>flat</code>)</td><td><code>Property 'shift' does not exist on type 'string[]'.</code> (TS2339)</td><td><code>Library/lib.profile.d.ts</code>: <code>Array&lt;T&gt;</code>, <code>String</code>, <code>Number</code> declare only what lowering binds</td></tr>
+<tr><td>2</td><td>A function value whose type differs from the expected function type: fewer parameters (a callback that ignores the index), or a result where the callback's is <code>void</code> (<code>x =&gt; list.push(x)</code>)</td><td>4: <code>async-pipeline</code>, <code>event-system</code>, <code>linked-list</code>, <code>lru-cache</code></td><td><code>… does not support converting a value of type '() =&gt; void' to type 'Listener&lt;ChatMessage&gt;' yet.</code></td><td><code>Lowering/CheckerTypes.Expressions.cs</code>, <code>CheckRepresentable</code>: <code>Represents</code> has no conversion between function types</td></tr>
+<tr><td>3</td><td><code>Number(x)</code> as a conversion</td><td>3: <code>arith-parser</code>, <code>csv-report</code>, <code>validation</code></td><td><code>This expression is not callable. Type 'NumberConstructor' has no call signatures.</code> (TS2349)</td><td><code>Library/lib.profile.d.ts</code>: <code>NumberConstructor</code> has no call signature</td></tr>
+<tr><td>4</td><td>A declaration whose type lowering cannot represent: a field of a generic interface type (<code>TreeNode&lt;T&gt; | null</code>), an array of a tagged union as a return type (<code>Block[]</code>), <code>this</code> as a return type</td><td>3: <code>binary-search-tree</code>, <code>markdown-lite</code>, <code>text-table</code></td><td><code>… does not support a field without a number, boolean, string or class type annotation yet.</code>; <code>… does not support this return type yet.</code></td><td><code>Lowering/Lowerer.Classes.cs</code> (fields), <code>Lowering/Lowerer.Functions.cs</code>, <code>ReturnType</code></td></tr>
+<tr><td>5</td><td>Globals not declared: the utility types, and the <code>Array</code> value</td><td>2: <code>state-machine</code> (<code>Record</code>), <code>dynamic-programming</code> (<code>Array.from</code>, <code>new Array(n).fill</code>)</td><td><code>Cannot find name 'Record'.</code> (TS2304)</td><td><code>Library/lib.profile.d.ts</code>: no <code>Record</code>, <code>Partial</code>, <code>Pick</code>, nor an <code>ArrayConstructor</code></td></tr>
+<tr><td>6</td><td><code>override</code> demanded on the implementation of an abstract member, which TypeScript does not demand</td><td>2: <code>bank-account</code>, <code>mini-interpreter</code></td><td><code>This member must have an 'override' modifier because it overrides a member in the base class 'Expr'.</code> (TS4114)</td><td><code>Lowering/CheckerTypes.Check.cs</code>, <code>CheckOverride</code>: it does not exempt an abstract base member; <code>tsc --noImplicitOverride</code> reports only the override of a concrete member</td></tr>
+<tr><td>7</td><td>An object type with an array member (<code>type Rule = { born: number[]; … }</code>)</td><td>1: <code>game-of-life</code></td><td><code>… does not support the object type 'Rule' with the member 'born' of type 'number[]' yet.</code></td><td><code>Lowering/Lowerer.Shapes.cs</code></td></tr>
+<tr><td>8</td><td>Object destructuring in a <code>for…of</code> head (<code>for (const { word, count } of …)</code>)</td><td>1: <code>word-count</code></td><td><code>… does not support object destructuring yet.</code></td><td><code>Lowering/Lowerer.Arrays.cs</code></td></tr>
+<tr><td>9</td><td><code>instanceof</code> narrowing an interface to a class</td><td>1: <code>std-geometry</code></td><td><code>… does not support a narrowed type yet: 'shape' is declared 'Shape' and narrowed to 'Polygon' here.</code></td><td><code>Lowering/CheckerTypes.Expressions.cs</code></td></tr>
+<tr><td>10</td><td>A module-level <code>const</code> holding a class (<code>const ascii = std.Std.Text</code>)</td><td>1: <code>std-text</code></td><td><code>… does not support a module-level binding of type 'typeof Text' that a function or another file uses yet.</code></td><td><code>Lowering/Lowerer.Modules.cs</code></td></tr>
+<tr><td>11</td><td>A compound assignment to a field of a narrowed variable (<code>child.passCount++</code> after <code>if (child === undefined) child = …</code>)</td><td>1: <code>trie</code></td><td><code>… does not support a compound assignment to a field of an expression other than 'this' or a variable yet.</code></td><td><code>Lowering/Lowerer.Statements.cs</code></td></tr>
+<tr><td>12</td><td>An empty array literal at an explicit element type (<code>mergeSort&lt;number&gt;([], cmp)</code>)</td><td>1: <code>sorting</code></td><td><code>A 'never[]' is not viewed as a 'readonly number[]' yet: the VM array keeps its element type 'never'.</code></td><td><code>Lowering/CheckerTypes.Shapes.cs</code>: a fresh empty literal is not exempt, as fresh literals are (14, item 22)</td></tr>
+<tr><td>13</td><td>An array of object literals returned as the same annotated object type</td><td>1: <code>std-statistics</code></td><td><code>… does not support converting a value of type '{ from: number; to: number; count: number; }[]' to type '{ from: number; to: number; count: number; }[]' yet.</code></td><td><code>Lowering/CheckerTypes.Expressions.cs</code>, <code>CheckRepresentable</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="YR3KEK2Y96" data-kind="section">
+<h3>3.2 Every cause, by the programs it appears in</h3>
+<p>The first cause hides what lies behind it.
+The table below counts the programs in which each cause is reported at all, from the dumps.
+These counts are lower bounds.
+Lowering runs only for a program whose earlier phases reported no error, which 7 of the 30 reached (<code>binary-search-tree</code>, <code>game-of-life</code>, <code>markdown-lite</code>, <code>std-text</code>, <code>text-table</code>, <code>trie</code>, <code>word-count</code>).
+So the lowering gaps of the other 23 are not yet measured.</p>
+<table>
+<thead>
+<tr><th>Cause</th><th>Programs</th></tr>
+</thead>
+<tbody>
+<tr><td>Library members not declared</td><td>13. By member: <code>reverse</code> 4, <code>unshift</code> 3, <code>flatMap</code> 2, <code>toExponential</code> 2, and one each for <code>shift</code>, <code>splice</code>, <code>find</code>, <code>flat</code>, <code>replace</code>, <code>toFixed</code> and <code>Promise.all</code></td></tr>
+<tr><td><code>Number(x)</code></td><td>5</td></tr>
+<tr><td>Utility types (<code>Record</code>, <code>Partial</code>, <code>Pick</code>)</td><td>5</td></tr>
+<tr><td>Function values of another function type (section 3.1, #2)</td><td>5</td></tr>
+<tr><td>Declared types lowering cannot represent (section 3.1, #4; parameters of such types; generic accessors; <code>push</code> and <code>map</code> on an array of a type parameter)</td><td>4</td></tr>
+<tr><td><code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code> on strings (<code>Operator '&lt;' is supported only between numbers in this slice.</code>, <code>Lowering/Lowerer.Expressions.cs</code>)</td><td>3</td></tr>
+<tr><td>The <code>Array</code> value</td><td>2</td></tr>
+<tr><td><code>override</code> on an abstract member's implementation</td><td>2</td></tr>
+<tr><td>A conditional whose branches make a union with no representation (<code>cond ? items[0] : undefined</code> at <code>T | undefined</code>; two object literals of a <code>Result</code>; <code>CheckerTypes.Joins.cs</code>)</td><td>2</td></tr>
+<tr><td>An array literal of a union of object types, or of pairs (<code>[...map.entries()]</code>; <code>Lowerer.Arrays.cs</code>)</td><td>2</td></tr>
+<tr><td>A module-level binding of an object or class type that functions use</td><td>2</td></tr>
+<tr><td>Each of the other single causes in section 3.1</td><td>1</td></tr>
+</tbody>
+</table>
+</section>
+<section id="YNAW0SF108" data-kind="section">
+<h3>3.3 Behind the first causes</h3>
+<p>Two constructs are common in the corpus and stop lowering.
+Only <code>game-of-life</code> reached lowering with one of them, and the probes confirm the refusal.</p>
+<table>
+<thead>
+<tr><th>Construct</th><th>Programs that use it</th><th>Diagnostic and source</th></tr>
+</thead>
+<tbody>
+<tr><td>Parameter properties (<code>constructor(readonly x: number)</code>)</td><td>18</td><td><code>… does not support this parameter (a parameter needs a name and a number, boolean, string or class annotation) yet.</code> from <code>Lowering/Lowerer.Functions.cs</code>, <code>Parameters</code>, which accepts only a parameter without modifiers. The message does not say what triggered it: the probe's parameter has a name and a <code>number</code> annotation</td></tr>
+<tr><td>Rest parameters (<code>push(...values: T[])</code>)</td><td>5</td><td>The same refusal and message: <code>Parameters</code> accepts no <code>...</code></td></tr>
+</tbody>
+</table>
+<p>A third finding is a compiler crash.
+A program that throws an object of a class not derived from <code>Error</code> makes the compiler throw <code>ArgumentOutOfRangeException</code> from <code>Lowerer.FunctionScope.Field</code> (<code>Lowering/Lowerer.Expressions.cs</code>).
+The program catches the object, narrows it with <code>instanceof</code>, and reads one of its fields: <code>mini-interpreter</code>'s <code>return</code> signal is this pattern.
+The profile refuses the throw (section 6.3), so the program should get that diagnostic.</p>
+</section>
+</section>
+<section id="25V5X9TS9N" data-kind="section">
+<h2>4. For wave 8</h2>
+<section id="ESHWF9ESQT" data-kind="section">
+<h3>4.1 What the ranking says</h3>
+<ol>
+<li><strong>The library is the first wall: it stops 14 programs and appears in 18.</strong> The members ordinary programs reached for are <code>reverse</code>, <code>unshift</code>, <code>shift</code>, <code>splice</code>, <code>find</code>, <code>flatMap</code>, <code>flat</code>, <code>replace</code>, <code>toFixed</code>, <code>toExponential</code>, <code>Promise.all</code>, <code>Number(x)</code> and <code>Array.from</code> with <code>new Array(n).fill(v)</code>, and the utility types <code>Record</code>, <code>Partial</code> and <code>Pick</code>.
+<ul>
+<li>The profile already says "Utility types are included as written" (section 6), so their absence is a gap between the profile and the library.</li>
+<li>Each member is additive under the standing rule.
+<code>toFixed</code> and <code>toExponential</code> need the profile's number-to-text rules extended exactly.</li>
+</ul>
+</li>
+<li><strong>Then function values.</strong>
+Five programs pass a callback with fewer parameters than its type, or one whose result a <code>void</code> callback ignores.
+This is how <code>forEach</code>, event listeners and eviction hooks are written.</li>
+<li><strong>Then parameter properties and rest parameters (section 3.3).</strong>
+They are hidden by the library today, but 18 and 5 programs use them.</li>
+<li><strong>Then representations:</strong>
+<ul>
+<li>interfaces and object types holding arrays or generic interfaces;</li>
+<li>arrays of tagged unions;</li>
+<li><code>this</code> results;</li>
+<li>string comparison;</li>
+<li>unions from conditionals;</li>
+<li>object destructuring in loops;</li>
+<li>narrowing from an interface to a class.</li>
+</ul>
+</li>
+<li><strong>The <code>override</code> divergence and the crash are defects,</strong> not gaps: small, and each stops a program.</li>
+</ol>
+<p>The 23 programs that never reached lowering will show their lowering gaps once the library gaps are closed.
+The corpus should be re-measured after each wave-8 stream.</p>
+</section>
+<section id="R7YHXE4JZ3" data-kind="section">
+<h3>4.2 What the corpus does not measure yet</h3>
+<ul>
+<li><strong>Run-time behaviour and native = WASM agreement on these programs.</strong>
+No program reaches the VM yet.</li>
+<li><strong>Performance.</strong>
+The programs are sized to run in well under a second on Node.
+The runner's 60 s limit will record a program that is too slow on the Debug VM.
+(Since wave 16 the limit is the thirty-minute hang backstop, and speed is not something the corpus asserts.)</li>
+<li><strong>Two questions the programs will raise when they get that far.</strong>
+<ul>
+<li><code>state-machine</code> indexes a <code>Record&lt;Light, Light&gt;</code> by a <code>Light</code> variable, a literal union whose every member is a declared key.
+That is ordinary TypeScript.
+Whether it is in the profile, which refuses "indexing an ordinary object by a computed string" (section 2), is for the stream that builds <code>Record</code> to settle and write down.</li>
+<li><code>fractions</code> and <code>std-geometry</code> put objects in template literals, and <code>fractions</code> in <code>join</code>, relying on a <code>toString</code> method.
+<code>fractions</code> also declares <code>static readonly</code> fields built with <code>new</code>, which section 9 refuses until module state reaches statics.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="XB37HJKXVY" data-kind="section">
+<h3>4.3 Measuring at merge</h3>
+<p>After merging a stream, run the corpus with <code>RILL_TS_PROGRAMS_RECORD=1</code> and <code>RILL_TS_PROGRAMS_DUMP=&lt;dir&gt;</code>.
+The diff of <code>Programs/known-failures.txt</code> is the measure:</p>
+<ul>
+<li>a line that goes is a program that now passes;</li>
+<li>a line that changes is a program that now gets further.</li>
+</ul>
+<p>Commit the re-recorded list with the merge.
+Rank the dumps as section 3 does.</p>
+</section>
+</section>
+<section id="P9QVKPHXDR" data-kind="section">
+<h2>5. Tests and verification</h2>
+<p>Measured on this branch.
+The compiler and the VM are unchanged from <code>6d4c4976</code>.</p>
+<ul>
+<li><strong>The corpus.</strong>
+<ul>
+<li><code>ProgramCorpusTests</code>: 31 cases (30 programs and the list check), all green, with 30 programs in <code>known-failures.txt</code>.
+Recording twice gives the same list.</li>
+<li>Every program type-checks under <code>tsc</code> 5.9.3 with the profile's options, and its <code>expected.txt</code> is what Node prints for it (section 1.2), regenerated after the last edit.</li>
+</ul>
+</li>
+<li><strong>The suites.</strong>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: 985/985, which is the base's 954 and the corpus's 31.</li>
+<li><code>rl run compiler.test</code>:
+<ul>
+<li>Caldril.Compiler.Tests 2321/2323.
+The two failures were <code>CompilerResourceLimitTests</code>' 10-second limit under a load average near 50, and that class passes alone (18/18), so this is load.</li>
+<li>RMOD fragments 351/351, Index 58/58.</li>
+</ul>
+</li>
+<li><code>rl run vm.test</code> 8/8; <code>rl run wasm.build --test</code> (portable tests 162/162); <code>rl run wasm.test</code> 42/42; <code>rl run examples.test</code> 20/20; <code>rl run hosting.test</code> 14/14.</li>
+<li><code>conformance.generate</code> changed nothing; <code>conformance.check</code>, <code>docs.check</code> and <code>ids.check</code> pass.</li>
+</ul>
+</li>
+<li><strong>Native = WASM.</strong>
+I ran the TypeScript suite with <code>RILL_TS_STD_DIR=bin/wasm/std</code> and <code>RILL_TS_KEEP_DIR</code>, then <code>wasm-parity.sh</code>.
+<ul>
+<li>346 kept modules agree.
+The 347th belongs to <code>AnIndexLoopOverAsciiIsLinear</code>, which hit its 10-second run limit in that loaded run; run alone, it passes and its module agrees: 347 in all.</li>
+<li>The corpus keeps no module yet, since no program reaches the VM.</li>
+<li>The probe programs' 5 kept modules agree (section 2).</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="5KM381EHT3" data-kind="section">
+<h2>6. Findings that are not compiler gaps</h2>
+<section id="XB6G59SXD7" data-kind="section">
+<h3>6.1 The type-only import rule trips ordinary TypeScript</h3>
+<p>Four bindings in three imports of two programs (<code>bank-account</code>, <code>mini-interpreter</code>) imported a class or an enum and used it only in types.
+<code>tsc</code> and Node accept that, since the binding is also a value.
+The profile requires <code>type</code> on such a binding (section 8.2; 14, items 40 and 53).
+The diagnostic says exactly which binding and how to fix it, and the fix-it worked each time.
+This is friction by design, and is recorded here as such.
+It is not a question for the owner: the owner decided it.</p>
+</section>
+<section id="ZDC1T8KDA3" data-kind="section">
+<h3>6.2 The utility types are promised by the profile but not declared</h3>
+<p>See section 4.1, item 1.</p>
+</section>
+<section id="WZC593DG1S" data-kind="section">
+<h3>6.3 A hidden rule, now written in the profile</h3>
+<p>Only an <code>Error</code>, or an instance of a class derived from it, may be thrown.
+Lowering enforces this (<code>Lowerer.Exceptions.cs</code>: "an 'Error' is thrown in this profile"), and note 15 records it (section 9, "Differences from Node", item 1).
+But the profile did not state it.
+Throwing any value is a JavaScript quirk the profile refuses, and the owner's rule is that such a refusal is written in the profile.
+So section 2 of 03-profile.html now states it in the row for <code>throw</code>, with the union case that traps.
+This is no change of behaviour.</p>
+</section>
+<section id="AKX94MM0CH" data-kind="section">
+<h3>6.4 Array element types in lazy-seq and typed-emitter</h3>
+<p>In <code>lazy-seq</code>, the formatting helper only joins its input.
+Making it generic in <code>T extends number | string</code> lets it read each caller's original array at its own element type.
+A readonly union-element view would require boxing the numbers (owner item 75).</p>
+<p>In <code>typed-emitter</code>, one mapped registration table gives each event key <code>K</code> its own <code>Registration&lt;Events[K]&gt;[]</code>.
+A factory creates the empty lists at those types and clearing an event replaces its list.
+Registration, dispatch and removal all index the same table.
+The old assertion exposed a writable <code>Registration&lt;never&gt;[]</code> at another element type (owner item 12).</p>
+<p>Node 24.22.3 regenerated both outputs.
+Byte comparison with the checked-in files matched all 2,691 bytes (46 lines) for <code>lazy-seq</code> and all 899 bytes (30 lines) for <code>typed-emitter</code>.</p>
+</section>
+</section>
+<section id="NDDFV5SQCW" data-kind="section">
+<h2>7. Edits to files other streams own</h2>
+<ul>
+<li><code>engineering/typescript-evolution/phase-3/03-profile.html</code>: one table row in section 2 (<code>throw</code>), as section 6.3 says.</li>
+</ul>
+<p>Everything else is new: <code>ProgramCorpusTests.cs</code>, <code>Programs/</code> and this note.</p>
+</section>
+<section id="2F27PQBXNR" data-kind="section">
+<h2>8. Wave 10 measurement on <code>94c4d8b9</code></h2>
+<table>
+<thead>
+<tr><th>Cohort</th><th align="right">Programs</th><th align="right">Match expected output and exit cleanly</th><th align="right">Stop at compile time</th><th align="right">Trap at run time</th></tr>
+</thead>
+<tbody>
+<tr><td>Original</td><td align="right">30</td><td align="right">25</td><td align="right">4</td><td align="right">1</td></tr>
+<tr><td>Added in wave 10</td><td align="right">30</td><td align="right">27</td><td align="right">3</td><td align="right">0</td></tr>
+<tr><td><strong>Total</strong></td><td align="right"><strong>60</strong></td><td align="right"><strong>52</strong></td><td align="right"><strong>7</strong></td><td align="right"><strong>1</strong></td></tr>
+</tbody>
+</table>
+<p>The five original entries in <code>Programs/known-failures.txt</code> reproduced with the same first causes.
+The three new entries are tied at one program each.
+Two stop in frontend lowering and one in the library declarations.
+Paths in the table are relative to <code>compiler/src/csharp/</code>.</p>
+<table>
+<thead>
+<tr><th align="right">Programs</th><th>New first cause</th><th>Program and first location</th><th>Owner and source</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">1</td><td>The empty branch of <code>input.startsWith("/") ? [] : [...base]</code> has type <code>never[]</code> in isolation. The other branch supplies the element type <code>string</code>, but lowering asks for the literal's array type before joining the branches.</td><td><code>archive-path/main.ts:7:41</code></td><td>Frontend array and expression lowering, <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Arrays.cs</code> (<code>ArrayLiteralType</code>) and <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Expressions.cs</code> (<code>Conditional</code>)</td></tr>
+<tr><td align="right">1</td><td>An object literal implementing <code>Plugin</code> supplies a <code>run(lines) { … }</code> method. Shape construction rejects a literal whose target declares methods. All four registrations report this in the same program.</td><td><code>report-plugins/main.ts:40:19</code></td><td>Frontend structural types and representations, <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.Literals.cs</code> (<code>ObjectLiteral</code>)</td></tr>
+<tr><td align="right">1</td><td>Rendering an integer byte from 0 to 255 as two hexadecimal digits calls <code>byte.toString(16).padStart(2, "0")</code>. The profile library's <code>Number</code> interface lacks <code>toString</code>, so the checker stops before numeric formatting runs.</td><td><code>scanline-codec/main.ts:44:35</code></td><td>Profile library and numeric runtime, <code>Caldril.TypeScript.Frontend/Library/lib.profile.d.ts</code> (<code>Number</code>), <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Library.cs</code> and <code>Caldril.TypeScript.Runtime/RuntimeLibrary.NumberText.cs</code></td></tr>
+</tbody>
+</table>
+<section id="P3D6YTW2W3" data-kind="section">
+<h3>8.1 Reference output and verification</h3>
+<p>The additions contain 2,500 TypeScript source lines.
+Each project has 80–94 source lines and prints 10–38 lines.
+All 30 type-check with TypeScript 5.9.3 using ES2022, NodeNext module resolution, <code>strict</code>, <code>noImplicitOverride</code>, <code>useUnknownInCatchVariables</code>, and <code>.ts</code> imports.
+From each new project directory, <code>node --experimental-strip-types main.ts</code> on Node 24.22.3 produced its <code>expected.txt</code>.
+A second run reproduced all 619 lines byte for byte.
+Independent enumeration also reproduced the 14 optimal packing values in <code>field-kit</code> and the five board counts in <code>blocked-queens</code>.
+In <code>score-timing</code>, the numeric enum constrains the score's note lengths.
+The player imports the notation types with <code>import type</code>, so Node runs the project in strip-only mode.</p>
+<p>The output review checked results at boundaries as well as ordinary cases.
+For example, <code>clearing-ledger</code> closes with 10,500, 750 and 750 cents, preserving the opening total of 12,000 after a rejected debit, a retry and a duplicate.
+Removing the parent handler in <code>route-trie</code> preserves its media child, then removing that child falls back to the API index.
+<code>scanline-codec</code> encodes 64 dark pixels as <code>ff</code> and 65 pixels of palette index one as <code>7f 40</code>.</p>
+<p>The record run completed all 61 cases in 26 seconds using the existing runner and per-program 60-second limit.
+The 61 cases cover the 60 measured outcomes and one failure-list integrity check.</p>
+<p>A second record run using the runner's default Std build reproduced <code>known-failures.txt</code> byte for byte.
+The full frontend suite exercised the list in assertion mode.</p>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code></td><td align="right">0 warnings, 0 errors</td></tr>
+<tr><td>Caldril.TypeScript.Frontend.Tests</td><td align="right">1,327/1,327</td></tr>
+<tr><td>Caldril.Compiler.Tests</td><td align="right">2,333/2,333</td></tr>
+<tr><td>RMOD fragments</td><td align="right">361/361</td></tr>
+<tr><td>Index</td><td align="right">58/58</td></tr>
+<tr><td><code>rl run vm.test --no-build</code> after <code>rl run vm.build</code></td><td align="right">8/8, including 176/176 native portable tests</td></tr>
+<tr><td><code>rl run wasm.build --test</code> (Release)</td><td align="right">176/176 portable tests</td></tr>
+</tbody>
+</table>
+<p>RMOD's 361 cases agree with the wave 9 string-slice measurement in note 34, section 14.6.
+The frontend gained one case for each of the 30 additions.</p>
+<p>All 53 compiled corpus modules produced byte-identical stdout and matching exit statuses on native and on both Debug and Release WASM.
+These include all 27 compilable additions and <code>mini-interpreter</code>, which printed its first line and exited 1 on both hosts.
+The separate Debug WASM portable test executable exceeded Node's default stack, then passed 176/176 with <code>node --stack-size=6144</code>.
+The standard Release gate passed with the default stack.</p>
+</section>
+</section>
+<section id="BRWBS5H9GW" data-kind="section">
+<h2>9. Wave 11 measurement on <code>f2833807</code></h2>
+<p><strong>74 of 90 programs match their Node reference and exit cleanly.</strong>
+All four previously recorded diagnostics reproduced exactly.
+Each of the twelve new failures stopped at compile time.
+Every program that emitted a module also matched native stdout and exit status on Release WASM, including all eighteen compilable additions.</p>
+<table>
+<thead>
+<tr><th>Cohort</th><th align="right">Programs</th><th align="right">Passed</th><th align="right">Compile failures</th><th align="right">Run or output failures</th></tr>
+</thead>
+<tbody>
+<tr><td>Previous corpus</td><td align="right">60</td><td align="right">56</td><td align="right">4</td><td align="right">0</td></tr>
+<tr><td>Wave 11 additions</td><td align="right">30</td><td align="right">18</td><td align="right">12</td><td align="right">0</td></tr>
+<tr><td><strong>Total</strong></td><td align="right"><strong>90</strong></td><td align="right"><strong>74</strong></td><td align="right"><strong>16</strong></td><td align="right"><strong>0</strong></td></tr>
+</tbody>
+</table>
+<p>The additions contain 8,500 TypeScript lines in 97 files and print 923 reference lines.
+All 30 use two to four source files.
+The record run completed the 90 cases and the failure-list check in 43 seconds with the existing runner and its 60-second per-program VM limit.
+A second record run with the default Std build finished in 27 seconds and reproduced the failure list byte for byte.</p>
+<section id="NHH9FM3TYM" data-kind="section">
+<h3>9.1 Node reference output</h3>
+<p>Node 24.22.3 ran the unmodified entry points in strip-only mode.
+A second run reproduced every checked-in byte.
+TypeScript 5.9.3 checked the projects with ES2022, NodeNext, <code>strict</code>, <code>noImplicitOverride</code> and <code>allowImportingTsExtensions</code>.
+The numeric note-length enum is a type-only import in the player.
+Its members constrain the keys of the rhythm-name table.</p>
+<p>Run <code>node --experimental-strip-types main.ts</code> in each addition.
+The three Std projects also need the reference adapter below.
+Save it as <code>std-oracle.mjs</code> in a temporary directory and add <code>--import /path/to/std-oracle.mjs</code> to the Node command.
+It resolves only the two Caldril imports.
+The VM runs the projects against the toolchain's compiled Std.</p>
+<pre><code data-lang="js">import { registerHooks } from "node:module";
+
+const source = `
+  export const Std = {
+    Math,
+    SourceMath: { hypot: values =&gt; Math.hypot(...values) },
+    Text: {
+      isAsciiHexDigit: n =&gt;
+        (n &gt;= 48 &amp;&amp; n &lt;= 57) || (n &gt;= 65 &amp;&amp; n &lt;= 70) || (n &gt;= 97 &amp;&amp; n &lt;= 102)
+    }
+  };
+  export class List {
+    #items = [];
+    add(value) { this.#items.push(value); }
+    contains(value) { return this.#items.includes(value); }
+    get(index) { return this.#items[index]; }
+    length() { return this.#items.length; }
+  }
+`;
+const url = "data:text/javascript," + encodeURIComponent(source);
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "Std" || specifier === "Std/Std") {
+      return { url, shortCircuit: true };
+    }
+    return next(specifier, context);
+  }
+});</code></pre>
+<p>The output review included the following checks.</p>
+<ul>
+<li>Enumerating all permitted cut choices independently reproduced the optima for all eight weekday radio slots, including the infeasible four-minute slot.</li>
+<li>Enumerating all permutations of eight columns gave 92 legal queen placements.
+The printed orbit histogram accounts for all 92 as one class of four and eleven classes of eight.</li>
+<li>A rejected debit stays out of the bank journal until a later batch funds it.
+Replaying the successful postings leaves 5,074, 4,341 and 585 cents across the three accounts, totaling 10,000.</li>
+<li>The harbour's six-vertex hull has area 60.5.
+Its four printed triangle areas sum to the same value.
+At the eight-metre cutoff the three qualifying soundings are collinear.</li>
+<li>Both lift policies deliver every passenger.
+The directional policy reduces total waiting from 13 ticks to seven with the same 19 ticks spent riding.</li>
+</ul>
+</section>
+<section id="EVH9QFEJG9" data-kind="section">
+<h3>9.2 First causes among the 30 additions</h3>
+<p>Missing <code>Array.entries()</code> accounts for five of the twelve new failures.
+Each row counts a program once, at its first diagnostic.
+The last column names the owning compiler area and source files relative to <code>compiler/src/csharp/Caldril.TypeScript.Frontend/</code>.</p>
+<table>
+<thead>
+<tr><th align="right">Programs</th><th>First cause</th><th>First source locations under <code>Programs/</code></th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">5</td><td>Indexed iteration with <code>array.entries()</code>. The profile library declares iteration over array values, but lacks the method yielding index/value pairs.</td><td><code>component-demand/main.ts:21</code>, <code>consignment-import/csv.ts:73</code>, <code>ensemble-parts/main.ts:59</code>, <code>queens-orbits/main.ts:62</code>, <code>std-harbour-survey/main.ts:18</code></td><td>Profile library and array lowering. <code>Library/lib.profile.d.ts</code> and <code>Lowering/Lowerer.Library.cs</code> (<code>ArrayCall</code>).</td></tr>
+<tr><td align="right">1</td><td>A plugin literal implements the interface's <code>apply</code> method. The literal-to-interface conversion rejects method-bearing targets, also seen in the earlier <code>report-plugins</code>.</td><td><code>exhibit-publisher/main.ts:79</code></td><td>Structural object lowering. <code>Lowering/Lowerer.Shapes.Literals.cs</code> (<code>ObjectLiteral</code>).</td></tr>
+<tr><td align="right">1</td><td>An empty list in a nested array literal represents the schedule with all ferry stops open. The inner literal gets no element type during lowering. The earlier <code>archive-path</code> reaches the same diagnostic through a conditional.</td><td><code>ferry-diversions/main.ts:50</code></td><td>Array literal lowering and contextual element types. <code>Lowering/Lowerer.Arrays.cs</code> (<code>ArrayLiteralType</code>).</td></tr>
+<tr><td align="right">1</td><td>In <code>Consortium&lt;T extends Copy&gt;</code>, selecting a local copy with <code>find(...) ?? available[0]</code> emits an internal diagnostic converting a shape to a class type parameter. The compiler reports the error and returns.</td><td><code>interlibrary-holds/main.ts:57</code></td><td>Generic representations and nullish joins. <code>Lowering/Lowerer.Unions.cs</code> (<code>Coerce</code>) and <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>Spreading mapped candidate columns into a generic table configuration requires converting an array of inferred objects with a callback field to <code>Column&lt;Round&gt;[]</code>. The checker accepts the TypeScript shape and the representation check rejects the conversion.</td><td><code>preference-count/main.ts:66</code></td><td>Structural representations and array spreads. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>) and <code>Lowering/CheckerTypes.Shapes.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>Passing the static method <code>Fraction.parse</code> directly to <code>map</code> reads a static method as a value. Note 38 records this implementation limit.</td><td><code>rational-mixing/main.ts:87</code></td><td>Class members and function values. <code>Lowering/Lowerer.Statics.cs</code> (<code>StaticMemberRead</code>).</td></tr>
+<tr><td align="right">1</td><td>A merge patch selects either a fresh readonly null-tag object or an existing <code>Json</code> member. The conditional has no common runtime representation for those two branches.</td><td><code>settings-patches/main.ts:14</code></td><td>Tagged unions and expression joins. <code>Lowering/CheckerTypes.Joins.cs</code> and <code>Lowering/CheckerTypes.Expressions.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>Constructing a map from <code>entries.map(p =&gt; [p.path, p] as const)</code> supplies an array of readonly pairs. Map lowering accepts inline pair literals and existing maps, and rejects this computed source.</td><td><code>site-link-audit/main.ts:63</code></td><td>Collection constructors and tuple lowering. <code>Lowering/Lowerer.Collections.cs</code> and <code>Lowering/Lowerer.Arrays.cs</code>.</td></tr>
+</tbody>
+</table>
+<p>The programs use a readonly vector for a matrix product, give the initial dynamic-programming map its full value type, check dictionary presence before converting a word count, and construct each stock movement with its concrete discriminant.
+Those choices preserve the profile's existing safety rules.</p>
+</section>
+<section id="NC5PW5H4EE" data-kind="section">
+<h3>9.3 Release build wall time for all 90 manifests</h3>
+<p>The measurement used the Release <code>caldril-compile</code> executable built from <code>f2833807</code> on Linux x86-64 on an AMD Ryzen AI 9 HX 470 with .NET SDK 10.0.404.
+Std, Prelude and Caldril.TypeScript.Runtime were prebuilt from this checkout.
+After the test runs, each manifest was compiled once, in alphabetical order, one fresh CLI process at a time.
+The working directory held the toolchain's <code>std/</code> directory.</p>
+<pre><code data-lang="sh">"$caldril-compile" compile "$manifest" --output "$scratch/$module.rmod"</code></pre>
+<p>A monotonic clock bracketed process launch through exit.
+The table includes CLI startup, reference loading, checking, lowering and any module write.
+A diagnostic row measures time to exit code 1. A built row measures time to a successful module write and exit code 0. The VM ran separately.
+These single-run measurements include host scheduling and filesystem cache effects on a shared machine.</p>
+<p>The 90 builds took <strong>127.855 s</strong> in total, with a median of <strong>1,390.5 ms</strong>.</p>
+<section id="2XAG9Y256S" data-kind="section">
+<h4>Five slowest builds</h4>
+<table>
+<thead>
+<tr><th align="right">Rank</th><th>Program</th><th>Build result</th><th align="right">Wall time (ms)</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">1</td><td><code>map-set</code></td><td>Built</td><td align="right">2761.5</td></tr>
+<tr><td align="right">2</td><td><code>colony-census</code></td><td>Built</td><td align="right">2400.1</td></tr>
+<tr><td align="right">3</td><td><code>bulletin-editions</code></td><td>Built</td><td align="right">2396.5</td></tr>
+<tr><td align="right">4</td><td><code>json-printer</code></td><td>Built</td><td align="right">2211.9</td></tr>
+<tr><td align="right">5</td><td><code>graph-search</code></td><td>Built</td><td align="right">2159.7</td></tr>
+</tbody>
+</table>
+</section>
+<section id="5B7ACFXAH0" data-kind="section">
+<h4>All builds</h4>
+<table>
+<thead>
+<tr><th>Program</th><th>Cohort</th><th>Build result</th><th align="right">Wall time (ms)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>archive-path</code></td><td>Previous 60</td><td>Diagnostic</td><td align="right">1423.7</td></tr>
+<tr><td><code>arith-parser</code></td><td>Previous 60</td><td>Built</td><td align="right">1478.1</td></tr>
+<tr><td><code>async-pipeline</code></td><td>Previous 60</td><td>Built</td><td align="right">1195.7</td></tr>
+<tr><td><code>bank-account</code></td><td>Previous 60</td><td>Built</td><td align="right">1567.6</td></tr>
+<tr><td><code>batch-translations</code></td><td>Previous 60</td><td>Built</td><td align="right">1170.0</td></tr>
+<tr><td><code>binary-search-tree</code></td><td>Previous 60</td><td>Built</td><td align="right">1468.8</td></tr>
+<tr><td><code>blocked-queens</code></td><td>Previous 60</td><td>Built</td><td align="right">1500.4</td></tr>
+<tr><td><code>branch-loans</code></td><td>Previous 60</td><td>Built</td><td align="right">1698.7</td></tr>
+<tr><td><code>bulletin-editions</code></td><td>Wave 11</td><td>Built</td><td align="right">2396.5</td></tr>
+<tr><td><code>cable-groups</code></td><td>Previous 60</td><td>Built</td><td align="right">1348.6</td></tr>
+<tr><td><code>clearing-ledger</code></td><td>Previous 60</td><td>Built</td><td align="right">1165.2</td></tr>
+<tr><td><code>cold-chain</code></td><td>Wave 11</td><td>Built</td><td align="right">1882.0</td></tr>
+<tr><td><code>colony-census</code></td><td>Wave 11</td><td>Built</td><td align="right">2400.1</td></tr>
+<tr><td><code>component-demand</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1196.4</td></tr>
+<tr><td><code>concordance</code></td><td>Previous 60</td><td>Built</td><td align="right">1307.6</td></tr>
+<tr><td><code>consignment-import</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1307.7</td></tr>
+<tr><td><code>csv-report</code></td><td>Previous 60</td><td>Built</td><td align="right">1359.8</td></tr>
+<tr><td><code>dispatch-heap</code></td><td>Previous 60</td><td>Built</td><td align="right">2023.0</td></tr>
+<tr><td><code>dynamic-programming</code></td><td>Previous 60</td><td>Built</td><td align="right">1594.2</td></tr>
+<tr><td><code>edition-ingest</code></td><td>Wave 11</td><td>Built</td><td align="right">1694.4</td></tr>
+<tr><td><code>ensemble-parts</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1537.2</td></tr>
+<tr><td><code>event-system</code></td><td>Previous 60</td><td>Built</td><td align="right">2130.0</td></tr>
+<tr><td><code>exhibit-publisher</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1905.9</td></tr>
+<tr><td><code>ferry-diversions</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1165.9</td></tr>
+<tr><td><code>field-kit</code></td><td>Previous 60</td><td>Built</td><td align="right">1728.4</td></tr>
+<tr><td><code>firing-cells</code></td><td>Previous 60</td><td>Built</td><td align="right">1648.3</td></tr>
+<tr><td><code>formula-workbook</code></td><td>Wave 11</td><td>Built</td><td align="right">1396.9</td></tr>
+<tr><td><code>fractions</code></td><td>Previous 60</td><td>Built</td><td align="right">1448.6</td></tr>
+<tr><td><code>fulfilment</code></td><td>Previous 60</td><td>Built</td><td align="right">1754.5</td></tr>
+<tr><td><code>game-of-life</code></td><td>Previous 60</td><td>Built</td><td align="right">1775.6</td></tr>
+<tr><td><code>glossary-editor</code></td><td>Wave 11</td><td>Built</td><td align="right">1967.4</td></tr>
+<tr><td><code>graph-search</code></td><td>Previous 60</td><td>Built</td><td align="right">2159.7</td></tr>
+<tr><td><code>interlibrary-holds</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1580.9</td></tr>
+<tr><td><code>inventory</code></td><td>Previous 60</td><td>Built</td><td align="right">1593.8</td></tr>
+<tr><td><code>island-survey</code></td><td>Wave 11</td><td>Built</td><td align="right">1937.7</td></tr>
+<tr><td><code>json-printer</code></td><td>Previous 60</td><td>Built</td><td align="right">2211.9</td></tr>
+<tr><td><code>kit-assembly</code></td><td>Wave 11</td><td>Built</td><td align="right">1427.7</td></tr>
+<tr><td><code>layered-ini</code></td><td>Previous 60</td><td>Built</td><td align="right">1315.1</td></tr>
+<tr><td><code>lift-dispatch</code></td><td>Wave 11</td><td>Built</td><td align="right">1916.2</td></tr>
+<tr><td><code>lift-sweep</code></td><td>Previous 60</td><td>Built</td><td align="right">1512.0</td></tr>
+<tr><td><code>linked-list</code></td><td>Previous 60</td><td>Built</td><td align="right">1893.2</td></tr>
+<tr><td><code>lru-cache</code></td><td>Previous 60</td><td>Built</td><td align="right">1267.5</td></tr>
+<tr><td><code>mail-template</code></td><td>Previous 60</td><td>Built</td><td align="right">1939.0</td></tr>
+<tr><td><code>map-set</code></td><td>Previous 60</td><td>Built</td><td align="right">2761.5</td></tr>
+<tr><td><code>markdown-lite</code></td><td>Previous 60</td><td>Built</td><td align="right">1975.2</td></tr>
+<tr><td><code>matrix</code></td><td>Previous 60</td><td>Built</td><td align="right">1962.0</td></tr>
+<tr><td><code>meter-contracts</code></td><td>Wave 11</td><td>Built</td><td align="right">1972.4</td></tr>
+<tr><td><code>mini-interpreter</code></td><td>Previous 60</td><td>Built</td><td align="right">1465.9</td></tr>
+<tr><td><code>number-formatting</code></td><td>Previous 60</td><td>Built</td><td align="right">1918.8</td></tr>
+<tr><td><code>order-projections</code></td><td>Wave 11</td><td>Built</td><td align="right">1287.3</td></tr>
+<tr><td><code>parcel-rates</code></td><td>Previous 60</td><td>Built</td><td align="right">1122.9</td></tr>
+<tr><td><code>preference-count</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">935.7</td></tr>
+<tr><td><code>press-deadlines</code></td><td>Wave 11</td><td>Built</td><td align="right">1332.9</td></tr>
+<tr><td><code>priority-queue</code></td><td>Previous 60</td><td>Built</td><td align="right">1377.2</td></tr>
+<tr><td><code>pump-calibration</code></td><td>Previous 60</td><td>Built</td><td align="right">1483.0</td></tr>
+<tr><td><code>queens-orbits</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1389.4</td></tr>
+<tr><td><code>query-tokens</code></td><td>Previous 60</td><td>Built</td><td align="right">970.8</td></tr>
+<tr><td><code>radio-lineup</code></td><td>Wave 11</td><td>Built</td><td align="right">2073.8</td></tr>
+<tr><td><code>rational-mixing</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1286.7</td></tr>
+<tr><td><code>report-plugins</code></td><td>Previous 60</td><td>Diagnostic</td><td align="right">1076.4</td></tr>
+<tr><td><code>room-overlaps</code></td><td>Previous 60</td><td>Built</td><td align="right">1538.2</td></tr>
+<tr><td><code>route-trie</code></td><td>Previous 60</td><td>Built</td><td align="right">947.7</td></tr>
+<tr><td><code>sample-window</code></td><td>Previous 60</td><td>Built</td><td align="right">941.0</td></tr>
+<tr><td><code>scanline-codec</code></td><td>Previous 60</td><td>Diagnostic</td><td align="right">1149.4</td></tr>
+<tr><td><code>score-timing</code></td><td>Previous 60</td><td>Built</td><td align="right">1563.4</td></tr>
+<tr><td><code>seat-allocation</code></td><td>Previous 60</td><td>Built</td><td align="right">820.6</td></tr>
+<tr><td><code>settings-patches</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">724.3</td></tr>
+<tr><td><code>settlement-batches</code></td><td>Wave 11</td><td>Built</td><td align="right">1166.2</td></tr>
+<tr><td><code>signal-codebook</code></td><td>Wave 11</td><td>Built</td><td align="right">1138.8</td></tr>
+<tr><td><code>site-link-audit</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">1247.0</td></tr>
+<tr><td><code>snapshot-diff</code></td><td>Previous 60</td><td>Built</td><td align="right">931.6</td></tr>
+<tr><td><code>sorting</code></td><td>Previous 60</td><td>Diagnostic</td><td align="right">684.5</td></tr>
+<tr><td><code>sparse-grid</code></td><td>Previous 60</td><td>Built</td><td align="right">810.4</td></tr>
+<tr><td><code>spelling-edits</code></td><td>Previous 60</td><td>Built</td><td align="right">864.6</td></tr>
+<tr><td><code>state-machine</code></td><td>Previous 60</td><td>Built</td><td align="right">925.4</td></tr>
+<tr><td><code>std-geometry</code></td><td>Previous 60</td><td>Built</td><td align="right">1221.1</td></tr>
+<tr><td><code>std-harbour-survey</code></td><td>Wave 11</td><td>Diagnostic</td><td align="right">696.4</td></tr>
+<tr><td><code>std-process-control</code></td><td>Wave 11</td><td>Built</td><td align="right">1253.2</td></tr>
+<tr><td><code>std-statistics</code></td><td>Previous 60</td><td>Built</td><td align="right">955.0</td></tr>
+<tr><td><code>std-swatch-book</code></td><td>Wave 11</td><td>Built</td><td align="right">932.7</td></tr>
+<tr><td><code>std-text</code></td><td>Previous 60</td><td>Built</td><td align="right">843.2</td></tr>
+<tr><td><code>stock-movements</code></td><td>Previous 60</td><td>Built</td><td align="right">850.4</td></tr>
+<tr><td><code>studio-reservations</code></td><td>Wave 11</td><td>Built</td><td align="right">1058.9</td></tr>
+<tr><td><code>sudoku</code></td><td>Previous 60</td><td>Built</td><td align="right">1681.8</td></tr>
+<tr><td><code>text-table</code></td><td>Previous 60</td><td>Built</td><td align="right">1391.5</td></tr>
+<tr><td><code>transit-fares</code></td><td>Previous 60</td><td>Built</td><td align="right">1566.4</td></tr>
+<tr><td><code>trie</code></td><td>Previous 60</td><td>Built</td><td align="right">821.6</td></tr>
+<tr><td><code>validation</code></td><td>Previous 60</td><td>Built</td><td align="right">864.3</td></tr>
+<tr><td><code>word-count</code></td><td>Previous 60</td><td>Built</td><td align="right">794.7</td></tr>
+<tr><td><code>workcell-schedule</code></td><td>Previous 60</td><td>Built</td><td align="right">686.8</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="Y6MPWCJGGE" data-kind="section">
+<h3>9.4 Verification</h3>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code> and <code>rl run compiler.build --config release</code></td><td align="right">0 warnings and 0 errors in each build</td></tr>
+<tr><td><code>ProgramCorpusTests</code> in record mode</td><td align="right">91/91 cases</td></tr>
+<tr><td>Full Caldril.TypeScript.Frontend.Tests with the recorded expectations</td><td align="right">1,405/1,405</td></tr>
+<tr><td>Caldril.Compiler.Tests</td><td align="right">2,333/2,333</td></tr>
+<tr><td>Caldril.Rmod.FragmentTests</td><td align="right">361/361</td></tr>
+<tr><td>Caldril.Index.Tests</td><td align="right">58/58</td></tr>
+<tr><td><code>rl run vm.test --no-build</code> after <code>rl run vm.build</code></td><td align="right">8/8, including 176/176 portable cases</td></tr>
+<tr><td><code>rl run wasm.build --test</code> (Release)</td><td align="right">176/176 portable cases</td></tr>
+<tr><td>Native and Release WASM corpus comparison</td><td align="right">74/74 emitted modules, byte-identical stdout and matching exit codes</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="W268SKY5M6" data-kind="section">
+<h2>10. Wave 13 measurement on <code>8ffec689</code></h2>
+<p><strong>102 of 120 programs match their Node reference and exit cleanly.</strong>
+The previous corpus is unchanged: 88 of 90 pass, and its two recorded diagnostics reproduced exactly.
+Of the 30 additions, 14 pass and 16 stop at compile time.
+No addition that compiled failed at run time or printed a wrong line.</p>
+<table>
+<thead>
+<tr><th>Cohort</th><th align="right">Programs</th><th align="right">Passed</th><th align="right">Compile failures</th><th align="right">Run or output failures</th></tr>
+</thead>
+<tbody>
+<tr><td>Previous corpus</td><td align="right">90</td><td align="right">88</td><td align="right">2</td><td align="right">0</td></tr>
+<tr><td>Wave 13 additions</td><td align="right">30</td><td align="right">14</td><td align="right">16</td><td align="right">0</td></tr>
+<tr><td><strong>Total</strong></td><td align="right"><strong>120</strong></td><td align="right"><strong>102</strong></td><td align="right"><strong>18</strong></td><td align="right"><strong>0</strong></td></tr>
+</tbody>
+</table>
+<p>The additions contain 11,514 TypeScript lines in 91 files and print 1,298 reference lines.
+Each has 263 to 600 lines and prints 27 to 60 lines.
+The record run completed the 120 cases and the failure-list check in under two minutes.</p>
+<p>The 14 additions that pass: <code>access-policies</code>, <code>big-decimal</code>, <code>bit-fields</code>, <code>clock-cache</code>, <code>doc-layout</code>, <code>event-ledger</code>, <code>line-diff</code>, <code>md-table-format</code>, <code>meadow-ecosystem</code>, <code>pratt-calc</code>, <code>std-orbit-table</code>, <code>std-tone-analysis</code>, <code>traffic-junction</code> and <code>unicode-wrap</code>.</p>
+<section id="AXKDTGT1GJ" data-kind="section">
+<h3>10.1 Node reference output</h3>
+<p>Node 24.22.3 ran the unmodified entry points with <code>node --experimental-strip-types main.ts</code>, so no addition uses an enum or a parameter property.
+A second run reproduced every checked-in byte.
+TypeScript 5.9.3 accepted every project with ES2022, NodeNext, <code>strict</code>, <code>noImplicitOverride</code>, <code>useUnknownInCatchVariables</code>, <code>allowImportingTsExtensions</code>, <code>erasableSyntaxOnly</code> and <code>verbatimModuleSyntax</code>.
+A pass over the checker's types found no non-boolean condition, <code>&amp;&amp;</code> or <code>||</code> operand, loose equality, <code>any</code>, <code>for…in</code> or regular expression in the additions.</p>
+<p>The three Std projects ran under Node with the adapter of section 9.1, extended by the Std members they add.
+<code>Std.Text</code> gains <code>isAsciiUpper</code>, <code>isAsciiLower</code>, <code>isAsciiAlpha</code>, <code>isAsciiDigit</code>, <code>isAsciiAlnum</code> and <code>isAsciiWhitespace</code> (space, tab, line feed and carriage return, as <code>std/text.caldril</code> defines it).
+<code>std-orbit-table</code> and <code>std-tone-analysis</code> pass on the VM against the toolchain's compiled Std, so the adapter's <code>Math</code> and <code>hypot</code> agree with Std for every printed digit.</p>
+<p>The output review included the following checks.</p>
+<ul>
+<li>The stack machine prints 10! = 3,628,800, the first twelve Fibonacci numbers and gcd(1071, 462) = 21. Truncating division gives −7 / 2 = −3 with remainder −1.</li>
+<li>The big-number program prints 2^200, 30!, F(100) = 354,224,848,179,261,915,075 and the first 40 decimals of √2.
+The digits of 100! sum to 648.</li>
+<li>CRC-32 of "The quick brown fox jumps over the lazy dog" is <code>414fa339</code>, and of "a" is <code>e8b7be43</code>.</li>
+<li>The ledger's two accounts replay to 86.20 and 0.00, which the subscribed read model matches.
+Three transfers leave 86.20 in the bank.</li>
+<li>The textbook reference string faults 15 times under FIFO, 12 under LRU and 9 under the optimal policy with three frames.
+FIFO faults 9 times with three frames and 10 with four.</li>
+<li>Every concurrency level of the job runner gives the same results digest, and 32 sequential ticks fall to 15 at concurrency eight.</li>
+<li>Halley's comet sweeps 6.7461 au² in two years both near the Sun and far from it.</li>
+</ul>
+<p>Four additions were corrected where the compiler's diagnostics named a written profile rule that the program broke.
+These are not gaps (section 1.1).</p>
+<ul>
+<li><code>grid-astar</code> and <code>undo-buffer</code> each imported a class with a plain import and used it only as a type.
+The bindings gained <code>type</code>.</li>
+<li><code>unit-measures</code> declared its brand with <code>declare const … : unique symbol</code>.
+<code>declare</code> on a value is outside the profile, so the brand is now a named member of the intersection.</li>
+<li><code>di-container</code> kept its instances as <code>unknown</code> and read them back with <code>as T</code>, and found disposable services with a type predicate on <code>unknown</code> and <code>"dispose" in value</code>.
+The profile refuses all three on <code>unknown</code> (03-profile.html section 11).
+The container now keeps each token's registrations and instances in the token, typed by its parameter, and services are registered as disposable explicitly.
+Its output did not change.</li>
+</ul>
+</section>
+<section id="53W83QB476" data-kind="section">
+<h3>10.2 First causes among the 30 additions</h3>
+<p>The missing <code>ReadonlyMap</code> and <code>ReadonlySet</code> declarations stop four of the sixteen failing additions.
+Each row counts a program once, at its first diagnostic, except <code>result-option</code>, which is counted under the cause of that diagnostic.
+The last column names the owning compiler area and source files relative to <code>compiler/src/csharp/Caldril.TypeScript.Frontend/</code>.</p>
+<table>
+<thead>
+<tr><th align="right">Programs</th><th>First cause</th><th>First source locations under <code>Programs/</code></th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">4</td><td><code>ReadonlyMap</code> and <code>ReadonlySet</code> are not declared. The profile library declares <code>Map</code>, <code>Set</code> and <code>ReadonlyArray</code> only, so a read-only view of a collection in a signature or field is an unknown name. In <code>result-option</code> the missing name leaves <code>lookup(map: ReadonlyMap&lt;K, V&gt;, key)</code> uninferred, and its recorded diagnostic is the resulting <code>Option&lt;unknown&gt;</code> argument. <code>query-engine</code> also uses <code>ReadonlyMap</code>.</td><td><code>build-order/graph.ts:31</code>, <code>stack-vm/instructions.ts:34</code>, <code>grid-astar/grid.ts:108</code>, <code>result-option/main.ts:29</code> (from <code>option.ts:77</code>)</td><td>Profile library and collection views. <code>Library/lib.profile.d.ts</code>, <code>Library/CollectionSymbols.cs</code> and <code>Lowering/Lowerer.Collections.cs</code>.</td></tr>
+<tr><td align="right">2</td><td>A function named <code>main</code>. Both async programs wrap their body in <code>async function main()</code> and end with <code>await main()</code>. The name is reserved for the script's entry point.</td><td><code>job-runner/main.ts:44</code>, <code>retry-policies/main.ts:43</code></td><td>Function declarations and the module initializer. <code>Lowering/Lowerer.Functions.cs</code> and <code>Lowering/Lowerer.Generics.cs</code> (the two <code>'main'</code> refusals).</td></tr>
+<tr><td align="right">2</td><td>The type argument of a generic call is not inferred from the type its result flows into. <code>tellers.map(t =&gt; ({ …, current: null }))</code> assigned to a <code>Teller[]</code> field infers the literal's own type, and <code>members.map(() =&gt; [])</code> initializing a <code>number[][]</code> infers <code>never[]</code>. TypeScript infers <code>Teller</code> and <code>number[]</code> from the target. The representation check then refuses the array view.</td><td><code>bank-queue/branch.ts:50</code>, <code>call-graph-scc/main.ts:144</code></td><td>Checker inference from the contextual return type. <code>Checking/Checker.Inference.cs</code>, <code>Checking/Checker.Contextual.cs</code> and <code>Checking/Checker.CallResolution.cs</code>. The follow-on refusal is in <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>).</td></tr>
+<tr><td align="right">1</td><td>An array of object literals with writable members is passed where <code>readonly Field[]</code> is expected, and <code>Field</code> declares the same members <code>readonly</code>. The two are different shapes, and the VM array keeps its element type.</td><td><code>toy-typecheck/checker.ts:168</code></td><td>Structural representations and array views. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>) and <code>Lowering/CheckerTypes.Shapes.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A factory <code>() =&gt; new MemoryLogger(…)</code> is registered where <code>Factory&lt;Logger&gt;</code> is expected. The function returns a class instance and the target type returns the interface it implements, which needs a conversion of the result.</td><td><code>di-container/main.ts:24</code></td><td>Function values and result variance. <code>Lowering/CheckerTypes.FunctionVariance.cs</code> and <code>Lowering/Lowerer.FunctionVariance.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A generic subclass reads a field it inherits from its generic base: <code>this.entries.get(key)</code> in <code>AgeingLfuCache&lt;K, V&gt; extends LfuCache&lt;K, V&gt;</code>. The base's <code>Map&lt;K, Entry&lt;K, V&gt;&gt;</code> and the subclass's view of it have different representations, although they print alike.</td><td><code>lfu-cache/main.ts:191</code></td><td>Generic bases and representations. <code>Lowering/Lowerer.Unions.cs</code> (<code>Coerce</code>), <code>Lowering/Lowerer.GenericBases.cs</code> and <code>Lowering/CheckerTypes.GenericBases.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A spread of a value of a tagged union, <code>{ ...selection, label }</code>, is returned as that union. The spread's type is a union of two object types, and no conversion to the declared union exists.</td><td><code>query-engine/parser.ts:178</code></td><td>Tagged unions and object spread. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>), <code>Lowering/CheckerTypes.Unions.cs</code> and <code>Lowering/Lowerer.Shapes.Literals.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A generic function of the program takes a Std <code>List&lt;T&gt;</code>: <code>toArray&lt;T&gt;(list: List&lt;T&gt;)</code> called with a <code>List&lt;Token&gt;</code>. The argument is treated as a conversion between two Caldril classes named <code>List</code>.</td><td><code>std-token-scan/main.ts:26</code></td><td>Linked Caldril generics. <code>Lowering/Lowerer.Caldril.cs</code> (the Caldril class conversion), <code>Profiling/Values.Instances.cs</code> and <code>Lowering/TsType.Caldril.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An object type has a member whose type indexes a type parameter by another: <code>payloads: Events[K][]</code> with <code>K extends keyof Events</code>. The emitter's own fields, <code>Map&lt;keyof Events, …&gt;</code>, and its parameters of type <code>Listener&lt;Events[K]&gt;</code> are refused next.</td><td><code>typed-emitter/emitter.ts:114</code></td><td>Indexed access and <code>keyof</code> over type parameters. <code>Lowering/Lowerer.Shapes.cs</code> (<code>RefuseView</code>), <code>Lowering/TsType.Generics.cs</code> and <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An interface declares an optional method, <code>merge?(next: Command): Command | undefined</code>, which only one implementing class supplies.</td><td><code>undo-buffer/commands.ts:49</code></td><td>Shapes and class views. <code>Lowering/ShapeRules.cs</code> and <code>Lowering/CheckerTypes.ClassViews.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A branded number, <code>number &amp; { readonly __dimension: D }</code>, is a return type, and then a parameter type in 32 places. An intersection of a primitive and an object type has no representation.</td><td><code>unit-measures/quantity.ts:18</code></td><td>Type lowering and function signatures. <code>Lowering/Lowerer.Functions.cs</code> (<code>ReturnType</code>) and <code>Lowering/CheckerTypes.Representations.cs</code>.</td></tr>
+</tbody>
+</table>
+<p>Later diagnostics in the same programs name further gaps.
+They are not first causes and are listed for the wave that takes the rows above.</p>
+<ul>
+<li><code>job-runner</code>: <code>Promise.all(chunk.map(…))</code> in a generic function is an internal error, "this array helper needs a template" (<code>runner.ts:93</code>).</li>
+<li><code>retry-policies</code>: <code>await retry(…)</code> of a generic async function is an internal error, "an await whose type is not its promise's result" (<code>main.ts:26</code>).</li>
+<li><code>unit-measures</code>: <code>error instanceof u.ParseError</code>, a class named through a namespace import, is refused (<code>main.ts:83</code>), and so is storing a generic function whose type parameter has a constraint (<code>units.ts:62</code>).</li>
+<li><code>di-container</code>: a class method <code>resolve&lt;T&gt;(target: Token&lt;T&gt;)</code> implementing an interface method whose parameter has another name is refused as a different method type (<code>container.ts:141</code>).
+A token of <code>{ send(to: string): string }</code> does not convert to one of <code>{ send: (to: string) =&gt; string }</code> (<code>main.ts:78</code>).</li>
+<li><code>build-order</code>, <code>call-graph-scc</code>, <code>query-engine</code>: a <code>T[][]</code> is not viewed as <code>readonly (readonly T[])[]</code>.</li>
+<li><code>result-option</code>: <code>() =&gt; { throw … }</code> of type <code>() =&gt; never</code> does not convert to <code>() =&gt; number</code> (<code>main.ts:52</code>), and a <code>Result</code> built from a literal error does not enter <code>Result&lt;T, FieldError&gt;</code> (<code>parsing.ts:48</code>).</li>
+</ul>
+</section>
+<section id="D4YFRCY0DS" data-kind="section">
+<h3>10.3 Verification</h3>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code>, <code>rl run package.build</code>, <code>rl run wasm.build</code></td><td align="right">exit 0 each</td></tr>
+<tr><td><code>rl run vm.build --target caldril-run</code> (the Debug native VM the runner starts)</td><td align="right">exit 0</td></tr>
+<tr><td><code>ProgramCorpusTests</code> in record mode, <code>RILL_TS_STD_DIR</code> at <code>bin/wasm/std</code></td><td align="right">121/121 cases</td></tr>
+<tr><td><code>ProgramCorpusTests</code> with the recorded expectations</td><td align="right">121/121 cases</td></tr>
+<tr><td>Node 24.22.3 strip-only, two runs of each addition</td><td align="right">30/30 byte-identical</td></tr>
+<tr><td>TypeScript 5.9.3 over each addition</td><td align="right">30/30 without diagnostics</td></tr>
+</tbody>
+</table>
+<p>The measurement changed no compiler, runtime library or VM source.
+The WASM parity run and the Release build times of section 9.3 were not repeated for this cohort.</p>
+</section>
+</section>
+<section id="CHW082PVQZ" data-kind="section">
+<h2>11. Wave 15 measurement on <code>0df05318</code></h2>
+<p><strong>116 of 150 programs match their Node reference and exit cleanly.</strong>
+The previous corpus is at 114 of 120: <code>undo-buffer</code> was corrected (section 11.1), and the other six recorded diagnostics reproduced exactly.
+Of the 30 additions, 2 pass, 27 stop at compile time and 1 traps at run time.
+No addition printed a wrong line.</p>
+<table>
+<thead>
+<tr><th>Cohort</th><th align="right">Programs</th><th align="right">Passed</th><th align="right">Compile failures</th><th align="right">Run or output failures</th></tr>
+</thead>
+<tbody>
+<tr><td>Previous corpus</td><td align="right">120</td><td align="right">114</td><td align="right">6</td><td align="right">0</td></tr>
+<tr><td>Wave 15 additions</td><td align="right">30</td><td align="right">2</td><td align="right">27</td><td align="right">1</td></tr>
+<tr><td><strong>Total</strong></td><td align="right"><strong>150</strong></td><td align="right"><strong>116</strong></td><td align="right"><strong>33</strong></td><td align="right"><strong>1</strong></td></tr>
+</tbody>
+</table>
+<p>The two additions that pass: <code>calendar-cron</code> and <code>datalog-rules</code>.</p>
+<p>One construct stops 14 of the 28 failing additions: a value of type <code>never</code>, as the exhaustiveness check of a <code>switch</code> over a tagged union writes it.
+With only that construct rewritten in throw-away copies, 15 of the 30 additions pass, and 19 with one more rewrite each (section 11.5).
+The measurement changed no compiler, runtime library or VM source.</p>
+<section id="KTX23CTKXV" data-kind="section">
+<h3>11.1 The correction to <code>undo-buffer</code></h3>
+<p><code>undo-buffer</code> trapped <code>InvalidArray</code> at run time.
+<code>editor.ts</code> called <code>pop()</code> on an empty undo or redo stack and tested the result for <code>undefined</code>.
+Under the profile <code>pop()</code> on an empty array traps (Q2; 14, item 16), so this was the program's error.
+<code>undo()</code> and <code>redo()</code> now return when their stack is empty, then read the last command and pop it.
+Node prints the same 56 lines, and the program passes.</p>
+<p>Every program of the corpus was then run under Node with <code>pop()</code> and <code>shift()</code> instrumented to report a call on an empty array.
+No other program makes one.
+This covers 148 programs directly; <code>std-geometry</code> and <code>std-statistics</code> use Std members the Node adapter lacks, and pass on the VM, where such a call would trap.
+Seven sites in five passing programs call <code>pop()</code> or <code>shift()</code> and then test the result for <code>undefined</code>: <code>call-graph-scc/main.ts:117</code> and <code>:169</code>, <code>traffic-junction/main.ts:177</code>, <code>build-order/graph.ts:95</code> and <code>:176</code>, <code>clock-cache/policies.ts:117</code> and <code>grid-astar/search.ts:44</code> (a heap class's own <code>pop</code>).
+Each tests the length first.
+The <code>undefined</code> test is there because TypeScript's library types the result <code>T | undefined</code>, and it is never true.
+These programs were not changed.</p>
+</section>
+<section id="8EV4E3RQEE" data-kind="section">
+<h3>11.2 The additions</h3>
+<p>The 30 new projects avoid the domains of the first 120.
+They are harder than the wave 13 cohort: each has 4 to 6 source files and 493 to 698 lines, and prints 35 to 59 lines.
+Together they hold 19,334 TypeScript lines in 149 files and print 1,450 reference lines.
+Three are async programs and three import Caldril Std.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">TS files</th><th align="right">TS lines</th><th align="right">Output lines</th><th>What its output checks</th></tr>
+</thead>
+<tbody>
+<tr><td><code>regex-engine</code></td><td align="right">5</td><td align="right">698</td><td align="right">53</td><td>A regular-expression engine without <code>RegExp</code>: eleven patterns are parsed to a tagged tree and compiled to a Thompson NFA. Full matches, leftmost-longest searches and find-all print their positions, a pathological pattern stays within states × length visits, and twelve malformed patterns report their offset.</td></tr>
+<tr><td><code>parser-combinators</code></td><td align="right">4</td><td align="right">697</td><td align="right">47</td><td>A generic <code>Parser&lt;T&gt;</code> library (map, pairs as tuples, alternatives, many, sepBy, optional, lazy) parses a nested configuration language into a typed tree. Path queries, a canonical layout that re-reads unchanged, and ten malformed files with line, column and the expected set are printed.</td></tr>
+<tr><td><code>symbolic-diff</code></td><td align="right">6</td><td align="right">697</td><td align="right">58</td><td>Eleven expressions are parsed, simplified to a fixed point and differentiated, and each derivative is printed with minimal parentheses and checked against a central difference. Higher derivatives, nine syntax errors with offsets and four evaluation errors follow.</td></tr>
+<tr><td><code>ir-optimizer</code></td><td align="right">6</td><td align="right">693</td><td align="right">54</td><td>Three functions in a three-address IR are parsed and listed with their dominators. Constant propagation, folding, copy propagation and dead-code and unreachable-block removal run to a fixed point, and an interpreter shows the original and the optimized function give the same results, including the same division by zero.</td></tr>
+<tr><td><code>datalog-rules</code></td><td align="right">5</td><td align="right">577</td><td align="right">47</td><td>Three Datalog programs are checked for safety, stratified and evaluated semi-naively, with the new facts of each iteration. Twenty-one queries print sorted bindings across three strata of negation, and twelve refused programs name unbound variables, negative cycles and syntax errors by line.</td></tr>
+<tr><td><code>btree-index</code></td><td align="right">5</td><td align="right">697</td><td align="right">38</td><td>A generic B-tree with a comparator prints its shape through splits, borrows, merges and a root collapse. Seven generated scenarios at five degrees over number, word and composite keys are compared with a sorted-array model step by step and validated, and a key mutated in place is detected.</td></tr>
+<tr><td><code>rope-text</code></td><td align="right">4</td><td align="right">614</td><td align="right">50</td><td>A rope of abstract nodes with leaf and concatenation subclasses is edited beside a plain string, with the leaves each version shares with the one before. Nine out-of-range edits raise an error with position and limit, and rebalancing takes a depth of 28 to 5 reusing every leaf.</td></tr>
+<tr><td><code>persistent-map</code></td><td align="right">4</td><td align="right">605</td><td align="right">51</td><td>A hash array mapped trie keeps 25 versions valid and reports the nodes they share. Three generated runs agree with <code>Map</code>, three build orders give one fingerprint, forced hash collisions fill and collapse collision nodes, and an undo history on persistent stacks refuses to pass either end.</td></tr>
+<tr><td><code>segment-monoids</code></td><td align="right">5</td><td align="right">697</td><td align="right">46</td><td>Segment trees, a lazy-propagation tree, a Fenwick tree and a sparse table are generic over monoid interfaces. Eight monoids pass their laws and two non-monoids fail a counted number of times, sixteen generated runs agree with a plain scan, and ranges that do not fit raise an error.</td></tr>
+<tr><td><code>lazy-seq</code></td><td align="right">5</td><td align="right">597</td><td align="right">46</td><td>A lazy sequence built from closures counts the elements it pulls: none when a pipeline is built, nine for five even squares. Primes, Collatz lengths and Fibonacci numbers print known values, and a log pipeline rejects malformed lines and reports levels, bursts and timings.</td></tr>
+<tr><td><code>chess-perft</code></td><td align="right">6</td><td align="right">686</td><td align="right">45</td><td>A chess move generator reproduces the published perft counts for four positions (8,902 at depth 3 from the start) with captures, en passant, castles, promotions and checks. Seven played lines print the resulting FEN and status, and nine malformed FENs report their offset.</td></tr>
+<tr><td><code>max-flow</code></td><td align="right">5</td><td align="right">549</td><td align="right">41</td><td>Dinic's algorithm on a network generic over its node labels prints per-edge flows, a minimum cut equal to the flow and a conservation audit. Bipartite matching, a cheapest assignment, a transport problem by min-cost flow and project selection follow, and six invalid networks are refused.</td></tr>
+<tr><td><code>csp-solver</code></td><td align="right">4</td><td align="right">633</td><td align="right">39</td><td>A generic finite-domain solver with AC-3, minimum remaining values and forward checking colours Australia, solves four cryptarithms and a race puzzle, and counts queens placements for N from 3 to 8. A table compares five strategies by nodes, and every solution is re-checked.</td></tr>
+<tr><td><code>lsm-store</code></td><td align="right">6</td><td align="right">689</td><td align="right">35</td><td>A write-ahead log, a memtable and tiered sorted runs with Bloom filters and sparse indexes take a seeded workload of 360 operations beside a <code>Map</code> model. Flushes, compactions, read sources and Bloom statistics are printed, recovery replays the log, and a torn or damaged log line is reported.</td></tr>
+<tr><td><code>crdt-replicas</code></td><td align="right">6</td><td align="right">691</td><td align="right">50</td><td>Three replicas share a cart built from counters, a last-writer-wins register, an observed-remove set and a map of them, behind a self-constrained merge interface. Late, repeated and concurrent messages are classified by vector clock, the replicas converge, and the merge laws hold on samples where three wrong rules fail.</td></tr>
+<tr><td><code>mini-vcs</code></td><td align="right">5</td><td align="right">694</td><td align="right">36</td><td>A content-addressed store of blobs, trees and commits builds nested trees from path maps. Ten commits on four branches exercise a tree diff, the merge base, fast-forward and three-way merges with four kinds of conflict, a detached checkout, and typed errors for unknown refs and bad paths.</td></tr>
+<tr><td><code>term-emulator</code></td><td align="right">4</td><td align="right">650</td><td align="right">46</td><td>A state-machine parser applies VT100-style sequences to a grid of cells: deferred wrap, tabs, cursor moves, erasing, attributes on a parallel line, and a scroll region with insert and delete line. A stream gives the same screen at every two-way split, and nine malformed sequences are reported by offset.</td></tr>
+<tr><td><code>wire-protocol</code></td><td align="right">5</td><td align="right">693</td><td align="right">40</td><td>Byte readers and writers round-trip integers, varints, zig-zag values and hand-coded UTF-8. Six messages of four kinds are framed with a length and a Fletcher checksum and hex-dumped, a stream decoder yields the same events at any chunking, and each kind of damaged frame raises its own error.</td></tr>
+<tr><td><code>payroll-run</code></td><td align="right">6</td><td align="right">639</td><td align="right">54</td><td>An abstract employee with four subclasses is paid over three periods in integer cents, with progressive tax and four kinds of deduction under year-to-date caps. Payslips and summary rows are printed, the company books equal the sum of the payslips, and invalid entries are rejected.</td></tr>
+<tr><td><code>cart-promotions</code></td><td align="right">5</td><td align="right">560</td><td align="right">43</td><td>Six kinds of promotion run in stages over a cart, and every subset of the exclusive ones is tried. Discounts are shared back to the lines by largest remainder so that lines, promotions, tax and total reconcile, and unknown, expired and unmet coupons give typed errors.</td></tr>
+<tr><td><code>calendar-cron</code></td><td align="right">4</td><td align="right">696</td><td align="right">56</td><td>A proleptic Gregorian calendar reproduces known weekdays and ISO weeks and round-trips 2,351 sampled days. A five-field cron parser expands lists, ranges, steps and names, and next fire times cover a leap-day schedule across 2100, month ends and the day-of-month-or-weekday rule; ten parse errors name field and column.</td></tr>
+<tr><td><code>semver-resolver</code></td><td align="right">5</td><td align="right">685</td><td align="right">53</td><td>Versions parse and sort by the SemVer precedence rules, and ranges reduce to comparator sets tested against eleven versions. A backtracking resolver over 18 published versions prints a resolution with its tries and take-backs, and explains a conflict by its requirement chains.</td></tr>
+<tr><td><code>reactive-cells</code></td><td align="right">4</td><td align="right">629</td><td align="right">53</td><td>Signals, lazy cached computed cells and effects share a tracking context. Run counts show a diamond recomputing once, a batch running its effect once, an unused branch dropped, equal writes suppressed and a cycle raised with its path; an order form prints which of 13 nodes ran at each of 12 steps.</td></tr>
+<tr><td><code>search-index</code></td><td align="right">6</td><td align="right">639</td><td align="right">54</td><td>Twelve documents are tokenized and stemmed into a positional inverted index. Queries with AND, OR, NOT, parentheses, phrases and prefixes print their parse tree, hits scored by BM25 and TF-IDF, and a snippet with matches marked; ten syntax errors carry positions.</td></tr>
+<tr><td><code>saga-orchestrator</code></td><td align="right">5</td><td align="right">685</td><td align="right">55</td><td>An async saga runs five order steps against simulated services with scripted timeouts and outages on a simulated clock. Audit logs show retries with backoff, compensation in reverse, a step that cannot be undone and a failed refund; five independent sagas are joined with <code>Promise.all</code> and reported in input order.</td></tr>
+<tr><td><code>feed-aggregator</code></td><td align="right">6</td><td align="right">697</td><td align="right">48</td><td>Seven simulated async sources are fetched through <code>Promise.all</code> under request and time budgets, with each failure captured as a result. A heap-based merge by timestamp and de-duplication give 26 unique items of 30, a sequential fetch gives the same digest, and a generic retry wrapper prints its attempts.</td></tr>
+<tr><td><code>async-migrations</code></td><td align="right">5</td><td align="right">695</td><td align="right">59</td><td>An async migration runner sorts and validates six migrations and refuses gaps, duplicates and forward dependencies. A run that fails part-way undoes its completed steps in reverse and frees its lock, later runs migrate and roll back, and the history refuses an edited description by checksum.</td></tr>
+<tr><td><code>std-curve-fit</code></td><td align="right">4</td><td align="right">523</td><td align="right">40</td><td>Gaussian elimination with partial pivoting and normal-equation fits over Std lists and math recover a cubic exactly, a thrown ball's g, a half-life and Kepler's exponent. R-squared and standard errors compare models, and singular or underdetermined fits are named.</td></tr>
+<tr><td><code>std-sky-angles</code></td><td align="right">4</td><td align="right">493</td><td align="right">56</td><td>Std trigonometry gives haversine distances, bearings, waypoints, midpoints and cross-track distances between cities, checked against a quarter of the equator and symmetric routes. Positions round-trip through degrees-and-minutes text, and noon elevation and day length are tabulated for six latitudes.</td></tr>
+<tr><td><code>std-text-metrics</code></td><td align="right">5</td><td align="right">536</td><td align="right">57</td><td>Std's ASCII predicates classify three paragraphs and three edge texts into runs that rejoin to the text. Sentences, words and syllable estimates feed Flesch and SMOG scores computed with Std math, letter entropy is printed, and two checksums reproduce known vectors.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="J53EWMHS6V" data-kind="section">
+<h3>11.3 How the additions were written and checked</h3>
+<p>The programs were written as section 1.1 describes, by authors who did not run the compiler on them and were told to keep the profile's permanent rules and to ignore what is not built yet.
+The constructs asked for were those a working programmer uses: generic containers with constraints, class hierarchies with abstract members, tagged unions with exhaustive switches, closures, <code>Map</code> and <code>Set</code>, string processing, async pipelines, custom error classes, readonly data and tuple results.</p>
+<p>Node 24.22.3 ran the unmodified entry points with <code>node --experimental-strip-types main.ts</code>, so no addition uses an enum or a parameter property.
+A second run reproduced every checked-in byte.
+TypeScript 5.9.3 accepted every project with the options of section 10.1.
+A pass over the checker's types found no non-boolean condition, <code>&amp;&amp;</code> or <code>||</code> operand, loose equality, <code>any</code>, <code>for…in</code> or regular expression.
+The three Std projects ran under Node with the adapter of section 10.1, unchanged: they use <code>Std.Math</code>, the ASCII predicates of <code>Std.Text</code>, and <code>List</code> with <code>add</code>, <code>get</code>, <code>set</code> and <code>length</code>.</p>
+<p>Each author reviewed the output line by line and checked it independently.
+Among the checks:</p>
+<ul>
+<li>The chess perft counts equal the published tables for four positions, 8,902 leaves at depth 3 from the start position among them.</li>
+<li>FNV-1a of "a" and "foobar", Fletcher-16 of "abcde" and Adler-32 of "Wikipedia" print their published values in four programs.</li>
+<li>The calendar agrees with JavaScript's <code>Date</code> on every 13th day of the years 1 to 2400, and on the ISO week of 60,001 consecutive days.</li>
+<li>The regular-expression engine agrees with <code>RegExp</code> on 16 patterns over 400 generated strings each.</li>
+<li>Brute force over all assignments reproduces the cryptarithm solution sets, the queens counts, the minimum cuts, the cheapest assignments and the cart totals.</li>
+<li>A separate QR least-squares script reproduces every fitted coefficient, and a 3-D vector script every great-circle figure.</li>
+</ul>
+<p>Two additions were corrected where the compiler's diagnostic named a permanent written rule that the program broke.
+These are correct refusals, not gaps (section 1.1).
+Neither output changed.</p>
+<ul>
+<li><code>segment-monoids</code> passed one equality function typed over <code>number | string</code> where a function over <code>number</code>, and elsewhere over <code>string</code>, is expected.
+A function value is stored as another function type only when each argument enters it unchanged, and a number entering a union does not (03-profile.html section 10, Function values).
+The program now has one function for each type.</li>
+<li><code>search-index</code> built an array of object literals with writable members and returned it as a writable <code>Hit[]</code>, where <code>Hit</code> declares the members <code>readonly</code>.
+A writable array keeps the writability of its element fields (03-profile.html section 3).
+The array is now declared <code>Hit[]</code> where it is built.</li>
+</ul>
+</section>
+<section id="RN6528ZEED" data-kind="section">
+<h3>11.4 First causes among the 30 additions</h3>
+<p>Each row counts a program once, at its recorded first diagnostic.
+The last column names the owning compiler area and source files relative to <code>compiler/src/csharp/Caldril.TypeScript.Frontend/</code>.
+Every row is a compiler gap to build.
+No remaining first cause is a correct refusal under a permanent written rule: the two that were are corrected (section 11.3).
+Two rows also raise a question for the owner (section 11.6).</p>
+<table>
+<thead>
+<tr><th align="right">Programs</th><th>First cause</th><th>First source locations under <code>Programs/</code></th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">10</td><td>A local variable declared <code>never</code>. The <code>default</code> clause of an exhaustive <code>switch</code> over a tagged union reads <code>const unreachable: never = value; return unreachable;</code>. The declaration is refused: "does not support this type annotation yet".</td><td><code>chess-perft/board.ts:119</code>, <code>lsm-store/wal.ts:31</code>, <code>mini-vcs/main.ts:39</code>, <code>payroll-run/deductions.ts:65</code>, <code>rope-text/script.ts:31</code>, <code>search-index/query.ts:207</code>, <code>semver-resolver/main.ts:72</code>, <code>std-sky-angles/main.ts:152</code>, <code>term-emulator/parser.ts:109</code>, <code>wire-protocol/main.ts:48</code></td><td>Values of type <code>never</code>. <code>Lowering/Lowerer.Statements.cs</code> (the declaration's annotation) and <code>Lowering/CheckerTypes.cs</code> (<code>TranslateInSignature</code>, which gives a <code>never</code> result the representation of <code>void</code>).</td></tr>
+<tr><td align="right">4</td><td><code>return unreachable(value)</code>, where <code>unreachable(value: never): never</code> throws. The call's result is read as <code>void</code>, and the diagnostic says so: "does not support returning a value of type 'void' yet". The same root as the row above.</td><td><code>feed-aggregator/sources.ts:50</code>, <code>ir-optimizer/ir.ts:66</code>, <code>regex-engine/ast.ts:100</code>, <code>symbolic-diff/expr.ts:58</code></td><td>Values of type <code>never</code>. <code>Lowering/CheckerTypes.Check.cs</code> (the return check; <code>Lowering/CheckerTypes.Async.cs</code> holds the same check for async functions).</td></tr>
+<tr><td align="right">4</td><td>An array is not viewed at another element type. Four forms: a fresh spread of a map's values, <code>[...this.tables.values()]</code>, returned as <code>TableView[]</code>, where the class <code>Table</code> implements <code>TableView</code>; an array of object literals returned as <code>readonly PricedLine[]</code>, whose members are readonly and include a <code>ReadonlyArray</code>; a <code>number[]</code> passed where <code>ReadonlyArray&lt;number | string&gt;</code> is expected; a <code>[number, number][]</code> passed where <code>readonly (readonly [number, number])[]</code> is expected.</td><td><code>async-migrations/database.ts:162</code>, <code>cart-promotions/engine.ts:137</code>, <code>lazy-seq/main.ts:8</code>, <code>std-curve-fit/main.ts:106</code></td><td>Array views and fresh array literals. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>) and <code>Lowering/CheckerTypes.Shapes.cs</code>; for the fresh spread, <code>Lowering/Lowerer.Arrays.cs</code>.</td></tr>
+<tr><td align="right">2</td><td>An instance of a generic class used as an interface it implements: <code>this.runtime.track(this)</code> in <code>Signal&lt;T&gt; implements Source</code>, and a <code>PairMonoid&lt;number, number&gt;</code> passed as <code>Monoid&lt;[number, number]&gt;</code>. The profile lists this as refused for now (03-profile.html section 11, Generic interfaces and aliases).</td><td><code>reactive-cells/cells.ts:26</code>, <code>segment-monoids/main.ts:37</code></td><td>Class views of class templates. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>), <code>Lowering/CheckerTypes.ClassViews.cs</code> and <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An object spread, <code>{ ...report, digest }</code>, where <code>report</code> has a member of type <code>Record&lt;Counter, number&gt;</code> and the result's member is <code>Readonly&lt;Record&lt;Counter, number&gt;&gt;</code>.</td><td><code>btree-index/scenario.ts:124</code></td><td>Object spread into a shape. <code>Lowering/Lowerer.Shapes.Literals.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A value of a type parameter at a union constraint in a template literal: <code>${this.value}</code> in <code>LwwRegister&lt;V extends string | number | boolean&gt;</code>. The profile lists this as refused for now (03-profile.html section 11, A type parameter at its constraint).</td><td><code>crdt-replicas/crdt.ts:158</code></td><td>Text of generic values. <code>Lowering/Lowerer.ObjectText.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>In a generic class <code>Solver&lt;V, D&gt;</code>, a loop over <code>this.domains.get(variable) ?? []</code> reads elements of the class's type parameter <code>D</code>. The diagnostic is internal and names representation types, not source types: "converting a value of type 'Object | null' to type 'ClassTypeParameter'". Wave 11's <code>interlibrary-holds</code> met the same refusal.</td><td><code>csp-solver/solver.ts:93</code></td><td>Generic representations and nullish joins. <code>Lowering/Lowerer.Library.cs</code> (the conversion's refusal), <code>Lowering/Lowerer.Unions.cs</code> (<code>Coerce</code>) and <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A run-time trap after a clean compilation: <code>trap TypeMismatch: object is not assignable to 'array&lt;array&lt;string&gt;&gt;'</code>. A generic interface <code>Matching&lt;L, R&gt;</code> has the member <code>pairs: [L, R][]</code>. Generic code builds the tuples, and closed code reads them at <code>Matching&lt;string, string&gt;</code>. The trap is safe, but the program is correct and should run, or be refused at compile time as section 4's tuple rule says.</td><td><code>max-flow/main.ts:75</code> (built at <code>matching.ts:39</code>)</td><td>Tuples of type parameters in generic interface members. <code>Lowering/Lowerer.Tuples.cs</code>, <code>Lowering/Lowerer.Generics.cs</code> and <code>Lowering/TsType.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An arrow function passed where <code>(source, at) =&gt; Step&lt;U&gt;</code> is expected returns <code>step.ok ? { ok: true, value, next } : step</code>. Its result type is taken from its body, a union of the literal's type and <code>Failure</code>, and not from the contextual <code>Step&lt;U&gt;</code>, so the function value is refused as needing a conversion of its result. Eight sites in the library.</td><td><code>parser-combinators/parser.ts:118</code></td><td>Contextual typing of function expressions, and function values. <code>Lowering/CheckerTypes.FunctionVariance.cs</code> and <code>Lowering/CheckerTypes.cs</code> (<code>GetSignatureFromDeclaration</code>).</td></tr>
+<tr><td align="right">1</td><td>A generic static method with a rest parameter, <code>static of&lt;T&gt;(...items: T[]): PStack&lt;T&gt;</code>, is refused where it is declared: "Cannot store this generic function because its call uses optional, default or rest parameters". The program only calls it directly.</td><td><code>persistent-map/history.ts:30</code></td><td>Generic function values. <code>Lowering/Lowerer.Generics.Values.cs</code> and <code>Lowering/Lowerer.GenericStatics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>A conditional whose branches are two object literals, returned where a tagged union is expected. The union's members are readonly, and one is a <code>readonly string[]</code> given a <code>string[]</code>. The same two literals returned from an <code>if</code> and its <code>else</code> compile.</td><td><code>saga-orchestrator/saga.ts:94</code></td><td>Tagged unions and expression joins. <code>Lowering/CheckerTypes.Joins.cs</code> and <code>Lowering/CheckerTypes.Expressions.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An interface whose members are Std lists, <code>interface Tokens { readonly words: List&lt;string&gt;; … }</code>, is a function's result. An object type with a member of a Caldril class template has no representation.</td><td><code>std-text-metrics/words.ts:27</code></td><td>Linked Caldril generics in shapes. <code>Lowering/Lowerer.Shapes.cs</code> (<code>RefuseView</code>) and <code>Lowering/TsType.Caldril.cs</code>.</td></tr>
+</tbody>
+</table>
+<p>Two of these diagnostics do not say what triggered them, which the owner's rule on hidden rules asks of every diagnostic.
+The <code>never</code> return reports a value of type 'void', which the program does not have.
+The <code>csp-solver</code> refusal names 'Object | null' and 'ClassTypeParameter', which are not types of the source.</p>
+</section>
+<section id="NTET8CJ6Z4" data-kind="section">
+<h3>11.5 Behind the first causes</h3>
+<p>The first cause hides what lies behind it.
+To measure that, the additions were copied to a scratch directory, rewritten there and compiled and run with the packaged <code>caldril-compile</code> and VM.
+The copies are not checked in.</p>
+<p><strong>With only <code>never</code> rewritten, 15 of the 30 pass.</strong>
+Each <code>const u: never = v; return u;</code> became a <code>throw</code>, and the <code>never</code>-returning helpers were removed.
+Thirteen more programs then print their expected output: <code>chess-perft</code>, <code>ir-optimizer</code>, <code>lsm-store</code>, <code>mini-vcs</code>, <code>payroll-run</code>, <code>regex-engine</code>, <code>rope-text</code>, <code>search-index</code>, <code>semver-resolver</code>, <code>std-sky-angles</code>, <code>symbolic-diff</code>, <code>term-emulator</code> and <code>wire-protocol</code>.
+<code>feed-aggregator</code> has two further causes (below).
+The rewriting met three more forms of the same gap:</p>
+<table>
+<thead>
+<tr><th>Form</th><th>Diagnostic</th><th>Sites</th><th>Reported by</th></tr>
+</thead>
+<tbody>
+<tr><td>A parameter of type <code>never</code>, <code>unreachable(value: never): never</code>, once the function is called as a statement</td><td>"does not support this parameter (a parameter needs a name and a number, boolean, string or class annotation) yet"</td><td><code>regex-engine/ast.ts:30</code>, <code>ir-optimizer/ir.ts:27</code>, <code>symbolic-diff/expr.ts:15</code>, <code>feed-aggregator/sources.ts:14</code></td><td><code>Lowering/Lowerer.Functions.cs</code> (<code>Parameters</code>)</td></tr>
+<tr><td>A conditional with a <code>never</code> branch, <code>bottom === 0 ? fail(…) : left / bottom</code></td><td>"The branches of a conditional expression used as a value must not be of type 'void'"</td><td><code>symbolic-diff/calculus.ts:69</code>, <code>:85</code></td><td><code>Lowering/CheckerTypes.Expressions.cs</code></td></tr>
+<tr><td><code>??</code> with a <code>never</code> operand, <code>values.get(name) ?? fail(…)</code></td><td>"A value carried as 'void' cannot be stored as 'number'"</td><td><code>symbolic-diff/calculus.ts:62</code>, <code>ir-optimizer/interp.ts:28</code>, <code>:37</code></td><td><code>Lowering/Lowerer.Unions.cs</code></td></tr>
+</tbody>
+</table>
+<p>All five forms have one root: an expression of type <code>never</code> is given the representation of <code>void</code>.
+Such an expression never yields a value, so it can stand wherever a value is expected.</p>
+<p><strong>With the first cause of each other program also rewritten once, 19 pass.</strong>
+<code>btree-index</code> (the spread written out member by member), <code>persistent-map</code> (the rest parameter made an array), <code>async-migrations</code> (both arrays copied in a loop) and <code>std-curve-fit</code> (the parameter typed <code>readonly [number, number][]</code>) then print their expected output.
+<code>async-migrations</code> has a second array view of the same family at <code>database.ts:131</code>: a <code>Map&lt;string, Cell&gt;[]</code> returned as <code>readonly ReadonlyMap&lt;string, Cell&gt;[]</code>.</p>
+<p>The other eleven have these causes behind the first.
+Lowering runs only when the earlier phases report nothing, so the list is a lower bound.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Later causes</th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td><code>parser-combinators</code></td><td>With the arrows' results annotated, one diagnostic remains: <code>pairs.reduce((best, next) =&gt; …, ["nobody", 0])</code> gives <code>Operator '&gt;' cannot be applied to types 'number' and 'string | number'</code> (TS2365, <code>main.ts:71</code>). TypeScript accepts it through the overload <code>reduce(callback, initialValue: T): T</code>, which the profile library does not declare, so the initial value's type is inferred from the literal alone.</td><td>Profile library. <code>Library/lib.profile.d.ts</code> (<code>reduce</code> on <code>Array&lt;T&gt;</code> and <code>ReadonlyArray&lt;T&gt;</code>).</td></tr>
+<tr><td><code>lazy-seq</code></td><td>With the array view removed: <code>chunk(size): Seq&lt;T[]&gt;</code> is refused as polymorphic recursion (<code>seq.ts:145</code>); <code>static from&lt;T&gt;(items)</code> as a stored generic function that needs collection key equality (<code>seq.ts:36</code>); <code>zip</code>'s <code>Seq&lt;[T, U]&gt;</code> result as "A value carried as 'Seq&lt;Array&lt;Object | null&gt;&gt;' cannot be stored as 'Seq&lt;Array&lt;Object&gt;&gt;'" (<code>main.ts:27</code>); and callbacks that take or return a tuple in generic code as a function value of another type (<code>main.ts:27</code>, <code>apps.ts:32</code>, <code>:37</code>).</td><td>Generic classes and tuples. <code>Lowering/Lowerer.Generics.cs</code>, <code>Lowering/Lowerer.Generics.Values.cs</code>, <code>Lowering/Lowerer.Unions.cs</code> and <code>Lowering/Lowerer.Tuples.cs</code>.</td></tr>
+<tr><td><code>csp-solver</code></td><td>The same internal conversion at three more sites where a value of the class's type parameter is read from a <code>Map</code> and passed on (<code>solver.ts:103</code>, <code>:109</code>, <code>:200</code>).</td><td>As its first cause.</td></tr>
+<tr><td><code>crdt-replicas</code></td><td><code>this.entries.get(key)?.describe()</code> with <code>V extends Crdt&lt;V&gt;</code>: "calling a method of a value of type 'V | undefined'" (<code>sets.ts:122</code>). Calling an element of an array literal of arrow functions with different results: "calling this expression" (<code>main.ts:147</code>).</td><td>Calls on nullable type parameters, and function unions. <code>Lowering/Lowerer.Expressions.cs</code>.</td></tr>
+<tr><td><code>cart-promotions</code></td><td><code>return amount &gt; 0 ? { amount, weights, onShipping: false } : undefined</code> at <code>Offer | undefined</code>, where <code>Offer</code>'s members are readonly: the literal is not built as an <code>Offer</code>, and the conversion is then refused under R3 (<code>promotions.ts:82</code>, reported at <code>:81</code>).</td><td>Literals in conditional branches. <code>Lowering/CheckerTypes.Joins.cs</code> and <code>Lowering/Lowerer.Shapes.cs</code>.</td></tr>
+<tr><td><code>saga-orchestrator</code></td><td>The optional method <code>compensate?(context: C)</code> of the generic interface <code>SagaStep&lt;C&gt;</code> is tested with <code>step.compensate === undefined</code> and called with <code>step.compensate?.(context)</code>: "a bound method 'compensate' whose signature uses an open type parameter" (<code>saga.ts:82</code>, <code>:87</code>).</td><td>Optional methods of generic interfaces. <code>Lowering/Lowerer.MethodValues.cs</code>.</td></tr>
+<tr><td><code>feed-aggregator</code></td><td><code>return { items: this.items, next: undefined }</code> from an async method at <code>Promise&lt;Page&gt;</code>: "viewing the readonly member 'next' of type 'undefined' as 'string | undefined'" (<code>sources.ts:67</code>). The same return in a function that is not async compiles. Then <code>last !== undefined</code> on the result of <code>pop()</code> in <code>MinHeap&lt;T&gt;</code>: "comparing a value of type 'T' with a value of type 'undefined'" (<code>merge.ts:31</code>). TypeScript's library types <code>pop()</code> as <code>T | undefined</code>, so every program written for it makes this test.</td><td>Async results: <code>Lowering/CheckerTypes.Async.cs</code> and <code>Lowering/ShapeRules.cs</code>. Comparisons of type parameters: <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td><code>segment-monoids</code>, <code>reactive-cells</code>, <code>std-text-metrics</code></td><td>Further sites of the first cause only (<code>segment-monoids/main.ts:45</code>, <code>:155</code>; <code>reactive-cells/cells.ts:129</code>, <code>:181</code>).</td><td>As their first causes.</td></tr>
+<tr><td><code>max-flow</code></td><td>None seen: it compiles, and traps at the first read.</td><td>As its first cause.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="BAGM6CHR9T" data-kind="section">
+<h3>11.6 Questions for the owner</h3>
+<ol>
+<li><strong>A function over a wider parameter type.</strong>
+<code>segment-monoids</code> was corrected because the profile states the rule as permanent (section 10, Function values).
+The diagnostic says "does not support … yet". One of the two should change.
+The idiom, one helper over <code>number | string</code> passed where a function over <code>number</code> is wanted, is ordinary TypeScript, and the fix-it's forwarding arrow would be needed at eight sites of that program.</li>
+<li><strong>A <code>number[]</code> where <code>ReadonlyArray&lt;number | string&gt;</code> is expected</strong> (<code>lazy-seq</code>, 24 sites, four of them a <code>string[]</code>).
+The profile says a readonly array of another element type is refused for now.
+Here no shared view can exist, because numbers and a union of numbers and strings are stored differently.
+Building it means copying, and a copy does not see the caller's later writes, which section 3 promises of a view.
+Either the copy is accepted for this case or the refusal becomes permanent and is worded so.</li>
+<li><strong>Polymorphic recursion in ordinary container methods.</strong>
+Section 12 lists it as not built yet.
+<code>Seq&lt;T&gt;.chunk(): Seq&lt;T[]&gt;</code>, <code>window</code> and <code>zip&lt;U&gt;(): Seq&lt;[T, U]&gt;</code> have this shape, and so does any generic container with a method that returns the container at a type built from its own parameter.
+If it is to stay refused, the profile should say so as a rule, and such libraries need another design.</li>
+</ol>
+<p><strong>Answered</strong> (owner, 2026-11-28): 1 and 2 stay refused permanently, with diagnostics that state the rule (note 14, items 74 and 75); 3 is built where the instantiations are finite (item 76).</p>
+</section>
+<section id="8GZ71ED2GH" data-kind="section">
+<h3>11.7 Verification</h3>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code></td><td align="right">exit 0</td></tr>
+<tr><td><code>rl run vm.build --target caldril-run</code> and <code>--target caldril-trace</code> (the Debug native VM and its instruction counter, which the suite starts)</td><td align="right">exit 0 each</td></tr>
+<tr><td><code>rl run package.build</code> (the packaged <code>caldril-compile</code>, Std and VM for the scratch compilations of section 11.5)</td><td align="right">exit 0</td></tr>
+<tr><td><code>ProgramCorpusTests</code> in record mode, with the Std the suite builds</td><td align="right">151/151 cases</td></tr>
+<tr><td>Caldril.TypeScript.Frontend.Tests, whole and unfiltered, with the recorded list</td><td align="right">1,601/1,601</td></tr>
+<tr><td>Node 24.22.3 strip-only, two runs of each addition</td><td align="right">30/30 byte-identical</td></tr>
+<tr><td>TypeScript 5.9.3 over each addition</td><td align="right">30/30 without diagnostics</td></tr>
+</tbody>
+</table>
+<p>The 1,601 cases are the base's 1,571 and one per addition.
+The WASM parity run and the Release build times of section 9.3 were not repeated for this cohort.</p>
+</section>
+</section>
+<section id="XYEX1XJH4X" data-kind="section">
+<h2>12. Wave 17 measurement on <code>cf16f2ef</code></h2>
+<p><strong>153 of 180 programs match their Node reference and exit cleanly.</strong>
+The previous corpus is unchanged at 140 of 150: its ten recorded diagnostics reproduced exactly.
+Of the 30 additions, 12 compiled, ran and printed their reference output as they were first written.
+One more, <code>underwriting-rules</code>, passes after a correction under a written rule (section 12.3).
+The other 17 stop at compile time.
+No addition failed at run time or printed a wrong line.</p>
+<table>
+<thead>
+<tr><th>Cohort</th><th align="right">Programs</th><th align="right">Passed</th><th align="right">Compile failures</th><th align="right">Run or output failures</th></tr>
+</thead>
+<tbody>
+<tr><td>Previous corpus</td><td align="right">150</td><td align="right">140</td><td align="right">10</td><td align="right">0</td></tr>
+<tr><td>Wave 17 additions</td><td align="right">30</td><td align="right">13</td><td align="right">17</td><td align="right">0</td></tr>
+<tr><td><strong>Total</strong></td><td align="right"><strong>180</strong></td><td align="right"><strong>153</strong></td><td align="right"><strong>27</strong></td><td align="right"><strong>0</strong></td></tr>
+</tbody>
+</table>
+<p>The 13 additions that pass: <code>aho-corasick</code>, <code>async-etl-batches</code>, <code>async-task-graph</code>, <code>connect-four</code>, <code>invoice-aging</code>, <code>lisp-eval</code>, <code>lz-compress</code>, <code>std-kmeans-clusters</code>, <code>subscription-billing</code>, <code>two-pass-assembler</code>, <code>underwriting-rules</code>, <code>vfs-shell</code> and <code>xml-outline</code>.</p>
+<p>The wave 15 cohort, written the same way, passed 2 of 30 at its first measurement.
+This one passes 12 of 30 first time, and 25 of 30 with the first cause of each failing program rewritten once in a throw-away copy (section 12.5).
+The five that remain are the generic libraries and the generic classes that take callbacks: four of them stop at one rule, the carrier rule of 03-profile.html section 3, which is the first question for the owner (section 12.6).
+The measurement changed no compiler, runtime library or VM source.</p>
+<section id="MJWWHE21V8" data-kind="section">
+<h3>12.1 The additions</h3>
+<p>The 30 new projects avoid the domains of the first 150.
+Each has 4 to 6 source files and 464 to 706 lines, and prints 33 to 59 lines.
+Together they hold 19,352 TypeScript lines in 158 files and print 1,404 reference lines.
+Four are async programs and three import Caldril Std.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">TS files</th><th align="right">TS lines</th><th align="right">Output lines</th><th>What its output checks</th></tr>
+</thead>
+<tbody>
+<tr><td><code>lisp-eval</code></td><td align="right">6</td><td align="right">696</td><td align="right">40</td><td>A reader, a tail-calling evaluator and a printer run eleven Lisp programs in one session, among them factorial, map/filter/fold, closure counters and a symbolic derivative over quoted data. A 2,000-iteration tail loop and mutual <code>even?</code>/<code>odd?</code> recursion keep host depth at 3 to 4, seven read errors print line and column, and twelve evaluation errors of six kinds print their class.</td></tr>
+<tr><td><code>two-pass-assembler</code></td><td align="right">6</td><td align="right">699</td><td align="right">41</td><td>A lexer and a two-pass assembler for an 8-bit accumulator CPU print a listing with forward references, <code>.equ</code>, <code>.org</code>, <code>.byte</code> and <code>.word</code>. Four images run on the emulator (13 × 17 = 221 in 131 cycles, a subroutine called twice), each disassembly reassembles to the same bytes, and twelve source errors and four run-time faults are reported by line or by PC and cycle.</td></tr>
+<tr><td><code>hindley-milner</code></td><td align="right">5</td><td align="right">569</td><td align="right">44</td><td>A parser and Algorithm W infer principal types for 25 mini-ML expressions, printed with normalized variable names and minimal parentheses (<code>('a -&gt; 'b) -&gt; 'a list -&gt; 'b list</code> for map). Sixteen expressions are rejected: mismatches showing both types, two infinite types from the occurs check, an unbound variable, a monomorphic lambda parameter and six syntax errors with columns.</td></tr>
+<tr><td><code>xml-outline</code></td><td align="right">5</td><td align="right">647</td><td align="right">58</td><td>A tokenizer and tree builder parse three documents with entities, comments and self-closing tags. Counts by name, a canonical pretty-print that re-parses to an equal tree, and fourteen path queries (child steps, <code>//</code>, <code>*</code>, attribute tests, positions) are printed; three bad queries report a column and nine malformed documents a line and column.</td></tr>
+<tr><td><code>lz-compress</code></td><td align="right">5</td><td align="right">464</td><td align="right">34</td><td>An LZSS compressor with hash chains round-trips six inputs through a bit-packed container with an Adler-32, and a brute-force matcher yields the same tokens. A phrase is matched at distance 256 and missed at 257, lazy and greedy parsing are compared, and eight corrupt containers are rejected by four typed errors.</td></tr>
+<tr><td><code>interval-tree</code></td><td align="right">5</td><td align="right">695</td><td align="right">45</td><td>An AVL tree of closed intervals, generic over its payload and augmented with the largest end point per subtree, answers stabbing, overlap and first-conflict queries and prints its shape through removals. Three generated workloads agree with a brute-force list answer by answer, a room scheduler on the tree refuses clashes and reports free gaps, and inverted and absent intervals raise errors.</td></tr>
+<tr><td><code>skip-list</code></td><td align="right">5</td><td align="right">688</td><td align="right">40</td><td>A generic ordered map as a skip list with span counts draws its towers for 11 keys and answers get, floor, ceiling, rank, select and range scans. Level histograms for 600 keys at two fan-outs are printed, 1,400 generated operations on number and string keys agree with a sorted-array model, and an ordered set and a leaderboard with ties answer place queries.</td></tr>
+<tr><td><code>collection-kit</code></td><td align="right">6</td><td align="right">681</td><td align="right">43</td><td><code>BiMap</code>, <code>MultiMap</code>, <code>Counter</code>, <code>DefaultMap</code>, <code>OrderedSet</code> and a ring-buffer <code>Deque</code> are exercised on course enrolments: lookups in both directions, a refused duplicate value, most-common counts with stable ties, set algebra over rosters, factory-call counts and the deque's layout through wrap-around and doubling. Each collection's own errors print with their fields.</td></tr>
+<tr><td><code>fp-toolkit</code></td><td align="right">6</td><td align="right">559</td><td align="right">49</td><td>Fourteen staff rows are validated through <code>Either</code> (five rejected, naming line, field and reason), then grouped, totalled and sorted with <code>comparing</code>, <code>thenBy</code> and <code>reversed</code>. <code>pipe</code>, <code>compose</code>, <code>curry</code>, <code>partition</code>, <code>scan</code>, <code>zip</code>, <code>uniqueBy</code> and <code>chunk</code> run on the result, memoization counts are printed for <code>fib(60)</code>, a <code>Lazy</code> value evaluates once, and eight laws hold on eight samples.</td></tr>
+<tr><td><code>codec-combinators</code></td><td align="right">5</td><td align="right">696</td><td align="right">51</td><td>Codecs for integers, escaped strings and booleans combine through array, pair, optional, dictionary, <code>imap</code>, tagged choice and a record builder, and each prints its schema. An order round-trips to identical text, a v1 customer is migrated to v2, and eighteen bad inputs report path and offset (<code>$.lines[2].price at offset 145</code>).</td></tr>
+<tr><td><code>aho-corasick</code></td><td align="right">4</td><td align="right">676</td><td align="right">39</td><td>The he/she/his/hers automaton prints its size and its failure and output links, and overlapping matches are all reported. A 12-word dictionary gives the same 50 matches at five chunkings, KMP prints prefix tables and comparison counts against a naive search (78 against 152), a word filter masks listed words, and six DNA motifs are counted on both strands of 730 generated bases.</td></tr>
+<tr><td><code>poker-hands</code></td><td align="right">6</td><td align="right">689</td><td align="right">57</td><td>Card text is parsed with typed errors, one hand of each of nine categories prints with its tie-break ranks, and nine duels are decided by kicker, category or tie, the wheel included. The best five of seven, three showdowns with split pots and odd chips, and five rounds from a shuffled deck follow, and all 15,504 five-card hands of a 20-card deck are counted against the combinatorial formulas.</td></tr>
+<tr><td><code>connect-four</code></td><td align="right">5</td><td align="right">660</td><td align="right">46</td><td>The 69 lines of four are counted through each cell. A depth-3 and a depth-1 searcher play four games, and four tactical positions are solved by plain negamax, alpha-beta, centre-first ordering and a transposition table, which agree on column and score while node counts fall from 2,967 to 137. Full-column, out-of-range and game-over moves raise typed errors.</td></tr>
+<tr><td><code>order-book</code></td><td align="right">5</td><td align="right">697</td><td align="right">55</td><td>A 60-step script from five traders runs through a price-time limit order book with limit, market, immediate-or-cancel and fill-or-kill orders, cancels and amends. Views print trades, five levels of depth and VWAP, nine rejections name their reason, per-trader position and cash sum to zero, and a replay of the 126-event log gives the same accounts.</td></tr>
+<tr><td><code>pivot-tables</code></td><td align="right">6</td><td align="right">693</td><td align="right">57</td><td>Forty sales rows are read into string, number and boolean columns. A filter and two-key sort, a group-by with seven aggregators, a left join that leaves three sales unmatched, and two pivots with row and column totals are printed; revenue 34,950.25 is reached six ways, and unknown columns, wrong column types and malformed rows are reported.</td></tr>
+<tr><td><code>invoice-aging</code></td><td align="right">6</td><td align="right">696</td><td align="right">49</td><td>Ten invoices with per-line tax are paid by named and oldest-first allocation, with a partial payment, an overpayment kept as credit and an oversized credit note. Aging buckets are printed as of four days, three dunning runs add late-fee invoices, a statement shows a running balance, five refusals leave the journal unchanged, and invoiced less paid less credited equals the open amount.</td></tr>
+<tr><td><code>shift-roster</code></td><td align="right">5</td><td align="right">653</td><td align="right">50</td><td>32 shifts for 9 people are filled by a search that takes the most constrained shift first and backtracks: it proves no full roster exists, then solves with one unfilled shift in 38 nodes. The grid, hours against contract, each person's blocking rule, two preferences compared by squared overtime, ten violations in a hand-made roster and eight swap requests are printed.</td></tr>
+<tr><td><code>underwriting-rules</code></td><td align="right">5</td><td align="right">706</td><td align="right">43</td><td>18 rules in a small text language are parsed to a tagged-union tree, checked against declared facts and compiled to closures. An analysis over disjunctive normal form reports one contradictory and three unreachable rules, six malformed texts give line and column, and twelve applicants are quoted with traces of groups and stop rules: two declines, two referrals and seven premiums that add up.</td></tr>
+<tr><td><code>subscription-billing</code></td><td align="right">6</td><td align="right">648</td><td align="right">47</td><td>Eight accounts run through 360 days of 30-day cycles on flat, per-seat and graduated-tier plans, with trials, coupons, prorated upgrades and add-ons, a downgrade credit, declined cards retried, suspension and cancellation. Four invoices print in full with a 12-month table; 73 invoices total 10,643.84, which is the amount paid plus the amount written off, by month and by plan.</td></tr>
+<tr><td><code>approval-workflow</code></td><td align="right">4</td><td align="right">505</td><td align="right">40</td><td>A generic table-driven <code>StateMachine&lt;S, E, C&gt;</code> with guards, actions and observers drives six documents through approval chains built from an organisation chart and amount thresholds. Rework, delegation, escalation and expiry on a simulated clock are shown, eight refusals name invalid events, unauthorized actors and a guard, and each document prints its path and audit history.</td></tr>
+<tr><td><code>protocol-handshake</code></td><td align="right">6</td><td align="right">698</td><td align="right">59</td><td>Two TCP-like endpoints exchange segments over a link with scripted or generated loss, duplication and delay. A clean exchange prints its full trace and both state paths; lossy and reordered exchanges arrive intact within the window; a lost handshake ACK and a lost final ACK are recovered; simultaneous close, a refused SYN, a reset, a give-up after backoff and two typed API errors follow.</td></tr>
+<tr><td><code>payment-errors</code></td><td align="right">5</td><td align="right">671</td><td align="right">44</td><td>Twenty payment attempts run against a scripted gateway on a simulated clock, each printing its result code, tries, backoff and error chain (<code>RetriesExhaustedError &lt;- GatewayError &lt;- Error: socket hang up</code>). Timeouts and rate limits are retried, validation, declines, fraud holds and idempotent replays are classified by <code>instanceof</code>, and 556.99 captured equals the gateway's settled total over 27 calls opened and closed.</td></tr>
+<tr><td><code>vfs-shell</code></td><td align="right">5</td><td align="right">690</td><td align="right">58</td><td>A shell runs 53 commands as four users over an in-memory tree of file, directory and symbolic-link nodes, printing each output or typed error: not found, not a directory, permission denied by owner, group and other bits, a link loop, and a quota of 140 bytes. The final tree lists owner, mode and bytes, and usage reconciles at 128 three ways.</td></tr>
+<tr><td><code>async-crawler</code></td><td align="right">5</td><td align="right">594</td><td align="right">38</td><td>A breadth-first crawl of a three-host simulated site joins each batch with <code>Promise.all</code> under a concurrency limit and a per-host request budget. Pages by depth, four broken links with referrers, seven redirect chains, a redirect loop and four excluded paths are printed; 13 pages take 32 requests, and four concurrency limits give different tick counts and one digest.</td></tr>
+<tr><td><code>async-circuit-breaker</code></td><td align="right">6</td><td align="right">500</td><td align="right">37</td><td>One client behind a generic <code>CircuitBreaker&lt;T&gt;</code>, a token bucket and a tick-budget timeout makes 18 awaited calls: the breaker opens after 3 failures, half-opens, is reopened by a failed trial and closes after 2 trials, each fallback naming its typed error. Four independent clients run under <code>Promise.all</code> and print the same summaries as a sequential re-run.</td></tr>
+<tr><td><code>async-etl-batches</code></td><td align="right">6</td><td align="right">696</td><td align="right">50</td><td>Three paged feeds run parse, enrich and batched load stages under <code>Promise.all</code> and are reported in input order with their quarantined rows. One feed's sink goes down mid-page and the feed resumes from its checkpoint without writing a row twice; read 40 equals loaded 27 plus quarantined 11 plus duplicates 2, and corrupt checkpoints are refused.</td></tr>
+<tr><td><code>async-task-graph</code></td><td align="right">4</td><td align="right">680</td><td align="right">56</td><td>A build graph is validated (unknown dependency, a cycle with its path) and run in topological waves joined by <code>Promise.all</code>. A cold build runs 9 tasks, a second run is fully cached by FNV-1a hashes, an edit re-runs exactly its downstream tasks, a failing test skips its dependents while an independent branch finishes, and a flaky download passes on its fourth attempt.</td></tr>
+<tr><td><code>std-pendulum-lab</code></td><td align="right">5</td><td align="right">552</td><td align="right">33</td><td>Euler, leapfrog and Runge-Kutta integrators behind one abstract class integrate a pendulum, a damped spring and a two-body orbit with Std math. Energy drift, exact periods from the arithmetic-geometric mean against measured ones, observed convergence orders (1.21, 2.01 and 3.95 on the spring) and the orbit's closure error are printed, and five invalid set-ups are refused.</td></tr>
+<tr><td><code>std-kmeans-clusters</code></td><td align="right">5</td><td align="right">574</td><td align="right">43</td><td>K-means from farthest-point seeds runs for k from 1 to 6 on 35 plane points and 20 space points held in Std lists, with inertia and silhouette scores; the elbow and the best silhouette agree. DBSCAN marks the strays as noise and agrees with k-means on 32 of 35 points, new readings are assigned, and five invalid inputs are refused.</td></tr>
+<tr><td><code>std-password-audit</code></td><td align="right">5</td><td align="right">680</td><td align="right">58</td><td>21 account and password pairs are rated by eight policy rule objects using Std's ASCII predicates and <code>log2</code>: length, variety, entropy, dictionary words with substitutions undone, keyboard rows, sequences and repeats. Each prints its score breakdown and findings, a ratings table follows, and four inputs are rejected with the offending position.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="9FH1HHVD27" data-kind="section">
+<h3>12.2 How the additions were written and checked</h3>
+<p>The programs were written as sections 1.1 and 11.3 describe, by six authors who did not run the compiler on them.
+The authors were told to keep the profile's permanent rules and to ignore what is not built yet.
+Beside the rules of the earlier batches, the brief stated these, each with the idiom that keeps it: class types are nominal (R1); a readonly member is never converted to a writable one (R3); writable arrays and tuples are invariant (14, items 12 and 13); a readonly view never changes an array's element type (item 75); a function value is stored as another function type only unchanged (item 74); <code>console.log</code> prints no object (item 73).
+The brief did not state two rules that programs then broke (section 12.3).</p>
+<p>Node 24.22.3 ran the unmodified entry points with <code>node --experimental-strip-types main.ts</code>, so no addition uses an enum or a parameter property.
+A second run reproduced every checked-in byte.
+TypeScript 5.9.3 accepted every project with the options of section 10.1.
+A pass over the checker's types found no non-boolean condition, <code>&amp;&amp;</code> or <code>||</code> operand, loose equality, <code>any</code>, <code>for…in</code> or regular expression.
+A run with <code>pop()</code> and <code>shift()</code> instrumented, as in section 11.1, found no call on an empty array.
+The three Std projects ran under Node with the adapter of section 10.1, unchanged: they use <code>Std.Math</code>, <code>Std.SourceMath.hypot</code>, the ASCII predicates of <code>Std.Text</code>, and <code>List</code> with <code>add</code>, <code>get</code>, <code>set</code> and <code>length</code>.</p>
+<p>Each author reviewed the output line by line and checked it independently.
+Among the checks:</p>
+<ul>
+<li>A second evaluator classified all 2,598,960 five-card hands of the full deck with no disagreement, and 3,000 seven-card hands matched a brute-force best of 21.</li>
+<li>The inferred types equal the textbook principal types, <code>('a -&gt; 'b) -&gt; 'a list -&gt; 'b list</code> for <code>map</code> among them.</li>
+<li>A naive order-matching engine, written separately, reproduced all 30 trades of the script.</li>
+<li>Python's <code>zlib.adler32</code> and a second parser reproduced every container size and checksum of the compressor; <code>xml.etree.ElementTree</code> reproduced the document statistics and queries.</li>
+<li>Quadrature of the elliptic integral reproduced the five exact pendulum periods to six decimals, and a separate implementation every k-means inertia, silhouette and DBSCAN label.</li>
+<li>A grid of 46,080 fact values fires every underwriting rule but the four reported as contradictory or unreachable.</li>
+<li>1,200 generated exchanges of the transport never delivered corrupt or reordered data.</li>
+<li>The crawler prints one digest at every concurrency limit, and the circuit-breaker summaries were reproduced byte for byte by a separate model.</li>
+</ul>
+<p><strong>Three programs were made lighter after the first measurement.</strong>
+<code>lisp-eval</code> and <code>connect-four</code> took 35 and 24 seconds of processor time on the Debug VM, and the scratch copy of <code>poker-hands</code> (section 12.5) about 15, against 48 for <code>chess-perft</code>.
+<code>lisp-eval</code> passed the first record run and timed out in the second, under load.
+Their authors reduced the work and re-checked the changed values: the tail loop runs 2,000 iterations in place of 10,000, the searches visit 9,557 positions in place of 39,684, and the census counts the 15,504 hands of a 20-card deck in place of the 42,504 of a 24-card one.
+Each now takes 7 to 8 seconds there, and passes or fails as before.
+The language each program uses did not change.
+<code>std-pendulum-lab</code> will take about 12 seconds once it compiles, by its scratch copy of section 12.5.</p>
+</section>
+<section id="80V3XMZ4K5" data-kind="section">
+<h3>12.3 Corrections under written rules</h3>
+<p>Two additions were corrected where a diagnostic named a permanent written rule that the program broke.
+These are correct refusals, not gaps (section 1.1).
+Neither output changed.</p>
+<ul>
+<li><code>underwriting-rules</code> built <code>{ kind: word, left, right }</code> with <code>word: "and" | "or"</code> where the union <code>Condition</code> has one member for <code>and</code> and another for <code>or</code>, and likewise an action with <code>kind: "surcharge" | "discount"</code>. TypeScript accepts both by decomposing the union by its discriminant.
+The profile does not (R5; 03-profile.html section 3).
+The parser now builds each member in its own branch (<code>parser.ts:150</code> and <code>:194</code>).
+This was the program's first cause, and it passes with the correction.</li>
+<li><code>interval-tree</code> computed a message in a derived class's constructor before calling <code>super(...)</code>.
+A derived constructor calls <code>super(...)</code> as its first statement (03-profile.html section 10, Initialization order).
+The text is now computed by a function called in the argument (<code>interval.ts:39</code>).
+This was not the first cause: the program still stops at a gap (section 12.4).</li>
+</ul>
+<p>The compiler reported R5 only as the second diagnostic at each site.
+The first read "does not support converting a value of type '{ kind: "and" | "or"; … }' to type 'Condition' yet", which says "yet" of a permanent rule.</p>
+</section>
+<section id="V6BQB6FBPS" data-kind="section">
+<h3>12.4 First causes among the 30 additions</h3>
+<p>Each row counts a program once, at its recorded first diagnostic.
+The last column names the owning compiler area and source files relative to <code>compiler/src/csharp/Caldril.TypeScript.Frontend/</code>.
+Fifteen programs stop at a compiler gap to build.
+Two stop where the question is whether a rule applies, and are marked with their question of section 12.6.
+No remaining first cause is a correct refusal under a permanent written rule: the one that was is corrected (section 12.3).
+Four rows, five programs, share their first cause with a program the previous corpus already lists, which the <code>types</code> and <code>flow</code> streams of this wave are building.</p>
+<table>
+<thead>
+<tr><th align="right">Programs</th><th>First cause</th><th>First source locations under <code>Programs/</code></th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">2</td><td>An object literal returned from an async function or method at <code>Promise&lt;Shape&gt;</code>, where a readonly member of the shape is wider than the literal's: <code>error: undefined</code> for <code>ServiceError | undefined</code>, and <code>prefixes: []</code> for <code>readonly string[]</code>. The same return in a function that is not async compiles. <code>feed-aggregator</code> records the same cause.</td><td><code>async-circuit-breaker/client.ts:62</code> and <code>:67</code>, <code>async-crawler/crawler.ts:274</code></td><td>Async results. <code>Lowering/ShapeRules.cs</code> and <code>Lowering/CheckerTypes.Async.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An object literal as a conditional's branch in an arrow function with a declared result: <code>(mark): Hours | undefined =&gt; (mark === "-" ? undefined : { from, to })</code>, where <code>Hours</code> declares its members <code>readonly</code>. The literal is not built as an <code>Hours</code>, and the conversion is then refused under R3, which the program does not break: it converts nothing. <code>cart-promotions</code> records the same cause.</td><td><code>shift-roster/main.ts:11</code></td><td>Literals in conditional branches. <code>Lowering/CheckerTypes.Joins.cs</code> and <code>Lowering/Lowerer.Shapes.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An arrow function whose result is typed by its context: <code>const none: FaultPlan = () =&gt; ({ kind: "pass" })</code>, and a returned arrow with four <code>return</code> statements of object literals, where <code>FaultPlan</code> returns the tagged union <code>Fault</code>. The result type is taken from the body, and the function value is refused as needing a conversion of its result. <code>parser-combinators</code> records the same cause.</td><td><code>protocol-handshake/main.ts:63</code>, <code>link.ts:22</code></td><td>Contextual typing of function expressions. <code>Lowering/CheckerTypes.FunctionVariance.cs</code> and <code>Lowering/CheckerTypes.cs</code>.</td></tr>
+<tr><td align="right">2</td><td>A value of a type parameter passed where its primitive constraint is expected: <code>this.current</code> of <code>S extends string</code> as a <code>string</code> argument, and <code>key(a)</code> of <code>K extends number | string</code> as a <code>number | string</code> argument.</td><td><code>approval-workflow/machine.ts:85</code> and <code>:89</code>, <code>fp-toolkit/ordering.ts:47</code></td><td>Generic representations. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>).</td></tr>
+<tr><td align="right">1</td><td><code>===</code> and <code>!==</code> between two values of one type parameter, where one is narrowed or may be absent: <code>holder !== undefined &amp;&amp; holder !== key</code>, and <code>this.backward.get(value) === key</code>, in <code>BiMap&lt;K, V&gt;</code>. The diagnostic names <code>K &amp; ({} | null)</code>, which is the checker's narrowed type and not a type of the source. Wave 15's <code>feed-aggregator</code> met the comparison with <code>undefined</code>.</td><td><code>collection-kit/maps.ts:113</code>, <code>:124</code>, <code>:153</code></td><td>Comparisons of type parameters. <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>The type argument <code>void</code>, inferred for <code>within&lt;T&gt;(segment: string, read: () =&gt; T): T</code> from a callback that returns nothing. <code>reactive-cells</code> records the same cause.</td><td><code>codec-combinators/combinators.ts:231</code></td><td>Generic instantiation. <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td align="right">2</td><td>A local recursive function in generic code. A method of <code>IntervalTree&lt;T&gt;</code> declares <code>const visit = (node: TreeNode&lt;T&gt; | undefined): [number, number] =&gt; { … visit(node.left) … }</code>, and the generic function <code>forEachCombination&lt;T&gt;</code> declares <code>function extend(from: number): void</code> in its body. The profile lists both as not built yet (03-profile.html section 12, Declarations and statements).</td><td><code>interval-tree/tree.ts:226</code>, <code>poker-hands/combinatorics.ts:22</code></td><td>Closures and nested functions in templates. <code>Lowering/Lowerer.Generics.cs</code> and <code>Lowering/Lowerer.NestedFunctions.cs</code>.</td></tr>
+<tr><td align="right">2</td><td>A class implements an interface with a method that TypeScript relates to the interface's but is not the same: one that takes fewer parameters (<code>acceleration(position)</code> for <code>acceleration(position, velocity)</code>), and one with a narrower result (<code>assess(): Contribution</code> for <code>Contribution | undefined</code>). An override may do both (03-profile.html section 10, An override's types); a class viewed as its interface may not yet.</td><td><code>std-pendulum-lab/main.ts:43</code> and eight more (declared at <code>systems.ts:76</code> and <code>:150</code>), <code>std-password-audit/rules.ts:172</code> (for <code>LengthRule</code> and <code>EntropyRule</code>)</td><td>Class views. <code>Lowering/ShapeRules.cs</code> and <code>Lowering/CheckerTypes.ClassViews.cs</code>.</td></tr>
+<tr><td align="right">1</td><td>An instance of a generic class returned as an interface it fits but does not declare: <code>SkipNode&lt;K, V&gt;</code>, with fields <code>key</code> and <code>value</code>, as <code>Entry&lt;K, V&gt; | undefined</code>. The diagnostic states a rule, "must declare that it implements 'Entry&lt;K, V&gt;'", and no "yet" (question 2).</td><td><code>skip-list/skiplist.ts:166</code>, <code>:171</code>, <code>:197</code></td><td>Class views of class templates. <code>Lowering/CheckerTypes.Expressions.cs</code> (<code>CheckRepresentable</code>).</td></tr>
+<tr><td align="right">1</td><td>A destructuring declaration from a value of a union of object types, reading members every member declares: <code>const { trader, side, quantity } = request</code>. Seventeen internal errors follow it ("no storage for 'quantity'"), one for each later use of the names, and a refusal of <code>trader</code> "in a function created before its declaration".</td><td><code>order-book/book.ts:152</code></td><td>Destructuring and unions. <code>Lowering/Lowerer.Shapes.Destructuring.cs</code> (the internal errors are from <code>Lowering/Lowerer.Bindings.cs</code>).</td></tr>
+<tr><td align="right">1</td><td>An element and <code>length</code> read through a union of array types: <code>column.values[row]</code> and <code>column.values.length</code>, where <code>values</code> is <code>ReadonlyArray&lt;number&gt;</code>, <code>ReadonlyArray&lt;string&gt;</code> or <code>ReadonlyArray&lt;boolean&gt;</code> by the column's kind.</td><td><code>pivot-tables/columns.ts:84</code>, <code>frame.ts:47</code>, <code>:49</code></td><td>Unions of arrays. <code>Lowering/Lowerer.Arrays.cs</code> and <code>Lowering/Lowerer.Unions.cs</code>.</td></tr>
+<tr><td align="right">1</td><td><code>reduceRight</code> is not declared for arrays or readonly arrays.</td><td><code>hindley-milner/syntax.ts:67</code>, <code>:189</code></td><td>Profile library. <code>Library/lib.profile.d.ts</code> and the runtime library's array helpers.</td></tr>
+<tr><td align="right">1</td><td>A class derived from <code>Error</code> declares <code>override readonly cause: Error | undefined</code>. TypeScript's ES2022 library declares <code>Error.cause</code>, so <code>tsc</code> under the corpus's options requires <code>override</code>. The profile's <code>Error</code> declares no <code>cause</code>, so the compiler refuses <code>override</code> (TS4113). No spelling satisfies both (question 3).</td><td><code>payment-errors/errors.ts:4</code></td><td>Profile library. <code>Library/lib.profile.d.ts</code> (<code>Error</code>) and <code>Caldril.TypeScript.Runtime/Library/errors.ts</code>.</td></tr>
+</tbody>
+</table>
+<p>Three kinds of diagnostic here do not say what triggered them, which the owner's rule on hidden rules asks of every diagnostic.
+The R3 refusal in <code>shift-roster</code> and <code>cart-promotions</code> names a conversion the program does not write.
+The internal errors in <code>order-book</code> name the compiler's storage, not the source.
+The comparison in <code>collection-kit</code> names <code>K &amp; ({} | null)</code>.</p>
+</section>
+<section id="ZVQXB7X9X0" data-kind="section">
+<h3>12.5 Behind the first causes</h3>
+<p>As in section 11.5, the failing additions were copied to a scratch directory, rewritten there and compiled and run with the packaged <code>caldril-compile</code> and VM.
+Each rewritten copy still prints its <code>expected.txt</code> under Node.
+The copies are not checked in.</p>
+<p><strong>With the first cause of each program rewritten once, 25 of the 30 pass.</strong>
+Twelve more programs then print their expected output:</p>
+<table>
+<thead>
+<tr><th>Program</th><th>The rewrite</th></tr>
+</thead>
+<tbody>
+<tr><td><code>async-crawler</code></td><td>Each literal is first stored in a local declared <code>RulesResult</code>, then returned.</td></tr>
+<tr><td><code>shift-roster</code></td><td>The literal is stored in a local declared <code>Hours</code> before the <code>map</code>.</td></tr>
+<tr><td><code>protocol-handshake</code></td><td>Both arrows declare their result: <code>(): Fault =&gt; …</code>.</td></tr>
+<tr><td><code>interval-tree</code></td><td>The recursive closure becomes a private method that takes the two collections.</td></tr>
+<tr><td><code>poker-hands</code></td><td>The nested declaration becomes <code>const extend = (from: number): void =&gt; { … }</code>. Its type names no type parameter, so the recursive closure compiles.</td></tr>
+<tr><td><code>std-pendulum-lab</code></td><td>The two shorter methods declare the unused second parameter.</td></tr>
+<tr><td><code>std-password-audit</code></td><td>The two methods declare the interface's wider result type.</td></tr>
+<tr><td><code>skip-list</code></td><td><code>SkipNode&lt;K, V&gt;</code> declares <code>implements Entry&lt;K, V&gt;</code>.</td></tr>
+<tr><td><code>order-book</code></td><td>The three members are read one by one.</td></tr>
+<tr><td><code>pivot-tables</code></td><td>A <code>switch</code> on the column's kind reads each array at its own type.</td></tr>
+<tr><td><code>hindley-milner</code></td><td>Both folds become loops from the last element.</td></tr>
+<tr><td><code>payment-errors</code></td><td>The field is renamed <code>causedBy</code>, without <code>override</code>.</td></tr>
+</tbody>
+</table>
+<p><strong>The other five are generic libraries, and generic classes that take callbacks.</strong>
+Their later causes follow.
+Lowering runs only when the earlier phases report nothing, so the list is a lower bound.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Later causes</th><th>Owner and files</th></tr>
+</thead>
+<tbody>
+<tr><td><code>collection-kit</code></td><td>With the comparisons moved into a method <code>sameKey(a: K, b: K)</code>: a conditional and a local of the narrowed type <code>(K &amp; ({} | null)) | undefined</code> are refused (<code>maps.ts:124</code>). With that local declared <code>K | undefined</code>, the carrier rule refuses two instantiations. <code>Counter&lt;string&gt;.mostCommon()</code> returns <code>[T, number][]</code>: "The nested generic value '[T, number]' keeps its carrier 'Array&lt;Object | null&gt;'. This instantiation requires 'Array&lt;Object&gt;'" (<code>main.ts:62</code>). <code>new Deque&lt;string&gt;(4)</code> is refused for the class's private field <code>slots: (T | undefined)[]</code> (<code>main.ts:91</code>).</td><td>Narrowed type parameters: <code>Lowering/Lowerer.Statements.cs</code>. The carrier rule: <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td><code>codec-combinators</code></td><td>With the callback returning a value: the carrier rule refuses <code>optional(text())</code>, where <code>optional&lt;T&gt;(inner: Codec&lt;T&gt;): Codec&lt;T | undefined&gt;</code> builds a <code>Codec</code> in generic code: "'Codec&lt;T | undefined&gt;' keeps its carrier 'Codec&lt;Object | null&gt;'. This instantiation requires 'Codec&lt;string | null&gt;'" (<code>orders.ts:85</code>, <code>:98</code>).</td><td>The carrier rule: <code>Lowering/Lowerer.Generics.cs</code>.</td></tr>
+<tr><td><code>async-circuit-breaker</code></td><td>With the two literals stored in declared locals: the carrier rule refuses <code>new ServiceClient&lt;Stock&gt;(…, (lastGood) =&gt; lastGood ?? { … })</code>, whose constructor takes a <code>(lastGood: T | undefined, error: ServiceError) =&gt; T</code> (<code>main.ts:45</code>).</td><td>The carrier rule: <code>Lowering/Lowerer.Generics.cs</code>; the function conversion that follows it is reported by <code>Lowering/Lowerer.Unions.cs</code>.</td></tr>
+<tr><td><code>approval-workflow</code></td><td>With the two states written through a template literal: <code>StateMachine&lt;S, E extends { readonly type: string }, C&gt;</code> is refused at its only instantiation, where <code>E</code> is a tagged union of five event types: "The type argument for 'E' must supply the structural view '{ readonly type: string; }'. Only a closed class or an existing structural view can supply its slots here" (reported ten times, at <code>machine.ts:58</code>, <code>:63</code> and <code>:68</code>; question 4).</td><td>Structural constraints. <code>Lowering/Lowerer.ConstraintViews.cs</code>.</td></tr>
+<tr><td><code>fp-toolkit</code></td><td>With <code>compareKeys</code> made generic over <code>K</code>: <code>value === undefined ? none() : some(value)</code> in <code>fromOptional&lt;T&gt;</code> has branches <code>Maybe&lt;T&gt;</code> and <code>Maybe&lt;T &amp; ({} | null)&gt;</code> with "no common representation" (<code>option.ts:12</code>). Written as <code>if</code> and <code>return</code>, the same two types have no conversion, and neither has <code>Either&lt;Rejection, number&gt;</code> to <code>Either&lt;Rejection, number | undefined&gt;</code> (<code>staff.ts:73</code>). With explicit type arguments at those calls: <code>compose</code>'s declared result <code>(x: T2 &amp; T3 &amp; T4) =&gt; R</code> is "this return type" (<code>functions.ts:35</code>); the overloaded <code>pipe</code> and <code>compose</code> are refused at seven calls because their implementations take other type parameters than their overloads (03-profile.html section 2.1 says "currently"); and the carrier rule refuses <code>pipe</code>'s result <code>(a: A) =&gt; C | D | E</code> (<code>main.ts:117</code>).</td><td>Generic aliases in joins and conversions: <code>Lowering/CheckerTypes.Joins.cs</code> and <code>Lowering/CheckerTypes.Expressions.cs</code>. Overloads and the carrier rule: <code>Lowering/Lowerer.Generics.cs</code>. Intersections of type parameters: <code>Lowering/Lowerer.Functions.cs</code>.</td></tr>
+</tbody>
+</table>
+<p>The carrier rule stops four of these five.
+In each case generic code declares a container, a tuple, a class instance or a function whose type is built from its type parameter and absence or another type: <code>(T | undefined)[]</code>, <code>[T, number][]</code>, <code>Codec&lt;T | undefined&gt;</code>, <code>(lastGood: T | undefined) =&gt; T</code>. The generic body holds it at the carrier of an open <code>T</code>, and the instantiation at <code>string</code> or at an object type needs another.</p>
+</section>
+<section id="1DF2JF29A9" data-kind="section">
+<h3>12.6 Questions for the owner</h3>
+<ol>
+<li><strong>Is the carrier rule permanent?</strong>
+03-profile.html section 3 states it as a rule, without "for now": a generic value keeps the representation of every array, collection, class instance and closure it contains, the instantiation is refused when its consumer needs another, and the author is told to give the compound its own type parameter.
+It refuses a ring buffer with a <code>(T | undefined)[]</code> field, a counter that returns <code>[T, number][]</code>, a combinator <code>optional&lt;T&gt;(inner: Codec&lt;T&gt;): Codec&lt;T | undefined&gt;</code> and a generic client that takes a fallback <code>(lastGood: T | undefined) =&gt; T</code>: four of the five additions that are still failing after one rewrite, and the ordinary way such libraries are written.
+The suggested rewrite changes every signature of the library (<code>Deque&lt;T, Slot&gt;</code>), and its users'. <strong>Recommendation:</strong> build it, and reword the paragraph as "for now". A template already takes the carrier of a fixed tuple of bare type parameters as an argument (section 4, Fixed tuples).
+The same witness, supplied by the instantiation for each compound type the template names, keeps every container at one representation from its creation, so nothing is converted or copied and no safety is traded.
+If it is to stay, the profile should say that it is permanent, and the corpus brief should teach the other design.</li>
+<li><strong>A generic class used as an interface it does not declare</strong> (<code>skip-list</code>).
+A class that is not generic enters an interface it fits structurally.
+A generic class must declare <code>implements</code> (03-profile.html section 11, Generic interfaces and aliases, says what can enter; the diagnostic says "must declare", without "yet").
+One of the two is a hidden difference: the row does not say that the structural case is refused, or why.
+<strong>Recommendation:</strong> keep the declaration as the rule for a generic class, permanently, and write it into the row with its reason (a template's dispatch slots are fixed where it is defined).
+The diagnostic already tells the author exactly what to add, and the declared clause is checked.
+<code>skip-list</code> is then a correct refusal, and gains the clause.
+If the owner prefers interfaces to stay structural for every class of the project, it is a gap.</li>
+<li><strong><code>Error.cause</code></strong> (<code>payment-errors</code>).
+The ES2022 library declares <code>cause?: unknown</code> on <code>Error</code> and the option <code>new Error(message, { cause })</code>.
+The profile's <code>Error</code> has neither.
+A program that declares its own <code>cause</code> field cannot satisfy both <code>tsc</code> under the corpus's options and the compiler.
+<strong>Recommendation:</strong> declare both in the profile's <code>Error</code>.
+An error that wraps another is ordinary practice, the member is a fixed field, and an <code>unknown</code> is narrowed before use as everywhere.
+The program stays as written and records the gap until then.</li>
+<li><strong>A union as the argument of a structural constraint</strong> (<code>approval-workflow</code>, behind its first cause).
+<code>E extends { readonly type: string }</code> instantiated at a tagged union of event types is refused: "Only a closed class or an existing structural view can supply its slots here". The profile's row (section 11, Structural constraints used by a generic body) covers a union constraint, not a union argument.
+A state machine or a reducer generic over its event union is written this way.
+<strong>Recommendation:</strong> build it: each member of the union declares the member, so each can supply the slot, as an object entering a union constraint already does.
+Until it is built the diagnostic should say "yet".</li>
+</ol>
+<p><strong>Answered</strong> (owner, 2026-11-29): 1, the carrier rule is built (note 14, item 77); 2, a generic class instance enters an interface structurally, as any class does (item 78); 3, <code>Error</code> declares <code>cause</code> (item 79).
+Question 4, a union as a structural constraint's argument, is a gap to build under the standing rule.</p>
+</section>
+<section id="5VTSDW615S" data-kind="section">
+<h3>12.7 Verification</h3>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code></td><td align="right">exit 0</td></tr>
+<tr><td><code>rl run vm.build --target caldril-run</code> and <code>--target caldril-trace</code></td><td align="right">exit 0 each</td></tr>
+<tr><td><code>rl run package.build</code> (the packaged <code>caldril-compile</code>, Std and VM for the scratch compilations of section 12.5)</td><td align="right">exit 0</td></tr>
+<tr><td><code>ProgramCorpusTests</code> in record mode, with the Std the suite builds</td><td align="right">181/181 cases</td></tr>
+<tr><td>Caldril.TypeScript.Frontend.Tests, whole and unfiltered, with the recorded list</td><td align="right">1,747/1,747</td></tr>
+<tr><td>Node 24.22.3 strip-only, two runs of each addition</td><td align="right">30/30 byte-identical</td></tr>
+<tr><td>TypeScript 5.9.3 over each addition</td><td align="right">30/30 without diagnostics</td></tr>
+</tbody>
+</table>
+<p>The 1,747 cases are the base's 1,717 and one per addition.
+The first record run, on the programs as written, listed 28 failures: the previous ten and 18 additions.
+The recorded list, after the corrections of section 12.3 and the lighter programs of section 12.2, has 27. No program timed out in the first record run or in the recorded one.
+In a run between them, under load, <code>chess-perft</code> and <code>lisp-eval</code> did, before <code>lisp-eval</code> was made lighter; neither line is recorded.
+<code>rl run wasm.build</code>, the WASM parity run and the Release build times of section 9.3 were not repeated for this cohort.</p>
+</section>
+</section>
+</article>

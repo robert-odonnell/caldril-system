@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generated cells prototype: results</title>
+<article id="EBFR7AGPQR" data-kind="log">
+<h1>Generated cells prototype: results</h1>
+<p>Branch <code>capture-study-proto</code> (local, not pushed) in <code>capture-study/caldril-proto</code>, on top of 7cc626c.
+Compiler only: no change to the VM, the RMOD format, opcodes, the standard library or any spec.
+The MIR verifier needed no change.</p>
+<section id="9M5DTW63Q5" data-kind="section">
+<h2>Summary</h2>
+<ul>
+<li>Of the 33 original probes, 26 now agree with Node on the native VM and under WASM (9 at baseline).
+All 17 <code>10-existing</code> probes agree.
+None that agreed at baseline regressed.</li>
+<li>6 are still refused, each for a reason that has nothing to do with capture (listed below).</li>
+<li>1 still diverges: <code>w14-float-and-flag</code>.
+Its values are now right; the remaining difference is number formatting (<code>8e+09</code> where Node prints <code>8000000000</code>), which the baseline compiler also does for a plain <code>console.log(</code>${8000000000}<code>)</code>.</li>
+<li>14 further probes that I added (<code>probes/30-cell-variants</code>) to reach the cases the refused witnesses were meant to cover: 11 agree, 3 are refused (one by the prototype's own limit: a shared binding of type-parameter type).</li>
+<li>Compiler test suite: 2163 tests with the same 16 failures as the baseline.
+The 3 new tests pass.</li>
+<li><code>RILL_CAPTURE_CELLS=0</code> restores baseline behaviour with the same build (checked on the 14 variants and on the MIR dumps below).</li>
+</ul>
+</section>
+<section id="FHT2CZ6HY3" data-kind="section">
+<h2>What was built</h2>
+<p>Capture mode is a property of the declaration, not of the source language.</p>
+<ul>
+<li><code>VariableDeclarationStatementSyntax.ReferenceCapture</code> (init property) marks a local as one storage location shared by its function and every closure — what <code>let ref mut x</code> would declare.
+It travels to the binder as <code>DeclarationFlags.ReferenceCapture</code> on <code>LocalDeclaration</code>.
+HIR needed no new field: consumers read the flag through <code>HirLocal.Declaration</code>.</li>
+<li>A second, separate marker, <code>PerIterationBinding</code> / <code>DeclarationFlags.PerIterationBinding</code>, says that a declaration in the head of a three-clause <code>for</code> is a fresh binding each iteration.</li>
+<li>The legacy TypeScript elaborator sets <code>ReferenceCapture</code> on every <code>let</code> and <code>var</code> (including destructured ones), and <code>PerIterationBinding</code> on <code>let</code> but not <code>var</code>.
+<code>const</code> is unchanged.</li>
+<li>No Caldril syntax was added.
+<code>let</code> and <code>let mut</code> in Caldril sources carry neither flag.</li>
+<li><code>SharedBindingAnalyzer</code> now reads the declaration flag instead of a source-language check.
+It is an optimisation only: a reference-capture local gets a cell when a lambda captures it and it is assigned after its declaration; otherwise it keeps its frame slot and value capture.
+The step expression of a per-iteration loop head does not count as an assignment; for a <code>var</code> head it does.</li>
+<li>Type checker: <code>SharedCellType</code> synthesises a class <code>&lt;&gt;cellXXXXXXXX</code> per shared symbol, with the fields <code>CaptureFields</code> gives one capture of the value, recorded as a <code>CellFact</code>.
+A closure that captures a shared symbol captures the cell type (one handle field).</li>
+<li>MIR lowering: each shared local owned by a function gets a second local holding the cell handle.
+<code>LowerLet</code> allocates a fresh cell each time the declaration executes (so a <code>let</code> in a loop body is per iteration without further work).
+<code>TrySymbolPlace</code> resolves the symbol to field 0 of the cell, through the owner's cell local or through the handle in the closure environment.
+<code>LowerFor</code> copies a per-iteration loop-head cell into a fresh one after the body and before the step.</li>
+<li>Emitter: each cell gets a type layout built by the same routine as a closure environment (reference fields traced), with no CLOSURES entry.</li>
+</ul>
+<p>Not done: parameters.
+The notion was not added to <code>ParameterSyntax</code>/<code>ParameterDeclaration</code>, because the TypeScript elaborator declares every parameter immutable, so a parameter can never be assigned and the case cannot arise today (<code>w07</code> is refused for that reason, before capture is considered).
+Likewise <code>for…of</code> item variables and <code>catch</code> bindings are immutable.
+Supporting a reassigned parameter would need the flag on the parameter declaration and a cell initialised from the argument in the prologue.</p>
+<p>One switch was added for the study only: <code>RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1</code> makes the Caldril syntax normaliser declare every <code>let mut</code> in reference-capture mode.
+It is off by default and exists to show that the mode works from a Caldril source and to reach cases TypeScript cannot express (structs, <code>defer</code>).</p>
+</section>
+<section id="GN4A8HEDYW" data-kind="section">
+<h2>Results per probe</h2>
+<p>"before" is <code>harness/results-baseline.jsonl</code> for the original probes and a run with <code>RILL_CAPTURE_CELLS=0</code> (<code>harness/results-variants-cells-off.jsonl</code>) for the variants.
+"after" is <code>harness/results.jsonl</code>.</p>
+<section id="DRYTD7GP73" data-kind="section">
+<h3>10-existing</h3>
+<table>
+<thead>
+<tr><th>probe</th><th>before</th><th>after</th><th>Node</th><th>native (after)</th><th>WASM (after)</th><th>note</th></tr>
+</thead>
+<tbody>
+<tr><td>a32-set-basic</td><td>diverges (native <code> 3210 3 true false</code>)</td><td><strong>equivalent</strong></td><td><code>3,2,10, 3210 3 true false</code></td><td><code>3,2,10, 3210 3 true false</code></td><td><code>3,2,10, 3210 3 true false</code></td><td></td></tr>
+<tr><td>a40-foreach-entries</td><td>diverges (native <code>a0b1c2</code>)</td><td><strong>equivalent</strong></td><td><code>0a1b2ca0b1c2</code></td><td><code>0a1b2ca0b1c2</code></td><td><code>0a1b2ca0b1c2</code></td><td></td></tr>
+<tr><td>a42-min-foreach-accumulate</td><td>diverges (native ``)</td><td><strong>equivalent</strong></td><td><code>abc</code></td><td><code>abc</code></td><td><code>abc</code></td><td></td></tr>
+<tr><td>c01-counter</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>3 11 4</code></td><td><code>3 11 4</code></td><td><code>3 11 4</code></td><td></td></tr>
+<tr><td>c11-capture-by-reference</td><td>diverges (native <code>1 2 1 0</code>)</td><td><strong>equivalent</strong></td><td><code>2 7 7 2</code></td><td><code>2 7 7 2</code></td><td><code>2 7 7 2</code></td><td></td></tr>
+<tr><td>c18-curry</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>15 15 16</code></td><td><code>15 15 16</code></td><td><code>15 15 16</code></td><td></td></tr>
+<tr><td>c26-optional-callback-explicit</td><td>diverges (native <code>0 no-done done</code>)</td><td><strong>equivalent</strong></td><td><code>6 no-done done</code></td><td><code>6 no-done done</code></td><td><code>6 no-done done</code></td><td></td></tr>
+<tr><td>c29-min-shared-capture</td><td>diverges (native <code>0</code>)</td><td><strong>equivalent</strong></td><td><code>2</code></td><td><code>2</code></td><td><code>2</code></td><td></td></tr>
+<tr><td>c30-min-capture-then-reassign</td><td>diverges (native <code>1</code>)</td><td><strong>equivalent</strong></td><td><code>2</code></td><td><code>2</code></td><td><code>2</code></td><td></td></tr>
+<tr><td>c31-min-closure-writes-outer</td><td>diverges (native <code>0</code>)</td><td><strong>equivalent</strong></td><td><code>11</code></td><td><code>11</code></td><td><code>11</code></td><td></td></tr>
+<tr><td>c32-loop-let-capture-in-object</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>v0v1v2</code></td><td><code>v0v1v2</code></td><td><code>v0v1v2</code></td><td></td></tr>
+<tr><td>c33-for-of-capture-in-object</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>aabbcc</code></td><td><code>aabbcc</code></td><td><code>aabbcc</code></td><td></td></tr>
+<tr><td>c34-loop-var-capture-in-object</td><td>diverges (native <code>v0v1v2</code>)</td><td><strong>equivalent</strong></td><td><code>v3v3v3</code></td><td><code>v3v3v3</code></td><td><code>v3v3v3</code></td><td></td></tr>
+<tr><td>c35-while-loop-capture</td><td>diverges (native <code>0/0 2/1 4/2 </code>)</td><td><strong>equivalent</strong></td><td><code>0/3 2/3 4/3 </code></td><td><code>0/3 2/3 4/3 </code></td><td><code>0/3 2/3 4/3 </code></td><td></td></tr>
+<tr><td>c39-this-in-arrow</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>4 20</code></td><td><code>4 20</code></td><td><code>4 20</code></td><td></td></tr>
+<tr><td>c40-closure-captures-object</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>11 11</code></td><td><code>11 11</code></td><td><code>11 11</code></td><td></td></tr>
+<tr><td>i14-class-through-array-closure</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>106 106 true true</code></td><td><code>106 106 true true</code></td><td><code>106 106 true true</code></td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="SAR4VER3NP" data-kind="section">
+<h3>20-witnesses</h3>
+<table>
+<thead>
+<tr><th>probe</th><th>before</th><th>after</th><th>Node</th><th>native (after)</th><th>WASM (after)</th><th>note</th></tr>
+</thead>
+<tbody>
+<tr><td>w01-siblings-and-outer</td><td>diverges (native <code>10 0</code>)</td><td><strong>equivalent</strong></td><td><code>12 12</code></td><td><code>12 12</code></td><td><code>12 12</code></td><td></td></tr>
+<tr><td>w02-recursive-activations</td><td>diverges (native <code>200 100 0 </code>)</td><td><strong>equivalent</strong></td><td><code>207 105 6 </code></td><td><code>207 105 6 </code></td><td><code>207 105 6 </code></td><td></td></tr>
+<tr><td>w03-per-iteration-let-mutated</td><td>diverges (native <code>1,11,21,2,12,22,</code>)</td><td><strong>equivalent</strong></td><td><code>6,16,26,7,17,27,</code></td><td><code>6,16,26,7,17,27,</code></td><td><code>6,16,26,7,17,27,</code></td><td></td></tr>
+<tr><td>w04-loop-head-let-continue</td><td>diverges (native <code>0,2,4,</code>)</td><td><strong>equivalent</strong></td><td><code>1,3,5,</code></td><td><code>1,3,5,</code></td><td><code>1,3,5,</code></td><td></td></tr>
+<tr><td>w05-var-function-scope</td><td>diverges (native <code>2 1</code>)</td><td><strong>equivalent</strong></td><td><code>6 6</code></td><td><code>6 6</code></td><td><code>6 6</code></td><td></td></tr>
+<tr><td>w06-nested-closures</td><td>diverges (native <code>0 0</code>)</td><td><strong>equivalent</strong></td><td><code>12 12</code></td><td><code>12 12</code></td><td><code>12 12</code></td><td></td></tr>
+<tr><td>w07-captured-parameter</td><td>refused</td><td><strong>refused</strong></td><td><code>42 42</code></td><td>—</td><td>—</td><td>RILL0413 at line 2 <code>p += 1</code>: Assignment requires a mutable lvalue.</td></tr>
+<tr><td>w08-reference-reassign-vs-mutate</td><td>diverges (native <code>3 3 true</code>)</td><td><strong>equivalent</strong></td><td><code>2 51 false</code></td><td><code>2 51 false</code></td><td><code>2 51 false</code></td><td></td></tr>
+<tr><td>w09-reference-valued-cells</td><td>refused</td><td><strong>refused</strong></td><td><code>2 abb 2</code></td><td>—</td><td>—</td><td>RILL0411 at line 5 <code>concat</code>: The receiver has no callable member with this name.</td></tr>
+<tr><td>w10-generic-cell</td><td>refused</td><td><strong>refused</strong></td><td><code>2.5 z</code></td><td>—</td><td>—</td><td>RILL0416 at line 1 <code>[(v: T) =&gt; void, () =&gt; T]</code>: A fixed tuple requires closed element types; open generic tuple elements are not yet supported.</td></tr>
+<tr><td>w11-async-scalar</td><td>refused</td><td><strong>refused</strong></td><td><code>12</code></td><td>—</td><td>—</td><td>RILL0200 at line 3 <code>async (): Promise&lt;void&gt; =&gt; { n += 1; }</code>: an async or generator lambda is not supported yet.</td></tr>
+<tr><td>w12-async-reference</td><td>refused</td><td><strong>refused</strong></td><td><code>axy</code></td><td>—</td><td>—</td><td>RILL0411 at line 7 <code>then</code>: The receiver has no callable member with this name.</td></tr>
+<tr><td>w13-gc-pressure</td><td>diverges (native <code>0 0</code>)</td><td><strong>equivalent</strong></td><td><code>5000 5000</code></td><td><code>5000 5000</code></td><td><code>5000 5000</code></td><td></td></tr>
+<tr><td>w14-float-and-flag</td><td>diverges (native <code>0.5 false 0</code>)</td><td><strong>diverges</strong></td><td><code>4.25 true 8000000000</code></td><td><code>4.25 true 8e+09</code></td><td><code>4.25 true 8e+09</code></td><td></td></tr>
+<tr><td>w15-closure-per-iteration-shared-outer</td><td>refused</td><td><strong>refused</strong></td><td><code>12</code></td><td>—</td><td>—</td><td>RILL0419 at line 4 <code>fs.push(() =&gt; { sum += k; })</code>: The type is outside the Caldril v1 closed template argument envelope.</td></tr>
+<tr><td>w16-read-only-capture-stays-value</td><td>equivalent</td><td><strong>equivalent</strong></td><td><code>11 12</code></td><td><code>11 12</code></td><td><code>11 12</code></td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="7QZ04N6WV1" data-kind="section">
+<h3>30-cell-variants</h3>
+<table>
+<thead>
+<tr><th>probe</th><th>before</th><th>after</th><th>Node</th><th>native (after)</th><th>WASM (after)</th><th>note</th></tr>
+</thead>
+<tbody>
+<tr><td>v01-reference-valued-cells</td><td>diverges (native <code>0 a 1</code>)</td><td><strong>equivalent</strong></td><td><code>2 abb 2</code></td><td><code>2 abb 2</code></td><td><code>2 abb 2</code></td><td></td></tr>
+<tr><td>v02-generic-cell-object</td><td>diverges (native <code>1 a</code>)</td><td><strong>refused</strong></td><td><code>2.5 z</code></td><td>—</td><td>—</td><td>RILL0400 at line 4 <code>cur</code>: A variable that a closure shares and reassigns cannot have a type that mentions a type parameter (capture-cell</td></tr>
+<tr><td>v03-closed-cell-in-generic</td><td>diverges (native <code>0 0</code>)</td><td><strong>equivalent</strong></td><td><code>3 1</code></td><td><code>3 1</code></td><td><code>3 1</code></td><td></td></tr>
+<tr><td>v05-closures-in-array-shared-outer</td><td>diverges (native <code>0 6</code>)</td><td><strong>equivalent</strong></td><td><code>12 12</code></td><td><code>12 12</code></td><td><code>12 12</code></td><td></td></tr>
+<tr><td>v06-control-flow</td><td>diverges (native <code>|</code>)</td><td><strong>equivalent</strong></td><td><code>12 1102 12 1112 2122 0 2 1 2 4 | d!! 1102 12 1112 2122 0 2 1 2 4</code></td><td><code>12 1102 12 1112 2122 0 2 1 2 4 | d!! 1102 12 1112 2122 0 2 1 2 4</code></td><td><code>12 1102 12 1112 2122 0 2 1 2 4 | d!! 1102 12 1112 2122 0 2 1 2 4</code></td><td></td></tr>
+<tr><td>v07-narrowing</td><td>diverges (native <code>null 1 1</code>)</td><td><strong>equivalent</strong></td><td><code>null 4 1 8</code></td><td><code>null 4 1 8</code></td><td><code>null 4 1 8</code></td><td></td></tr>
+<tr><td>v08-capture-before-declaration</td><td>refused</td><td><strong>refused</strong></td><td><code>2</code></td><td>—</td><td>—</td><td>RILL0301 at line 3 <code>x</code>: Cannot find name 'x'.</td></tr>
+<tr><td>v09-scalars</td><td>diverges (native <code>false -1 5  0166</code>)</td><td><strong>equivalent</strong></td><td><code>true 4 8 017 0188</code></td><td><code>true 4 8 017 0188</code></td><td><code>true 4 8 017 0188</code></td><td></td></tr>
+<tr><td>v10-destructured</td><td>diverges (native <code>11 2 x y</code>)</td><td><strong>equivalent</strong></td><td><code>12 1 xy y</code></td><td><code>12 1 xy y</code></td><td><code>12 1 xy y</code></td><td></td></tr>
+<tr><td>v11-closure-owned-cells</td><td>diverges (native <code>2 4 2 101 102</code>)</td><td><strong>equivalent</strong></td><td><code>3 5 3 101 102</code></td><td><code>3 5 3 101 102</code></td><td><code>3 5 3 101 102</code></td><td></td></tr>
+<tr><td>v12-module-scope-and-functions</td><td>refused</td><td><strong>refused</strong></td><td><code>8</code></td><td>—</td><td>—</td><td>RILL0301 at line 3 <code>total</code>: Cannot find name 'total'.</td></tr>
+<tr><td>v13-loop-var-and-let-heads</td><td>diverges (native <code>0,1,2,0,2,4,10,11,0,1,2,0,2,4,20,21,</code>)</td><td><strong>equivalent</strong></td><td><code>3,3,3,1,3,5,10,11,3,3,3,1,3,5,20,21,</code></td><td><code>3,3,3,1,3,5,10,11,3,3,3,1,3,5,20,21,</code></td><td><code>3,3,3,1,3,5,10,11,3,3,3,1,3,5,20,21,</code></td><td></td></tr>
+<tr><td>v14-tuple-valued</td><td>diverges (native <code>11 2 1 2</code>)</td><td><strong>equivalent</strong></td><td><code>12 1 2 1</code></td><td><code>12 1 2 1</code></td><td><code>12 1 2 1</code></td><td></td></tr>
+<tr><td>v15-closure-in-loop-step</td><td>diverges (native <code>0,100,2,300,4,500,</code>)</td><td><strong>equivalent</strong></td><td><code>1,300,3,500,5,600,</code></td><td><code>1,300,3,500,5,600,</code></td><td><code>1,300,3,500,5,600,</code></td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="J74G83GZM5" data-kind="section">
+<h3>Refusals that remain, and why</h3>
+<table>
+<thead>
+<tr><th>probe</th><th>cause</th><th>related to capture?</th></tr>
+</thead>
+<tbody>
+<tr><td>w07-captured-parameter</td><td>TypeScript parameters are elaborated immutable; <code>p += 1</code> is refused</td><td>no (but see "Not done: parameters")</td></tr>
+<tr><td>w09-reference-valued-cells</td><td><code>Array.prototype.concat</code> is not in the subset. <code>v01</code> is the same probe with a spread and agrees</td><td>no</td></tr>
+<tr><td>w10-generic-cell</td><td>the return type <code>[(v: T) =&gt; void, () =&gt; T]</code> is an open generic tuple. <code>v02</code> removes the tuple and then hits the prototype's own limit</td><td>no, then yes</td></tr>
+<tr><td>w11-async-scalar</td><td>async lambdas are not supported</td><td>no</td></tr>
+<tr><td>w12-async-reference</td><td><code>Promise.then</code> is not in the subset. See <code>manual/a2</code> below for the same shape driven with <code>.get()</code></td><td>no</td></tr>
+<tr><td>w15-closure-per-iteration-shared-outer</td><td><code>(() =&gt; void)[]</code> as a <code>push</code> argument is outside the closed template argument envelope. <code>v05</code> holds the closures in objects and agrees</td><td>no</td></tr>
+<tr><td>v02-generic-cell-object</td><td><strong>prototype limit</strong>: a shared binding whose type mentions a type parameter is reported as an error</td><td>yes</td></tr>
+<tr><td>v08-capture-before-declaration</td><td>the binder rejects a lambda that names a <code>let</code> declared later (<code>Cannot find name 'x'</code>), so a closure can never hold a cell that does not exist yet</td><td>no</td></tr>
+<tr><td>v12-module-scope-and-functions</td><td>a module-scope <code>let</code> is not visible from a named function (<code>Cannot find name 'total'</code>)</td><td>no</td></tr>
+</tbody>
+</table>
+</section>
+<section id="J0X2MJ9Y3R" data-kind="section">
+<h3>Manual cases (<code>harness/manual/</code>, not tsc-clean or not TypeScript, so outside the harness)</h3>
+<p>Each was run natively and under WASM with cells on and off; native and WASM always agreed.</p>
+<table>
+<thead>
+<tr><th>case</th><th>cells on</th><th>cells off</th><th>expected</th></tr>
+</thead>
+<tbody>
+<tr><td>a1-async.ts — sync lambda writes an async function's locals across awaits</td><td><code>13 abb</code></td><td><code>11 a</code></td><td><code>13 abb</code></td></tr>
+<tr><td>a3-async-callback-scalar.ts — callback run inside an async callee writes the caller's number</td><td><code>3 2</code></td><td><code>0 2</code></td><td><code>3 2</code></td></tr>
+<tr><td>a4-async-callback-reference-read.ts — callee's callback reads a reassigned string; caller stores the callee's result</td><td><code>bc 2</code></td><td><code>ac 0</code></td><td><code>bc 2</code></td></tr>
+<tr><td>a2-async-callback.ts — w12 shape: callback run inside an async callee assigns a new string to the caller's binding</td><td>trap <code>CrossStoreRef</code></td><td>trap <code>CrossStoreRef</code></td><td><code>axy</code></td></tr>
+<tr><td>r1-let-mut.caldril (default) — native <code>let mut</code>, captured and reassigned</td><td><code>2 21 2</code></td><td><code>2 21 2</code></td><td>value capture, unchanged</td></tr>
+<tr><td>r1-let-mut.caldril with <code>RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1</code></td><td><code>2 22 22</code></td><td>—</td><td>reference capture</td></tr>
+<tr><td>r3-defer-try.caldril with the switch — <code>defer</code>, <code>try</code>/<code>catch</code>/<code>finally</code> read a binding a closure writes</td><td><code>7 1107 1107 1108</code></td><td><code>0 1100 1100 1100</code></td><td>reference capture</td></tr>
+<tr><td>r5-wide.caldril with the switch — <code>i64</code>, <code>f64</code>, <code>string?</code> cells</td><td><code>5 3 1</code></td><td><code>1 1 0</code></td><td>reference capture</td></tr>
+<tr><td>r2-struct.caldril with the switch — struct-typed shared binding</td><td>compile error (limit)</td><td><code>11 2</code></td><td>—</td></tr>
+<tr><td>r4-generic.caldril with the switch — type-parameter-typed shared binding</td><td>compile error (limit)</td><td><code>1</code></td><td>—</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="VN669VZ356" data-kind="section">
+<h2>MIR before and after</h2>
+<p><code>caldril-compile dump mir</code>, <code>RILL_CAPTURE_CELLS=0</code> against the default.
+Abridged: locals and blocks only, several statements per line, local names written in for the string ids, type decorations dropped.</p>
+<section id="1GW8MGD1XH" data-kind="section">
+<h3>w01-siblings-and-outer (<code>let n</code>, two closures, owner writes between calls)</h3>
+<p>Before — each closure environment gets a copy of <code>n</code>; the owner keeps <code>l1</code>:</p>
+<pre><code>l1 name=n type=F64
+  t1 = 0f64
+  l1 = t1
+  t2 = load l1
+  t3 = init type#39 [field#0=t2:F64]          ; environment of inc, holds a copy
+  t4 = make_closure t3
+  ...
+  t10 = load l1                               ; n += 10 on the frame slot
+  t11 = t10 Add t9
+  l1 = t11
+inc:  t3 = load field(t1, 0) ; t4 = t3 Add t2 ; field(t1, 0) = t4      ; writes its own copy</code></pre>
+<p>After — <code>l2</code> holds the cell; environments hold its handle; every access goes through field 0:</p>
+<pre><code>l1 name=n type=F64            ; frame slot, written once by the declaration
+l2 name=n type=Object:type#39 ; cell handle
+  t1 = 0f64
+  l1 = t1
+  t2 = load l1
+  t3 = init type#39 [field#0=t2:F64]          ; the cell
+  l2 = t3
+  t4 = load l2
+  t5 = init type#40 [field#0=t4:Object:type#39]   ; environment of inc, holds the cell handle
+  t6 = make_closure t5
+  ...
+  t11 = load l2                               ; n += 10 through the cell
+  t13 = load field(t11, 0)
+  t14 = t13 Add t12
+  field(t11, 0) = t14
+inc:  t2 = load field(t1, 0)                  ; cell handle from the environment
+      t4 = load field(t2, 0) ; t5 = t4 Add t3 ; field(t2, 0) = t5</code></pre>
+</section>
+<section id="DFG7PK2A54" data-kind="section">
+<h3>c11-capture-by-reference (module scope <code>let x</code>, read and write closures)</h3>
+<p>After (the top-level function): <code>x = 2</code> after the closures exist is <code>field(t10, 0) = t11</code> on the cell both environments hold.</p>
+<pre><code>  t1 = 1f64 ; l1 = t1 ; t2 = load l1
+  t3 = init type#45 [field#0=t2:F64] ; l2 = t3            ; cell for x
+  t4 = load l2 ; t5 = init type#46 [field#0=t4:Object:type#45] ; t6 = make_closure t5   ; read
+  t7 = load l2 ; t8 = init type#47 [field#0=t7:Object:type#45] ; t9 = make_closure t8   ; write
+  t10 = load l2 ; t11 = 2f64 ; field(t10, 0) = t11        ; x = 2</code></pre>
+<p>Before, the same statement was <code>l1 = t11</code> and neither closure saw it.</p>
+</section>
+<section id="DX9ZH27MV9" data-kind="section">
+<h3>w04-loop-head-let-continue (<code>for (let i = 0; …; i++)</code>, <code>i</code> written in the body)</h3>
+<p>After — block <code>b4</code> is the step block, reached by fallthrough and by <code>continue</code>:</p>
+<pre><code>b1:  t2 = 0 ; l1 = t2 ; t3 = load l1
+     t4 = init type#45 [field#0=t3:I32] ; l2 = t4         ; cell for iteration 0
+b2:  t5 = load l2 ; t6 = load field(t5, 0) ; t8 = t6 LessThan t7 ; branch …
+b3:  t12 = load l2
+     t13 = init type#46 [field#0=t12:Object:type#45]      ; closure captures this iteration's cell
+     …
+b4:  t28 = load l2 ; t29 = load field(t28, 0)
+     t30 = init type#45 [field#0=t29:I32] ; l2 = t30      ; fresh cell, copied from the previous one
+     t31 = load l2 ; t32 = load field(t31, 0) ; t34 = t32 Add t33 ; field(t31, 0) = t34   ; i++
+     goto b2</code></pre>
+<p>Before there was no cell: the closure copied <code>i</code> when it was created, so the body's later <code>i++</code> was lost (<code>0,2,4,</code> where Node prints <code>1,3,5,</code>).
+For <code>var</code> (c34, v13) block <code>b4</code> has no copy and every closure shares the one cell.</p>
+</section>
+<section id="F3AQJEBG10" data-kind="section">
+<h3>w13-gc-pressure (class-valued and number-valued cells, 5000 reassignments from a closure)</h3>
+<p>Closure body <code>cur = new Node1(cur.v + i); total += 1;</code>.
+Before, it wrote its own environment fields:</p>
+<pre><code>  t2 = new_object type#14 ; t4 = load field(t3, 0) ; t5 = load field(t4, 0) ; …
+  field(t1, 0) = t2                          ; environment field 0 = cur
+  t10 = load field(t8, 1) ; t11 = t10 Add t9 ; field(t8, 1) = t11     ; environment field 1 = total</code></pre>
+<p>After, the environment holds two cell handles and the writes land in the cells the owner reads:</p>
+<pre><code>  t2 = load field(t1, 0)                     ; cell of cur
+  t3 = new_object type#14 ; t6 = load field(t5, 0) ; t7 = load field(t6, 0) ; …
+  field(t2, 0) = t3                          ; cur = new Node1(…): a traced reference field
+  t11 = load field(t10, 1)                   ; cell of total
+  t13 = load field(t11, 0) ; t14 = t13 Add t12 ; field(t11, 0) = t14</code></pre>
+<p>Result <code>5000 5000</code> natively and under WASM (baseline <code>0 0</code>).</p>
+</section>
+</section>
+<section id="P81XE49T25" data-kind="section">
+<h2>Cost of the generated code</h2>
+<ul>
+<li>One heap allocation each time the declaration of a shared binding executes, plus one per iteration for a shared per-iteration loop head.
+Nothing for a binding that is not both captured and reassigned.</li>
+<li>One extra field load per read or write (load the handle, then the field), two inside a closure (environment, then cell).
+The lowering reloads the handle on every access and keeps a dead frame-slot write at the declaration; neither was optimised.</li>
+<li>A cell holds what one capture of the value holds: one slot, or two for <code>f64</code>/<code>i64</code>.</li>
+</ul>
+</section>
+<section id="YGYQQWYX0M" data-kind="section">
+<h2>Size of the change</h2>
+<p><code>git diff --stat 7cc626c</code> (15 files, +386 −18):</p>
+<table>
+<thead>
+<tr><th>file</th><th>+</th><th>−</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril.Compiler.Mir/Lowering/MirCompiler.cs</td><td>160</td><td>2</td></tr>
+<tr><td>Caldril.Compiler.Semantics/TypeChecking/BodyTyping.cs</td><td>55</td><td>1</td></tr>
+<tr><td>Caldril.Compiler.Emit/RmodV6Emitter.cs</td><td>25</td><td>0</td></tr>
+<tr><td>Caldril.Compiler.Semantics/Hir/SharedBindingAnalyzer.cs</td><td>17</td><td>7</td></tr>
+<tr><td>Caldril.Compiler.Semantics/TypeChecking/Facts/SemanticFacts.cs</td><td>11</td><td>0</td></tr>
+<tr><td>Caldril.Compiler.Syntax/Tree/StatementSyntax.cs</td><td>11</td><td>0</td></tr>
+<tr><td>Caldril.Compiler.Syntax/Tree/SyntaxNormalizer.Statements.cs (study switch)</td><td>10</td><td>1</td></tr>
+<tr><td>Legacy frontend elaborator</td><td>10</td><td>1</td></tr>
+<tr><td>Caldril.Compiler.Semantics/Binding/BindingBodies.cs</td><td>8</td><td>3</td></tr>
+<tr><td>Caldril.Compiler.Semantics/Binding/BindingModel.cs</td><td>4</td><td>1</td></tr>
+<tr><td>Legacy frontend elaborator features</td><td>2</td><td>2</td></tr>
+<tr><td>Caldril.Compiler.Semantics/TypeChecking/TypeChecker.cs</td><td>2</td><td>0</td></tr>
+<tr><td>Caldril.Compiler.Semantics/TypeChecking/Facts/FactTable.cs</td><td>1</td><td>0</td></tr>
+<tr><td>Caldril.Compiler.Semantics/TypeChecking/TypeFacts.cs</td><td>1</td><td>0</td></tr>
+<tr><td>tests/Caldril.Compiler.Tests/Driver/CaptureStudyCellTests.cs (new)</td><td>69</td><td>0</td></tr>
+</tbody>
+</table>
+<p>Plus the analyzer from 7cc626c (101 lines in 3 files).
+Compiler source without the test: 317 added, 18 removed.</p>
+</section>
+<section id="EY7NQY0FA8" data-kind="section">
+<h2>Declaration-driven gate versus the inferred gate</h2>
+<p>The first working version gated on the source language and needed no change to syntax, binder or elaborator.
+Moving the mode onto the declaration cost:</p>
+<table>
+<thead>
+<tr><th>file</th><th>lines</th><th>what</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril.Compiler.Syntax/Tree/StatementSyntax.cs</td><td>+11</td><td><code>ReferenceCapture</code>, <code>PerIterationBinding</code> init properties</td></tr>
+<tr><td>Caldril.Compiler.Semantics/Binding/BindingModel.cs</td><td>+4 −1</td><td>two <code>DeclarationFlags</code> bits</td></tr>
+<tr><td>Caldril.Compiler.Semantics/Binding/BindingBodies.cs</td><td>+8 −3</td><td>carry the flags into <code>LocalDeclaration</code></td></tr>
+<tr><td>Legacy frontend elaborator</td><td>+12 −3</td><td>set the flags on <code>let</code>/<code>var</code>; tell <code>var</code> from <code>let</code></td></tr>
+<tr><td>SharedBindingAnalyzer.cs</td><td>+17 −7</td><td>read the flag; <code>var</code> loop heads count step writes</td></tr>
+</tbody>
+</table>
+<p>About 50 lines in 6 files.
+It also bought two things the inferred gate could not do: <code>var</code> loop heads (c34, v13) are told apart from <code>let</code> heads, and the mode is reachable from a Caldril source (r1, r3, r5).
+<code>DeclarationFlags</code> is a <code>byte</code> and these two bits fill it; a further flag needs a wider enum.</p>
+<p>The binder sets <code>ReferenceCapture</code> only when the declaration is also <code>Mutable</code>; mutability checks are unchanged.</p>
+</section>
+<section id="3Z8KT33V6Q" data-kind="section">
+<h2>What real <code>let ref mut</code> syntax in Caldril would additionally take (not implemented)</h2>
+<ul>
+<li>Grammar: <code>compiler/grammar/Caldril.ebnf</code>, <code>VariableHead</code> — <code>"let", [ MutModifier ], …</code> becomes <code>"let", [ "ref" ], [ MutModifier ], …</code> (with <code>ref</code> only before <code>mut</code>), then regenerate the RDPG parser classes (<code>Caldril.Compiler.Syntax/Parsing/RillGrammarClasses.cs</code>).
+<code>ref</code> is already a token (parameters).</li>
+<li>Syntax normaliser: <code>SyntaxNormalizer.Statements.cs</code>, where <code>mutability</code> is read from the head — set <code>ReferenceCapture</code> when the head has <code>ref</code> (the study switch sits on exactly that line), and the same in <code>ProjectDestructuring</code> for <code>let ref mut [a, b] = …</code>.
+A diagnostic for <code>let ref x</code> without <code>mut</code>.</li>
+<li>Binder: nothing more; <code>BindVariableDeclaration</code> already carries the flag.
+<code>for</code> initialisers go through the same path.</li>
+<li>Decide and implement parameters (<code>ref mut</code> on a parameter already means pass-by-reference, so a reference-capture parameter needs its own spelling or is left out), the struct and type-parameter limits below, and whether a Caldril <code>for</code> head is per iteration (<code>PerIterationBinding</code> is separate and unset).</li>
+<li>Specs: <code>spec/10-language/07-statements-and-control-flow.html</code> (local declaration forms), <code>08-functions-and-callables.html</code> LANG-FUNC-004 (capture semantics), <code>11-grammar-concordance.html</code>, <code>spec/40-compiler/06-hir.html</code> (captures), <code>09-type-checking.html</code> (cell facts), <code>12-hir-to-mir-lowering.html</code>, <code>16-emission.html</code> (cell layouts), the frontend specification (<code>let</code>/<code>var</code> mapping, CMP-TS-003 loops).
+Editor grammar under <code>editors/vscode</code>.</li>
+<li>Tests: grammar conformance (<code>GrammarClauseConformanceTests</code>), binding, and execution tests for the three binding kinds.</li>
+</ul>
+</section>
+<section id="DRJA14NZ6N" data-kind="section">
+<h2>Limits of the prototype</h2>
+<p>Each is reported by the compiler or cannot be reached; none is silently wrong as far as I found.</p>
+<ol>
+<li><strong>Type-parameter-typed shared bindings</strong> (<code>v02</code>, <code>r4</code>): compile error "A variable that a closure shares and reassigns cannot have a type that mentions a type parameter (capture-cell prototype limit)". Supporting it means a generic cell class: a generated type owner, a type-argument vector for each of the owner, the environment and the closure body, and a type template in the emitter — the machinery a generic closure environment already has, but driven from <code>program.Closures</code>.
+I did not attempt it.
+A shared binding of closed type inside a generic function works (<code>v03</code>).</li>
+<li><strong>Struct-typed (flattened) shared bindings</strong> (<code>r2</code>): compile error "…cannot have a struct type…". Not reachable from TypeScript as far as I could find (tuples and object literals are handles; <code>v14</code>).
+Only exercised through the study switch.</li>
+<li><strong>Parameters, <code>for…of</code> items, <code>catch</code> bindings</strong>: not given the mode.
+All are immutable from TypeScript, so the case does not arise; <code>w07</code> stays refused as at baseline.</li>
+<li><strong>Generic limits and async lambdas</strong> as at baseline (<code>w10</code>, <code>w11</code>, <code>w15</code>).</li>
+<li><strong>Loop head edge</strong>: a closure created in the condition or step expression of a per-iteration <code>for</code> captures whichever cell is current when it runs.
+<code>v15</code> tries one such program and agrees with Node; I did not look for a counterexample beyond it.</li>
+<li><strong><code>let</code> without an initializer</strong> gets a zeroed cell; reading it before assigning gives zero/null where TypeScript gives <code>undefined</code> (tsc rejects most such reads).</li>
+<li><strong><code>RILL_CAPTURE_CELLS=0</code></strong> is read in the analyzer, so with it off no cell fact exists anywhere.</li>
+</ol>
+</section>
+<section id="7BYDK1N6VC" data-kind="section">
+<h2>Interactions observed</h2>
+<ul>
+<li><strong>Async functions.</strong>
+Locals of an async function live in its worker, and cells work there across awaits (<code>a1</code>).
+A callback passed into an async callee can read and write scalars in the caller's cell (<code>a3</code>) and read a reference from it (<code>a4</code>).</li>
+<li><strong>Stores.</strong>
+<code>a2</code> (the <code>w12</code> shape) traps <code>CrossStoreRef</code> when the callback, running inside the async callee, stores a string it built there into the caller's cell.
+It traps identically with cells off, where the write goes to the closure's own environment (presumably because the caller allocated that too; I did not trace the stores).
+So the cell lowering adds no new trap of this kind in the cases tried, but it does not remove the existing one, and with cells the write that traps is one TypeScript authors will expect to work.
+Async lambdas (<code>w11</code>) are refused, so that route could not be tried.</li>
+<li><strong>Narrowing.</strong>
+Reads of a shared union or nullable binding go through the cell and behave (<code>v07</code>, <code>v09</code>).
+The subset's own narrowing limits are unchanged (a nullable number needs <code>??</code> or <code>!</code>).</li>
+<li><strong>Structs.</strong>
+Refused (limit 2).</li>
+<li><strong>Generic contexts.</strong>
+Closed-type cell in a generic function works (<code>v03</code>); type-parameter cell is refused (limit 1).</li>
+<li><strong><code>for…of</code>.</strong>
+A <code>let</code> in the body is a fresh cell per iteration (<code>w03</code>); closures made per iteration share an outer cell (<code>v05</code>, <code>a32</code>, <code>a40</code>, <code>a42</code>).</li>
+<li><strong><code>switch</code>, <code>try</code>/<code>catch</code>/<code>finally</code>, <code>while</code>, nested <code>for</code> with <code>break</code>/<code>continue</code>.</strong>
+<code>v06</code> agrees.
+Labelled statements are not in the subset.</li>
+<li><strong><code>defer</code>.</strong>
+Not expressible in TypeScript; <code>r3</code> through the study switch behaves as reference capture.</li>
+<li><strong>GC.</strong>
+<code>w13</code> (5000 allocations stored through a cell) agrees natively and under WASM; the cell's reference field is in its layout's traced offsets.</li>
+<li><strong>Destructuring.</strong>
+<code>let [a, b]</code> and <code>let { p, q }</code> bindings carry the mode (<code>v10</code>).</li>
+<li><strong>Module-scope <code>let</code></strong> is a local of the top-level function and is shared with lambdas there (<code>c11</code>); named functions cannot see it at all (<code>v12</code>), as at baseline.</li>
+</ul>
+</section>
+<section id="2EPM7B7XVK" data-kind="section">
+<h2>Tests</h2>
+<p><code>dotnet test tests/Caldril.Compiler.Tests -c Release</code>: Failed 16, Passed 2147, Total 2163.
+The 16 failing names are identical to the baseline list.
+New tests (<code>CaptureStudyCellTests</code>): Caldril <code>let mut</code> keeps value capture; a TypeScript <code>let</code> shares one location; a loop-head <code>let</code> is per iteration and a <code>var</code> is not.
+With <code>RILL_CAPTURE_CELLS=0</code> the two TypeScript tests fail and the Caldril one passes, as intended; the full suite was not rerun in that mode.</p>
+</section>
+</article>

@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: generics in the new backend</title>
+<article id="K3BHGA4RGY" data-kind="log">
+<h1>Phase 3: generics in the new backend</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Profile P-7 (<a href="03-profile.html">03</a>) leaves the mechanism to the backend: "VM templates where representable, specialise otherwise". This note records the decision, how the IR carries generics, what a frontend must supply, and what is left.
+Date: 2026-11-26.
+Branch <code>ts-phase3-generics</code>.</p>
+<section id="Z7Q36T3HVV" data-kind="section">
+<h2>1. Decision: VM templates, no backend specialisation</h2>
+<p>Every generic definition is compiled <strong>once, as a VM template</strong>.
+The VM stamps a concrete function or type per closed argument vector at load (<code>VM-GEN-001</code>, <code>-006</code>).
+The backend never substitutes type arguments into code.
+A construct that templates cannot express is refused by the emitter with a clear exception (section 6).
+The fix for it is a VM or RMOD change (section 7), not a second mechanism.</p>
+<p>Why:</p>
+<ol>
+<li><strong>Separate compilation.</strong>
+The TypeScript runtime library will be its own module, with generic <code>Array</code>, <code>Map</code>, <code>Set</code> and <code>Promise</code> code (<a href="01-new-compiler.html">01</a> section 7.4).
+A consumer must instantiate that library's generics at the consumer's own types.
+Templates do this through generic callable imports (<code>VM-GEN-005(2)</code>).
+Specialisation would need the library's IR inside every consumer.
+This works today: a test instantiates Std's <code>equalsOf&lt;T&gt;</code>, a template the old compiler wrote into <code>Std.rmod</code>, at this module's types.</li>
+<li><strong>The VM already does the work, and it is specified and tested.</strong>
+<ul>
+<li>Stamping, a structural cache, provisional entries, transactional roots and expansion budgets (<code>VM-GEN-001</code> to <code>-004</code>).</li>
+<li>Unboxed generic slots, including a whole 64-bit cell for <code>f64</code> (<code>VM-GEN-008</code>).</li>
+<li>Generic closures (<code>VM-GEN-009</code>) and generic capture cells (template kind 2).</li>
+</ul>
+</li>
+<li><strong>The operations that seem to need the concrete type are expressible in a template:</strong>
+<ul>
+<li><code>===</code> on a type parameter's values: <code>@equals_builtin</code> with a runtime type witness (<code>STD-CORE-009</code>).
+Numbers compare by IEEE rules, strings by content, everything else by identity, which is TypeScript's <code>===</code> for these types.</li>
+<li>type tests: <code>CONST_TID</code> patches resolved per instantiation, and <code>@to_object&lt;T&gt;</code> before testing a type parameter's value;</li>
+<li>operations on a constrained parameter: <code>Reinterpret</code> (section 5, step 9).</li>
+</ul>
+</li>
+<li><strong>Robust to the other slices.</strong>
+A template needs only that each IR node maps its types through the shared <code>Reference</code> and <code>Slot</code>.
+Specialisation needs a rewriter that substitutes inside every node of every slice: arrays, unions, exceptions, async.</li>
+<li><strong>Code size.</strong>
+The module holds one body per definition.
+At run time the VM's stamped copies are exactly what specialisation would have produced.</li>
+</ol>
+</section>
+<section id="EP8EZS7VP9" data-kind="section">
+<h2>2. Rejected alternatives</h2>
+<ul>
+<li><strong>Monomorphisation in the backend.</strong>
+The IR would carry type parameters and the backend would emit a copy per instantiation.
+<ul>
+<li>It cannot cross modules (reason 1 above).</li>
+<li>It needs a substituting rewriter over every node kind (reason 4).</li>
+<li>It produces nothing to export.</li>
+<li>Unbounded instantiation has to be refused either way.</li>
+</ul>
+</li>
+<li><strong>Mixed: templates, plus specialisation where templates fall short.</strong>
+Only two TypeScript constructs fall short: a generic base class and a virtual generic method (section 7).
+<ul>
+<li>Specialising a class hierarchy is contagious.
+No template can name a specialised class at open arguments, so every generic definition that touches the class must be specialised too, transitively, and none of them can be exported.</li>
+<li>A virtual generic method has an open set of instantiations across modules.</li>
+<li>A second mechanism is not worth this.
+The VM change in section 7 is smaller and keeps one model.</li>
+</ul>
+</li>
+<li><strong>Erasure: one closed body over boxed values.</strong>
+It would box every number on every generic boundary, and it discards the VM's unboxed generic slots.</li>
+</ul>
+</section>
+<section id="R9E4KMDV21" data-kind="section">
+<h2>3. How the IR maps onto RMOD</h2>
+<p>The IR is in <code>Ir/Generics.cs</code>.
+The emission is in <code>Emission/ModuleEmitter.Generics.cs</code> and <code>Emission/FunctionEmitter.Generics.cs</code>.</p>
+<table>
+<thead>
+<tr><th>IR</th><th>RMOD</th><th>Spec</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ExecutableProgram.Templates[i]</code></td><td><code>TemplateBody</code>, parameter vector <code>[Type 0..n-1, Function 0..m-1]</code>. A type parameter's value lives in a <code>Handle</code> slot under the <code>GenericAbi</code> role.</td><td><code>VM-GEN-008(1)</code>, <code>(2)</code></td></tr>
+<tr><td>Generic <code>IrClass</code> (<code>TypeParameterCount &gt; 0</code>)</td><td>Class <code>TypeTemplateDefinition</code> with: a layout recipe of the class's own fields (a type-parameter field has <code>Handle</code> storage); its constructors and methods; vtable recipes (a template request forwarding <code>[T0..]</code>, or <code>Closed</code> for a slot inherited from the closed base); and a closure-body recipe</td><td><code>CMP-GENERICS-011</code>, <code>-014</code>, <code>-015</code>, <code>-016</code>, <code>RMOD-SECTIONS-006</code></td></tr>
+<tr><td>Field typed by a type parameter</td><td>Two slots, moved by <code>LD_FIELD_WIDE</code> and <code>ST_FIELD_WIDE</code>, from closed code too</td><td><code>VM-GEN-008(4)</code>, <code>VM-LAYOUT-003(5)</code></td></tr>
+<tr><td><code>IrCallee.Generic</code>, a constructor in <code>NewGeneric</code></td><td>A <code>CALL</code> placeholder with a <code>CallTemplate</code> patch to an instantiation request</td><td><code>VM-GEN-006(2)</code>, <code>CMP-GENERICS-011</code></td></tr>
+<tr><td><code>NewGeneric</code>, <code>GenericClosure</code>, <code>InstanceOfGeneric</code>, a type witness</td><td><code>CONST_TID</code> with a <code>ConstTid</code> patch, open inside a template</td><td><code>VM-GEN-006(2)</code>, <code>VM-GEN-007</code></td></tr>
+<tr><td><code>IrCallee.GenericVirtual</code></td><td><code>CALL_VIRT</code>, whose evidence carries the slot signature substituted at the receiver's arguments</td><td><code>VM-LAYOUT-008</code></td></tr>
+<tr><td>Requests</td><td>Interned structurally. A request whose arguments are all closed is a root, and so is every closed local constructed type the module names.</td><td><code>CMP-GENERICS-002</code>, <code>-012</code>, <code>-013</code></td></tr>
+<tr><td><code>IrCallee.ImportedGeneric</code></td><td>A <code>ModuleImport.Callable</code> with its generic parameters, plus a request</td><td><code>VM-GEN-005(2)</code></td></tr>
+<tr><td><code>===</code> / <code>!==</code> on two values of one type parameter</td><td><code>@equals_builtin(tid(T), a, b)</code></td><td><code>STD-CORE-009</code></td></tr>
+<tr><td><code>instanceof</code> on a type parameter's value</td><td><code>@to_object&lt;T&gt;</code>, then <code>TYPE_TEST</code></td><td><code>VM-LAYOUT-008(3)</code></td></tr>
+<tr><td>Generic closure environment, generic cell</td><td>A class template with a <code>ClosureBody</code> recipe; a class template with <code>IsCell</code> (kind 2), which sets relocating stores</td><td><code>VM-GEN-009</code>, <code>CMP-SHARE-004</code>, <code>VM-RELOC-008(2)</code></td></tr>
+<tr><td>Polymorphic recursion</td><td>Refused before emission, by a finite-closure check over the image</td><td><code>VM-GEN-004</code>, <code>RMOD-TEMPLATE-003</code></td></tr>
+</tbody>
+</table>
+<p>Closed functions keep their indices in <code>ExecutableProgram.Functions</code>.
+Templates have their own table and index space, so no existing index moves.</p>
+</section>
+<section id="D2WNPTHB96" data-kind="section">
+<h2>4. Type arguments</h2>
+<p>A type argument is any value that fits one cell (<code>VM-GEN-008(2)</code>):</p>
+<ul>
+<li>a number (<code>f64</code>, which takes the whole cell);</li>
+<li>a boolean, a string, an instance of a class;</li>
+<li>an instance of a constructed generic class;</li>
+<li>a function value (an open function type is a recipe, <code>VM-GEN-007(1)</code>);</li>
+<li>a type parameter of the enclosing definition.</li>
+</ul>
+<p><code>Void</code> and <code>ExitCode</code> are refused, and so is any address, type-witness, token or capability slot.</p>
+<p>This differs from the old compiler.
+<code>CMP-GENERICS-004(2)</code> excludes function types as Caldril type arguments, but the VM resolves function recipes, and a test passes <code>(x: number) =&gt; number</code>.</p>
+<p>How the other slices' types fit:</p>
+<ul>
+<li><strong>Unions and nullable types.</strong>
+At run time a union is its <code>object</code> carrier (<code>RMOD-IDENTITY-003(4)</code>), which is one cell, so it is a valid argument.
+Two consequences for the unions slice:
+<ul>
+<li><code>@equals_builtin</code> at the <code>object</code> carrier compares boxes by identity.
+<code>===</code> on <code>T</code> at a union of primitives therefore needs the unions slice's equality, not this one.</li>
+<li><code>T | null</code> inside a template must have a form that does not depend on <code>T</code>. The <code>object</code> carrier does: enter it with <code>@to_object&lt;T&gt;</code> (intrinsic 131) and leave it with <code>@cast</code> (intrinsic 85).</li>
+</ul>
+</li>
+<li><strong>Raw arrays.</strong>
+An array is one reference, so it is a valid argument.
+Inside a template, the arrays slice's type mapping must build an open <code>ModuleTypeReference.Array</code> when the element is open.
+It should compose through <code>Reference</code>, never cast to <code>Closed</code>.
+Element witnesses through <code>ConstTid</code> patches work in templates.</li>
+</ul>
+</section>
+<section id="TCSA4YN3HH" data-kind="section">
+<h2>5. What a frontend does</h2>
+<p><strong>What the checker supplies:</strong> the instantiated type arguments, fully resolved and inferred ones included, at every call of a generic function or method, every <code>new</code> of a generic class and every use of a generic class as a type.
+Each argument is a closed type or a type parameter of the definition being lowered.</p>
+<ol>
+<li>
+<p><strong>Classes.</strong></p>
+<ul>
+<li>A generic class sets <code>TypeParameterCount</code>.
+Its fields use <code>IrType.ClassParameter(i)</code>.</li>
+<li>Intern each distinct application in <code>ConstructedTypes</code>, including the self type <code>Box&lt;ClassParameter(0)&gt;</code>.</li>
+<li>Every use of a generic class as a type is <code>IrType.ConstructedOf(k)</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Templates.</strong>
+These go in <code>Templates</code>:</p>
+<ul>
+<li>a function or method with type parameters of its own (<code>TypeParameterCount</code>, <code>IrType.FunctionParameter(j)</code>);</li>
+<li>every constructor and method of a generic class, with the receiver typed as the self type;</li>
+<li>the body of a closure made inside a generic definition.</li>
+</ul>
+<p>A static method is lowered as a free function: RMOD has no generic static methods.</p>
+</li>
+<li>
+<p><strong>Calls.</strong></p>
+<ul>
+<li>A direct call is <code>IrCallee.Generic(template, [class arguments..., own arguments...])</code>.</li>
+<li>A virtual call to a slot the generic class declares is <code>IrCallee.GenericVirtual(receiver type, slot, declaring template)</code>.</li>
+<li>A virtual call to a slot a closed base declares stays <code>IrCallee.Virtual</code>.</li>
+<li>A method with type parameters of its own is always called directly.</li>
+</ul>
+</li>
+<li>
+<p><strong>Construction.</strong>
+<code>new Box&lt;number&gt;(x)</code> is <code>NewGeneric(Box&lt;number&gt;, constructor, [x])</code>.</p>
+</li>
+<li>
+<p><strong>Fields.</strong>
+<code>GetField</code> and <code>SetField</code> on a constructed target.
+The result type is the substituted one (<code>Box&lt;number&gt;.value</code> is a number).
+The backend picks the wide, 64-bit or plain access from the declared type.</p>
+</li>
+<li>
+<p><strong>Dispatch tables.</strong>
+A generic class's <code>VTable</code> holds template indices for its own methods, and <code>IrClass.InheritedSlot</code> for a slot it inherits unchanged from its closed base.</p>
+</li>
+<li>
+<p><strong>Closures.</strong>
+For a definition whose vector is <code>V</code> (the class's parameters, then the method's own; <code>k = |V|</code>):</p>
+<ul>
+<li><strong>Environment:</strong> a class with <code>TypeParameterCount = k</code> whose fields use <code>ClassParameter(0..k-1)</code>, renumbered in <code>V</code> order.</li>
+<li><strong>Body:</strong> a <code>Closure</code> template with <code>Owner</code> = the environment and <code>TypeParameterCount = k</code>. Its receiver is typed <code>env&lt;FunctionParameter(0..k-1)&gt;</code>, and everything else in it uses <code>FunctionParameter(0..k-1)</code>.</li>
+<li><strong>Creation:</strong> <code>GenericClosure(env&lt;V as seen where the closure is made&gt;, captures, type)</code>, for example <code>env&lt;ClassParameter(0), FunctionParameter(0)&gt;</code> inside <code>Box&lt;T&gt;.later&lt;U&gt;</code>.</li>
+<li><strong>Shared bindings:</strong> a generic cell is <code>IsCell</code> with <code>TypeParameterCount = k</code>, made by <code>NewGeneric(cell&lt;...&gt;, null, [initial])</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Equality.</strong>
+<code>===</code> on two values of one type parameter is a plain <code>Binary</code>.
+Comparing <code>T</code> with <code>U</code>, or <code>T</code> with a concrete type, needs a <code>Reinterpret</code> that is sound; otherwise the checker refuses it.</p>
+</li>
+<li>
+<p><strong>Constraints.</strong>
+Insert a <code>Reinterpret</code> before using a parameter at its constraint:</p>
+<ul>
+<li><code>T extends Shape</code>: <code>Reinterpret(x, Shape)</code> before a member access;</li>
+<li><code>T extends number</code>: <code>Reinterpret(x, number)</code> before arithmetic.</li>
+</ul>
+<p>The checker vouches that every instantiation has that representation.
+A class constraint admits any subclass reference; a primitive constraint admits its literal types.</p>
+</li>
+<li>
+<p><strong><code>instanceof</code>.</strong></p>
+<ul>
+<li>On a type parameter's value, use the ordinary <code>InstanceOf</code>.</li>
+<li>Against a generic class, use <code>InstanceOfGeneric(value, Box&lt;number&gt;)</code>, but only when the operand's static type fixes the instantiation, for example <code>Box&lt;number&gt; | Circle</code>.
+With several instantiations, emit an OR of tests.</li>
+<li>When the static type does not fix it (<code>x: Shape</code>, <code>unknown</code>), TypeScript's "any instantiation" has no template form, so the checker refuses it (section 7).</li>
+</ul>
+</li>
+<li>
+<p><strong>Imported generics.</strong>
+Take the identity, parameters and signature from the linked module's <code>ExportedCallable</code> and use <code>IrCallee.ImportedGeneric</code>.
+Free functions only, for now.</p>
+</li>
+<li>
+<p><strong>Unbounded instantiation.</strong>
+The backend refuses polymorphic recursion.
+The checker may refuse it earlier, with a source diagnostic.</p>
+</li>
+</ol>
+</section>
+<section id="PFD5GSCCB5" data-kind="section">
+<h2>6. What the emitter refuses</h2>
+<p>Each of these raises a <code>NotSupportedException</code> that names the construct:</p>
+<ul>
+<li>a generic base, and a closed class that derives from a generic class;</li>
+<li>a virtual method with type parameters of its own;</li>
+<li>a wrong number of type arguments;</li>
+<li>a type argument that is not one cell;</li>
+<li>a generic class used without type arguments, or a field typed by a function's parameter;</li>
+<li>a constructor with type parameters of its own;</li>
+<li>a closure body whose vector differs from its environment's;</li>
+<li><code>===</code> across two type parameters;</li>
+<li>a <code>Reinterpret</code> between two different type parameters;</li>
+<li>a cycle of instantiations that never closes, such as <code>f&lt;T&gt;</code> calling <code>f&lt;Box&lt;T&gt;&gt;</code>, or a field <code>Chain&lt;Chain&lt;T&gt;&gt;</code> in <code>Chain&lt;T&gt;</code>.</li>
+</ul>
+<p>The last one is ECMA-335's finite-closure rule, checked over the emitted image so that it sees every node's uses.
+Without it, the VM would fail the load once a budget ran out (<code>VM-GEN-004</code>).</p>
+</section>
+<section id="6RV89GB76Z" data-kind="section">
+<h2>7. Gaps and what is deferred</h2>
+<p>These are VM or RMOD gaps, and the backend refuses each one.</p>
+<ul>
+<li>
+<p><strong>A generic class whose base is a generic class</strong> (<code>class Leaf&lt;T&gt; extends Node&lt;T&gt;</code>).
+Three layers refuse it:</p>
+<ul>
+<li>the language: <code>LANG-DECL-004(2)</code> and <code>CMP-GENERICS-006(1)</code>, so Caldril never needed it;</li>
+<li>the assembler: <code>ModuleVerifier.IsLegalClassTemplateBase</code>, "base type must be Object or a closed non-generic nominal type";</li>
+<li>the loader: "vm.load: generic Class bases are not supported yet", at <code>vm/src/runtime/vm/module_image.cpp:5885</code>.</li>
+</ul>
+<p>The stamping code already resolves base recipes and inherits a stamped base's layout and vtable, so the fix looks contained.
+It would admit a base recipe constructed over the template's own parameters.</p>
+</li>
+<li>
+<p><strong>A closed class that derives from a generic instantiation</strong> (<code>class Numbers extends Box&lt;number&gt;</code>).
+A closed dispatch target is <code>ModuleDispatchTarget.Local</code> or <code>.Imported</code>, and neither can name a stamped template method.
+The fix is a <code>CallableBindingRecipe</code> target in closed dispatch tables.</p>
+</li>
+<li>
+<p><strong>A virtual generic method.</strong>
+A dispatch slot binds one callable (<code>CMP-GENERICS-014(2)</code>).</p>
+<ul>
+<li>Overriding a TypeScript method that declares its own type parameters would need slots per instantiation, which is closed-world only, or a dictionary.</li>
+<li>Until then, the checker should refuse overriding such a method, and the frontend calls these methods directly.</li>
+</ul>
+</li>
+<li>
+<p><strong><code>x instanceof Box</code> meaning any instantiation.</strong>
+This needs a marker that every instantiation carries, such as an interface (<code>VM-LAYOUT-008(2)</code>).
+The backend can add one once it has interfaces.</p>
+</li>
+</ul>
+<p>Deferred backend work:</p>
+<ul>
+<li>exporting this module's templates in its contract (the new backend writes no contract yet);</li>
+<li>importing generic classes and their methods (type-template imports);</li>
+<li>generic interfaces and structural views;</li>
+<li><code>${x}</code> for <code>x: T</code>: <code>@format_builtin</code> is not ECMAScript notation, so it needs a type case or the runtime library;</li>
+<li>async generic functions: the async slice's worker and task class become templates by the same rules.</li>
+</ul>
+</section>
+<section id="K7743S7A9H" data-kind="section">
+<h2>8. Changes outside the feature's files</h2>
+<p>Every change is additive.</p>
+<ul>
+<li><strong><code>Ir/ExecutableProgram.cs</code>:</strong>
+<ul>
+<li><code>partial</code> on <code>ExecutableProgram</code>, <code>IrType</code>, <code>IrClass</code> and <code>IrFunction</code>;</li>
+<li>three <code>IrTypeKind</code> members at the end;</li>
+<li><code>IsReference</code> includes <code>Constructed</code>.</li>
+</ul>
+</li>
+<li><strong><code>Emission/ModuleEmitter.cs</code>:</strong>
+<ul>
+<li>calls to <code>AddTemplates</code>, <code>AddTypeTemplates</code>, <code>AddInstantiationRoots</code> and <code>GenericExpansion.Check</code>;</li>
+<li>a class's nominal identity and a function's symbol identity carry its generic arity;</li>
+<li>one arm each in <code>BareSlot</code> and <code>Reference</code> for the new kinds, a guard against a bare generic class, and <code>Function</code> routed through <code>FunctionReference</code>, which builds an open reference when needed;</li>
+<li><code>AddClassMetadata</code> skips generic classes.</li>
+</ul>
+</li>
+<li><strong><code>Emission/FunctionEmitter.cs</code>:</strong>
+<ul>
+<li>generic patches and evidence appended in <code>Emit</code>;</li>
+<li>guard arms for <code>SetField</code>, <code>GetField</code>, <code>Binary</code> and <code>InstanceOf</code> on generic operands;</li>
+<li>one arm for the new expression nodes;</li>
+<li>a default arm in the callee switch, which previously ignored an unknown callee silently;</li>
+<li>arms in <code>WidestCall</code>.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="DW0QAR5KK9" data-kind="section">
+<h2>9. Evidence</h2>
+<p><code>Backend/GenericsTests.cs</code> has 17 tests:</p>
+<ul>
+<li><strong>Programs run against Node:</strong> 7, each written in IR, with the output that the TypeScript program in its comment prints under Node.
+They cover:
+<ul>
+<li><code>identity&lt;T&gt;</code> over a number, a string, a class instance, a function value and a boolean;</li>
+<li><code>Box&lt;T&gt;</code> with a wide field beside a number field, through 3,000 allocations and a forced collection;</li>
+<li>generic methods calling generic functions, with <code>===</code> on <code>NaN</code>, <code>-0</code>, strings and identities;</li>
+<li>a generic class over a closed base, with virtual dispatch, inherited slots, <code>instanceof</code> and constraints;</li>
+<li>closures and generic cells inside generic functions;</li>
+<li>methods with type parameters of their own, and a closure over both vectors;</li>
+<li>Std's template instantiated at this module's types.</li>
+</ul>
+</li>
+<li><strong>A structural test:</strong> 1. The module holds one function, three templates and one class template.</li>
+<li><strong>Refusal tests:</strong> 9.</li>
+</ul>
+<p>Results:</p>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: 96 of 96, natively and against the WASM Std.</li>
+<li>WASM parity: native = wasm for 29 of 29 modules.</li>
+</ul>
+</section>
+</article>

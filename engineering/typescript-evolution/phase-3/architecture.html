@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>How the TypeScript compiler builds an RMOD</title>
+<article id="6HD8KFZGCX" data-kind="log">
+<h1>How the TypeScript compiler builds an RMOD</h1>
+<p>Start at <code>TypeScriptCompiler.RunStages</code>.
+A single source file and a project enter the same pipeline.
+Follow one expression through it: the parser locates it in the source, the binder establishes which declaration it refers to, the checker supplies a type, and lowering chooses the VM operations that implement it.
+Each stage reports diagnostics against the original file.
+<a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/TypeScriptCompiler.cs">Compiler entry points</a></p>
+<section id="RSXJ4CQPK0" data-kind="section">
+<h2>Parsing and binding</h2>
+<p>RDPG generates the lexer and parser from the phase 1 TypeScript grammar.
+<code>SyntaxParser</code> collects tokens and a tree of grammar productions with source spans.
+After syntax checks, <code>AstBuilder</code> turns that tree into the upstream-shaped <code>SourceFile</code> and <code>Node</code> objects the rest of the frontend reads.
+This adapter is where to look when a construct parses but arrives at the checker with the wrong children.
+<a href="../../../components/caldril-compiler/grammar/TypeScript.ebnf">Grammar</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Syntax/SyntaxTree.cs">Parser</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Ast/AstBuilder.cs">AST adapter</a></p>
+<p>The binder visits each file, attaches symbols to declarations, fills local, member and export tables, and builds the control-flow nodes the checker uses for narrowing.
+Lowering can then distinguish two locals with the same spelling by symbol identity.
+For a name-resolution problem, inspect the bound file before tracing its type.
+<a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Binding/Binder.cs">Binder</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Binding/Binder.Flow.cs">Flow nodes</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Binding/NameResolver.cs">Name resolution</a></p>
+</section>
+<section id="AQVX0ZHTX0" data-kind="section">
+<h2>Checking and the type seam</h2>
+<p>The checker is a C# port of Microsoft's Go TypeScript checker at <code>502a981</code>.
+Translated files identify the upstream paths and symbols, Microsoft's copyright, the Apache-2.0 license and the modification.
+The same attribution applies to the translated parts of the AST and binder.
+Keep changes to the upstream algorithms to porting fixes so their behavior can continue to be compared with the pinned upstream baselines.
+<a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/THIRD-PARTY-NOTICES.md">Attribution and file map</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Checking/Checker.cs">Checker</a> · <a href="../../../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Checking/TypeBaselineTests.cs">Type baseline</a></p>
+<p>Which upstream changes the port takes.
+An upstream change to a ported file is ported when it changes the result for a program the profile accepts (a type, an assignability or narrowing decision, or a diagnostic that program can get), or when it fixes a crash or hang on a path such a program reaches.
+Performance-only changes, language-service, API and declaration-emit changes, parser and scanner changes (the profile has its own grammar), and changes that only affect constructs the profile refuses are not ported; a later change to the profile that admits such a construct brings its upstream fixes in with it.
+The reason is the one the port exists for: profile programs get TypeScript's own type-system results (profile §1), and the lowering trusts the checker's types, so a checker fix that rejects an unsound assignment or narrowing is a safety fix for Caldril, while the rest would cost porting and review without changing any accepted program.
+A ported change is named by its upstream commit in the header of the file it changes; the pinned revision moves only when every change up to the new revision has been ported or judged outside this rule.</p>
+<p>Production uses <code>CompilerOptions.Profile</code>.
+Its <code>ProfileAssignability</code> switch records sites where the checker relates types and enables profile-specific contextual typing and inference.
+The profile pass checks those sites, call arguments and implicit joins using a separate relation, <code>ProfileAssignable</code>, with its own caches.
+That is where to trace a refusal involving writable arrays or tuples, method parameters or numeric enums.
+The ordinary relations remain available for the upstream comparisons.
+<a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profile/Relater.Profile.cs">Relation</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profiling/Detectors/ProfileRelationDetector.cs">Detector</a> · <a href="14-owner-decisions-2026-11-26.html#84AB44TDF6">Owner item 12</a> · <a href="03-profile.html#XET7TX9D65">Profile §3</a></p>
+<p><code>ITypeSeam</code> is the interface lowering queries for a symbol, an expression's type, its contextual type or a resolved call signature.
+<code>CheckerTypes</code> asks the checker, and extends the profile stage's <code>TypeTranslation</code>, which translates the checker's types into the frontend's <code>TsType</code> vocabulary.
+This keeps the distinction between what the checker knows and what the VM can store visible in the code.
+Profile and shape checks run before the lowerer builds function bodies.
+The profile stage's detectors make their part of those checks in one walk of the checked program.
+A detector asks the program through <code>ICheckedProgram</code> and <code>ICheckedValues</code>, changes nothing, and reports findings that name a rule of the refusal catalogue.
+<a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/ITypeSeam.cs">Interface</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/CheckerTypes.cs">Checker adapter</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/TsType.cs">Type vocabulary</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profiling/Translation.cs">Type translation</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profiling/ProfileStage.cs">Profile stage</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profiling/Detectors/ProfileDetectors.cs">Detectors</a></p>
+</section>
+<section id="596NR0A6V8" data-kind="section">
+<h2>Lowering and representations</h2>
+<p>A <em>carrier</em> is the storage chosen for a value in executable code.
+For example, a number can occupy an f64 slot on its own and a boxed slot when it enters a mixed union.
+The lowerer chooses a carrier for each position and emits the operation that gets a value into or out of it.
+If an accepted TypeScript expression fails in lowering, trace the source type, destination type and conversion together.
+The language rules and outstanding gaps are indexed in <a href="03-profile.html#VF3XV28BEJ">profile §11</a> and <a href="03-profile.html#V4MNATRWB4">§12</a>.</p>
+<table>
+<thead>
+<tr><th>Value to trace</th><th>What lowering builds</th></tr>
+</thead>
+<tbody>
+<tr><td>Object literal or class viewed through an interface</td><td>A concrete layout holds the fields. A shape describes the member slots and the class supplies their implementations. Reading through a shape uses interface dispatch on the original receiver. <a href="../../../compiler/src/csharp/Caldril.Backend/Ir/Shapes.cs">Shape IR</a></td></tr>
+<tr><td>Union or narrowed value</td><td>Class members with a common base can share a class carrier. Other mixtures use an object carrier with boxing for scalars. Absence can use a nullable carrier. A narrowed read recovers the member from the stored representation. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Unions.cs">Union lowering</a></td></tr>
+<tr><td>Generic function or class</td><td>The body becomes a VM template. For a compound such as <code>[number, T]</code>, substituting <code>T</code> can change the tuple's element carrier. Lowering propagates an extra type argument through callers, so the closed application supplies the same carrier to the allocation, reads and writes. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Generics.cs">Template lowering</a> · <a href="57-compound-carriers.html#D0ZQB1ZCT2">Worked example and contract boundaries</a></td></tr>
+<tr><td>Function value</td><td>Functions and bound methods can travel as closures. An indirect call carries its site signature. A stored generic callable has an application slot that supplies a callable at the resolved type arguments. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.FunctionValues.cs">Function values</a> · <a href="42-generic-function-values.html">Generic function values</a></td></tr>
+</tbody>
+</table>
+</section>
+<section id="PWDNY79HCR" data-kind="section">
+<h2>Tasks and exceptions</h2>
+<p>The backend turns an async body into a worker on a VM fiber and a wrapper that returns its task.
+An await can then use the fiber's saved call stack.
+When tracing a fault, follow the throw from its payload and module-scoped error code to a matching handler or to the fiber join.
+The runtime library supplies the shared TypeScript error identity across projects.
+<a href="../../../compiler/src/csharp/Caldril.Backend/Emission/ModuleEmitter.Async.cs">Async transformation</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Exceptions.cs">Exception lowering</a> · <a href="03-profile.html#A20G7GR4H2">Task faults in the profile</a> · <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/AsyncFaultTests.cs">Async fault tests</a></p>
+</section>
+<section id="GKW96XHD63" data-kind="section">
+<h2>From IR to RMOD</h2>
+<p>The frontend hands <code>Caldril.Backend</code> an <code>ExecutableProgram</code> containing typed functions, classes, templates, references and module metadata.
+At this boundary names and operations are resolved.
+Backend tests can construct the same IR directly.
+<code>ModuleEmitter</code> lowers async IR, emits function bytecode, builds type and dispatch tables, writes initialization and export metadata, and attaches dependency digests to a <code>ModuleImage</code>.
+The shared assembler handles RMOD v6 serialization and verification.
+<a href="../../../compiler/src/csharp/Caldril.Backend/Ir/ExecutableProgram.cs">IR</a> · <a href="../../../compiler/src/csharp/Caldril.Backend/Emission/ModuleEmitter.cs">Emitter</a> · <a href="../../../compiler/src/csharp/Caldril.Rmod.Assembler/Modules/RmodV6Serializer.cs">Serializer</a> · <a href="../../../spec/60-contracts-and-host-profiles/02-rmod.html">RMOD contract</a></p>
+</section>
+<section id="MHNB1F894P" data-kind="section">
+<h2>Projects and the driver</h2>
+<p>Use <code>caldril-compile compile --lang typescript file.ts -o file.rmod</code> for a single source.
+For several files, <code>caldril-compile compile App.rproj</code> reads a manifest with <code>language: typescript</code> and builds one module.
+The project path resolves imports, orders file initializers and prepares the declarations a separately compiled consumer needs.
+Compile a provider first and reference its RMOD from the consumer.
+<a href="../../../compiler/src/csharp/tools/caldril-compile/CompileToolApplication.cs">Driver</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Projects/ProjectLayout.cs">Project layout</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Profiling/FileOrder.cs">Initialization order</a> · <a href="03-profile.html#GGY0SHY3M1">Manifest and linking rules</a></p>
+<p>The driver loads the compiled Std contract and makes the toolchain's TypeScript runtime module available from beside Std.
+It serializes the resulting image or prints the diagnostics.
+To trace a library call across this boundary, follow the <a href="runtime-and-library.html#7PJN8S8X1V">runtime and library guide</a>.</p>
+</section>
+</article>

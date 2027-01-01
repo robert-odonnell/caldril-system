@@ -1,0 +1,19 @@
+// H7: a child task writes twice and then faults. The two writes were applied when their requests
+// were answered, so they stay applied. (Joining the faulted child would trap; a join fault is
+// not catchable, so the parent serves by yielding instead and then looks at its value.)
+using Std;
+async fn child(log: fn(string) -> void) -> i32 {
+  log("x"); log("y");
+  throw AssertFail;
+  log("z");
+  return 0;
+}
+fn main() -> i32 {
+  let s = capture<string>("a");
+  let t = child(fn(t: string) -> void { s.set(s.get().concat(t)); });
+  let mut turns: i32 = 0;
+  while (turns < 8) { Fib.yield(); turns = turns + 1; }
+  Console.println(s.get());              // axy
+  @print_i32(Fib.status(t.fiberId));     // 4: faulted
+  return 0;
+}

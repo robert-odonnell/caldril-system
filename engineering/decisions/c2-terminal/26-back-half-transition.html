@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Back-half transition</title>
+<article id="CMP-BACK-HALF" data-kind="log">
+<h1>Back-half transition</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Back-half transition</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NONE</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CMP-PIPELINE</li><li>CMP-CONFORM</li><li>CMP-EMIT</li><li>CMP-DRIVER</li><li>CMP-IR</li><li>CMP-CALDRIL-LOWER</li></ul></td></tr>
+</table>
+<section id="E530NBE1RH" data-kind="section">
+<h2>Purpose</h2>
+<p>The Caldril frontend (parse, binding, HIR lowering with its semantic passes, and type checking) produces one checked program.
+Two back halves can turn that program into an RMOD module:</p>
+<ul>
+<li>the <strong>MIR back half</strong>: MIR lowering, MIR verification and RMOD v6 emission (<code>CMP-MIR</code>, <code>CMP-MIR-LOWER</code>, <code>CMP-MIR-VERIFY</code>, <code>CMP-EMIT</code>);</li>
+<li>the <strong>IR back half</strong>: Caldril lowering into the executable IR (<code>CMP-CALDRIL-LOWER</code>), the IR verifier and the shared module emitter and finalizer (<code>CMP-IR</code>), which the TypeScript frontend already uses.</li>
+</ul>
+<p>While both exist, this chapter specifies how a compilation selects one, and the differential that compares them.
+The differential is the measure of the move: a Caldril program must behave the same whichever back half compiled it, on the native VM and on WebAssembly, and its module contract must not change.
+Module bytes and content digests may change.</p>
+<p>The chapter is DRAFT.
+The plan that uses it is <a href="../../engineering/caldril-compiler-c2-design.md">caldril-compiler-c2-design.html</a>; the step names used below (H1, M1, F1 to F12, S1, S2, G1, G2) are that plan's. The switch and the pairs that compare the two back halves are removed when the MIR back half is removed.
+The checks that remain permanent then move into <code>CMP-CONFORM</code>, and this chapter is withdrawn.</p>
+</section>
+<section id="633P850ZEV" data-kind="section">
+<h2>Scope</h2>
+<p>In scope: the selection of a back half; the worlds, corpora, runs, observables, normalization, case classes, pairs and pass rule of the differential; its side checks and report; the referents of the acceptance gate's terms.</p>
+<p>Out of scope: what either back half produces (<code>CMP-MIR-LOWER</code>, <code>CMP-EMIT</code>, <code>CMP-CALDRIL-LOWER</code>, <code>CMP-IR</code>); VM behaviour (<code>VM-*</code>); the recorder's and runner's command lines, which are operational and documented beside them.</p>
+</section>
+<section id="8FE4WF7K6C" data-kind="section">
+<h2>Terminology</h2>
+<table>
+<thead>
+<tr><th>Term</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr id="6ZKMC59KXG" data-kind="definition"><td>back half</td><td>Everything after type checking that turns a checked Caldril program into a module</td></tr>
+<tr id="GVGXQKB862" data-kind="definition"><td><code>Legacy</code>, <code>Unified</code></td><td>The switch values that select the MIR back half and the IR back half</td></tr>
+<tr id="533DGYVT7X" data-kind="definition"><td>baseline sha</td><td>The commit of <code>main</code> whose toolchain is the reference for the whole transition</td></tr>
+<tr id="JMCQ53AXRY" data-kind="definition"><td>world</td><td>One toolchain: B (the baseline), L (the candidate under <code>Legacy</code>) or U (the candidate under <code>Unified</code>)</td></tr>
+<tr id="WYZB38MTKJ" data-kind="definition"><td>candidate</td><td>The tree under test: a stream's branch, or <code>main</code> after a merge</td></tr>
+<tr id="PHNVWE05RP" data-kind="definition"><td>case</td><td>One recorded compilation, with its run specification and its recorded outcome</td></tr>
+<tr id="C473WDTFQD" data-kind="definition"><td>manifest</td><td>The checked-in list of every case's stable id, its class and the written reason for any class but the default</td></tr>
+<tr id="VWVWCE4YE3" data-kind="definition"><td>observable</td><td>A property of a case's compilation or run that the differential compares</td></tr>
+<tr id="6PW5ZFXP9D" data-kind="definition"><td>pair</td><td>Two runs of one case whose observables are compared</td></tr>
+<tr id="Q4PY2EHCPE" data-kind="definition"><td>family</td><td>One step of the plan that teaches the IR back half a group of constructs (<code>CMP-CALDRIL-LOWER</code>)</td></tr>
+<tr id="QP94TVB91P" data-kind="definition"><td>landed family</td><td>A family whose step has merged into the candidate</td></tr>
+<tr id="FVV2XCH1BX" data-kind="definition"><td>pending case</td><td>A case the IR back half refuses with <code>C2-pending(&lt;family&gt;)</code></td></tr>
+<tr id="7ZH0NFCVF2" data-kind="definition"><td>ratchet</td><td>The checked-in set of cases that are equal under the differential</td></tr>
+<tr id="3TV6EW65QN" data-kind="definition"><td>re-baseline</td><td>A recorded move of the baseline sha, made when a change to <code>main</code> alters a Legacy-emitted byte</td></tr>
+</tbody>
+</table>
+</section>
+<section id="WWNF62ZDR0" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Pin["baseline sha"] --&gt; B["World B:\nbaseline caldril-compile,\nStd, Prelude"]
+    Cand["candidate build"] --&gt; L["World L:\nswitch = Legacy"]
+    Cand --&gt; U["World U:\nswitch = Unified\n(harness-only host)"]
+    B --&gt; Run["every module runs on\nthe candidate's native VM\nand its WebAssembly VM"]
+    L --&gt; Run
+    U --&gt; Run
+    Run --&gt; Pairs["pairs:\nB vs L bytes,\nL vs U native,\nU native vs U wasm,\nB native vs B wasm,\nB vs U"]
+    Pairs --&gt; Report["report:\ncounts, first differences,\npass or fail"]</code></pre>
+</section>
+<section id="BYE4Q8PRMQ" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-PIPELINE-010" data-kind="rule">
+<h3>CMP-PIPELINE-010 — Transitional back-half switch</h3>
+<ol>
+<li id="CMP-PIPELINE-010(1)" data-kind="clause">
+<p>A Caldril compilation has a back-half option with the values <code>Legacy</code> and <code>Unified</code>.
+<code>Legacy</code> is the default.
+The option applies only after type checking: parse, binding, HIR lowering, the semantic passes and type checking are the same code, with the same results, under both values.</p>
+</li>
+<li id="CMP-PIPELINE-010(2)" data-kind="clause">
+<p>Only an in-process test host and the harness-only compile host can set the option.
+Both read it from the one environment variable <code>RILL_C2_BACK_HALF</code>.
+Its values are <code>Legacy</code> and <code>Unified</code>; an unset or empty variable means <code>Legacy</code>, and any other value is an error of the host, never a fall-back to either value.</p>
+<ul>
+<li>The in-process test hosts are the execution helpers of the compiler test suite, which compile the programs its execution tests run: <code>CompileAndRunAsync</code>, <code>CompileAndRunFileWithStandardLibraryAsync</code>, <code>CompileAndRunProjectWithStandardLibraryAsync</code> and <code>SeparateCompilation</code>.
+A test whose compilation the IR back half refuses as pending is skipped, with the refusal as its reason, so the skipped count of a run under <code>Unified</code> is that run's pending count.
+A test that calls the driver itself compiles under the back half it passes; one that passes none compiles under <code>Legacy</code> in either run, so a run under <code>Unified</code> neither runs it under the IR back half nor counts it as pending.</li>
+<li>The harness-only compile host is the differential's host for world U (<code>CMP-CONFORM-014</code>): the candidate's caldril-compile, run in process, with the back half the variable names given to every Caldril compilation it makes.</li>
+<li>A host that replays the suites for a guard or for a recording clears the variable, so the suites run under <code>Legacy</code> (<code>CMP-CONFORM-011(4)</code>, <code>CMP-CONFORM-012(2)</code>).</li>
+</ul>
+</li>
+<li id="CMP-PIPELINE-010(3)" data-kind="clause">
+<p>caldril-compile and caldril-browser never read <code>RILL_C2_BACK_HALF</code> and offer no option that selects a back half.
+Run with the variable set, caldril-compile emits exactly the bytes it emits without it.
+No artifact that <code>package.build</code> or <code>wasm.publish</code> ships contains the harness-only compile host.</p>
+</li>
+<li id="CMP-PIPELINE-010(4)" data-kind="clause">
+<p>A compilation result states which back half produced its module.
+A host that records a module for the differential records that statement with it.
+A result the IR back half refused as pending (<code>CMP-CALDRIL-LOWER-001(3)</code>) states the IR back half and the refusal, carries no module and no diagnostic, and does not succeed.</p>
+</li>
+<li id="CMP-PIPELINE-010(5)" data-kind="clause">
+<p>Under <code>Unified</code>, the Prelude, and Std when it is compiled, are emitted by the MIR back half until the families that move them have landed (<code>CMP-CALDRIL-LOWER</code>, steps S1 and S2).
+They reach the user module as pinned references.
+Std is the module compiled when the module identity is <code>Std</code>; its result states the MIR back half, and its bytes are the bytes it has under <code>Legacy</code>.</p>
+</li>
+<li id="CMP-PIPELINE-010(6)" data-kind="clause">
+<p>Editorial: The option, the variable and the harness-only compile host are removed together with the MIR back half, and this rule with them.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-010" data-kind="rule">
+<h3>CMP-CONFORM-010 — Old-against-new differential</h3>
+<ol>
+<li id="CMP-CONFORM-010(1)" data-kind="clause">
+<p>The differential compares, case by case, the modules of the three worlds and their runs.
+Everything it compares, normalizes, excuses or counts is stated in this rule.
+A harness must not compare, normalize or excuse anything this rule does not state, and must not omit anything it does.</p>
+</li>
+<li id="CMP-CONFORM-010(2)" data-kind="clause">
+<p><strong>The baseline world.</strong>
+B is the toolchain at the baseline sha, built once in its own clone with <code>package.build</code> and then <code>wasm.build</code>, with its own Std, Prelude and TypeScript runtime library.
+B's modules are compiled by B's caldril-compile and may be cached by (case digest, baseline sha), which <code>CMP-EMIT-013</code> makes sound.
+A case that is new since the pin, such as a coverage test, is compiled by B on demand.
+Building B twice from the baseline sha must give identical bytes.</p>
+</li>
+<li id="CMP-CONFORM-010(3)" data-kind="clause">
+<p><strong>The baseline pin.</strong>
+The baseline sha is a commit of <code>main</code> after the Caldril compiler fixes that precede the transition, and before the frontend decoupling (step P1) lands.
+It is recorded in the transition's decision record and in the manifest.
+Any merge into <code>main</code> that changes a Legacy-emitted byte needs a re-baseline: a record of the cases whose bytes change and why, and a baseline world rebuilt at the new pin.
+Until that baseline world is rebuilt, the cases of the recorded re-baseline are excepted from the B-against-L byte pair, and no other case is.</p>
+</li>
+<li id="CMP-CONFORM-010(4)" data-kind="clause">
+<p><strong>The candidate worlds.</strong>
+L and U come from one candidate build and differ only in the switch (<code>CMP-PIPELINE-010</code>).
+U's modules come from the harness-only compile host, never from caldril-compile.
+Until Std is lowered by the IR back half (S1), U compiles user modules only, and they link the Legacy-emitted Std and Prelude; after S1, U has its own Std, and after S2 its own Prelude.
+A world's Std reaches the TypeScript suites through <code>RILL_TS_STD_DIR</code>.
+<strong>The candidate's compiler.</strong>
+A candidate world compiles with the compiler of the checkout's development layout when <code>bin/.dev/layout</code> exists (<code>rl run dev.build</code> writes the mark; <code>package.build</code> removes it): the Debug <code>caldril-compile.dll</code> in <code>components/caldril-compiler/src/csharp/tools/caldril-compile/bin/Debug/net10.0</code>.
+Without the mark it compiles with <code>package.build</code>'s Release <code>components/caldril-compiler/src/csharp/tools/caldril-compile/bin/Release/net10.0/caldril-compile.dll</code>.
+The same rule gives the coverage census its compiler (<code>CMP-CONFORM-013(2)</code>), and the runner and the census name the compiler they used, <code>dev</code> or <code>ci</code>, in the report and the world's label.
+World B is always the CI build, whatever its checkout holds.
+The two builds of one compiler produce identical modules, which a check of one case's modules, compiled by both, confirms; a difference between them is a defect of the build, and the CI build is the reference.</p>
+</li>
+<li id="CMP-CONFORM-010(5)" data-kind="clause">
+<p><strong>No mixed worlds.</strong>
+One load graph holds modules of one world only (<code>VM-LOAD-012</code>).
+A WebAssembly runtime loads its Prelude and Std once, so each worker keeps one runtime per world, holding that world's Prelude and Std.</p>
+</li>
+<li id="CMP-CONFORM-010(6)" data-kind="clause">
+<p><strong>The VMs.</strong>
+Every module of every world runs on the candidate's native VM and on the candidate's WebAssembly VM, so a VM change made during the transition affects every world alike.
+Once per baseline pin, B's modules also run on B's own VMs, and must behave there as they do on the candidate's.</p>
+</li>
+<li id="CMP-CONFORM-010(7)" data-kind="clause">
+<p><strong>The file corpora</strong>, enumerated with <code>git ls-files</code> at the candidate:</p>
+<ul>
+<li><code>components/caldril-compiler/std/stdlib.rproj</code> and <code>components/caldril-compiler/std/prelude.caldril</code>;</li>
+<li>the examples: every top-level <code>examples/*.caldril</code> source and every project under <code>examples/</code> with an <code>.rproj</code> (including nested projects), compiled and run;</li>
+<li><code>components/caldril-vm/tests/portable/proofs/*.caldril</code> and <code>components/caldril-vm/tests/browser/*.caldril</code>;</li>
+<li>the loader fuzzer's seed sources, <code>components/caldril-vm/tests/fuzz/seeds/src/*.caldril</code>;</li>
+<li><code>components/caldril-vm/tests/natives/*.caldril</code>;</li>
+<li>the hosting Greeter example;</li>
+<li>the Caldril fixtures of the TypeScript suite;</li>
+<li>the scripting contract's Caldril sources, <code>eng/fixtures/scripting-contract/generated/*.caldril</code>, compiled as the compatibility harness compiles them, as library cases compared on compile acceptance and the contract projection.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(8)" data-kind="clause">
+<p><strong>The recorded corpora.</strong>
+Every program that <code>Caldril.Compiler.Tests</code> compiles, through every compile chokepoint of that suite, with its run specification; the inline Caldril programs of <code>Caldril.Hosting.Tests</code>; the <code>Caldril.Rename.Tests</code> fixture project; and the coverage tests added for mechanisms no other case executes.
+The recording is complete only when every module that the Caldril suites serialize maps, by digest, to a recorded case or to a listed non-case.</p>
+</li>
+<li id="CMP-CONFORM-010(9)" data-kind="clause">
+<p><strong>Exclusions</strong>, each with its reason: the capture-study data (it has its own harness and no gate); the <code>Caldril.Index</code> fixtures (they stop at binding); and the seven archived reader fixtures (their sources are incomplete).
+Two suites whose test drivers pass through the recorder are not recorded, each with its reason in the manifest's <code>nonCaseSuites</code>: <code>Caldril.Backend.Tests</code>, whose one Caldril compilation is Std from the same sources and Prelude, with the bytes of the recorded Std case; and <code>Caldril.ModuleGuard.Tests</code>, whose compilations are probes the contract projection's own tests mutate in memory and never run.
+Nothing else is excluded.</p>
+</li>
+<li id="CMP-CONFORM-010(10)" data-kind="clause">
+<p><strong>The acceptance gate's terms.</strong>
+The plan's acceptance gate ("Gate C") names its corpus and checks in words.
+Each has this referent:</p>
+<ul>
+<li>"every Caldril program in the repository": the corpora of clauses 7 and 8, less clause 9;</li>
+<li>the two pipelines the gate compares: world B (and, before the gate, L) against world U;</li>
+<li>"Std" and "the Prelude": the modules built from <code>components/caldril-compiler/std/stdlib.rproj</code> and <code>components/caldril-compiler/std/prelude.caldril</code>, compared as library cases and through every case that links them;</li>
+<li>"the examples": the examples of clause 7;</li>
+<li>"the compiler test suites' programs": the recorded corpora of clause 8 and the Caldril fixtures of the TypeScript suite;</li>
+<li>"the RMOD fragments' sources": none, because <code>Caldril.Rmod.FragmentTests</code> assembles its modules by hand; that suite runs unchanged in every world as a control that does not depend on the compiler (<code>CMP-CONFORM-006</code>);</li>
+<li>"the conformance fixtures": every Caldril program reached by an executable test that carries a <code>spec:</code> link, together with the portable proofs, the browser programs and the Caldril sources under <code>eng/fixtures</code>;</li>
+<li>"the sources of the loader fuzzer's seeds": <code>components/caldril-vm/tests/fuzz/seeds/src/*.caldril</code>;</li>
+<li>"identical output, exit status and trap": observables 2 to 6 of clause 13;</li>
+<li>"on the native VM and on WebAssembly": the runs of clause 11;</li>
+<li>"the conformance suites": the test suites that carry <code>spec:</code> links (<code>compiler.test</code>, <code>hosting.test</code>, <code>vm.test</code>, <code>wasm.test</code> and <code>rdpg.test</code>), with <code>conformance.check</code>, which checks the conformance tables generated from those links;</li>
+<li>"the fresh-clone gate": <code>rl run repo.verify --with-wasm</code> on a fresh clone of the candidate.
+The TypeScript suite, the program corpus and native-against-WebAssembly parity are added to the gate, because a change to Std reaches them.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(11)" data-kind="clause">
+<p><strong>Runs.</strong>
+Each case runs in B, L and U, each on the native VM and on WebAssembly, unless its class says otherwise.
+A native run uses the tool and run profile the case was recorded with: a counted run (<code>--max-instructions 1000000000</code>), which takes the host-driven step path WebAssembly also uses (<code>VM-DIAG-014</code>), or the native run profile.
+Grants, limits, standard input, program arguments and files come from the run specification.
+A WebAssembly run reuses one runtime per worker and world.</p>
+</li>
+<li id="CMP-CONFORM-010(12)" data-kind="clause">
+<p><strong>Tool runs that are not behaviour.</strong>
+A <code>caldril-trace</code> run is compared on its standard output and its <code>exit</code> line only, because its per-instruction lines name pcs and opcodes (<code>VM-DIAG-009(3)</code>).
+A <code>caldril-debug</code> run is compared on resolved lines, local names and values, never on pcs.
+A <code>caldril-disassemble</code> run is a representation check and is never a behaviour case.</p>
+</li>
+<li id="CMP-CONFORM-010(13)" data-kind="clause">
+<p><strong>Compared observables</strong>, in this order:</p>
+<ol>
+<li>compile acceptance, and the ordered list of diagnostics (code, file, span, message) of every refusal.
+U must never accept a program that L or B refused.
+Only the refusals raised after type checking can differ: MIR lowering's diagnostics (<code>CMP-MIR-LOWER-009</code>), and emission's operand-limit and unavailable refusals (<code>CMP-EMIT-010(2)</code>), whose thresholds depend on register counts.
+The IR back half must reproduce each one, or the case is a reviewed difference (clause 19);</li>
+<li>the exact standard output, and the exact files written;</li>
+<li>the outcome class: returned with its value, trapped, load-refused with the refusal's name, usage-refused with the host's message, budget exhausted, or timed out;</li>
+<li>the exit status (clause 15);</li>
+<li>the first trap line, exactly: <code>trap &lt;Code&gt;: &lt;message&gt;</code>;</li>
+<li>the trap stack (clause 16);</li>
+<li>any other standard error, exactly;</li>
+<li>the <code>.rdbg</code> names by function identity, and the set of stored source names.</li>
+</ol>
+</li>
+<li id="CMP-CONFORM-010(14)" data-kind="clause">
+<p><strong>Never compared:</strong> module bytes (except by the legacy byte guard of clause 25), content digests, instruction counts and pc values.</p>
+</li>
+<li id="CMP-CONFORM-010(15)" data-kind="clause">
+<p><strong>Exit status.</strong>
+Between worlds on the same VM, the exit status must be equal.
+Between the native VM and WebAssembly it is compared modulo 256, and a load failure, which exits with 1 natively and 70 on WebAssembly, is mapped from one to the other.</p>
+</li>
+<li id="CMP-CONFORM-010(16)" data-kind="clause">
+<p><strong>Trap identity.</strong>
+Two traps are identical when their codes and messages are equal; each stack frame's function name is equal; and each frame's location, resolved to file, line and column through the module's stored source names, is equal.
+The pc and the <code>source#&lt;id&gt;</code> form are dropped before comparison.</p>
+</li>
+<li id="CMP-CONFORM-010(17)" data-kind="clause">
+<p><strong>Case classes.</strong>
+Every case has exactly one class.
+Each class but <em>compared</em> needs a written reason for each of its cases in the manifest.</p>
+<ul>
+<li><em>compared</em>: the default; every observable is compared;</li>
+<li><em>native-only</em>: compared on the native VM only (clause 18);</li>
+<li><em>in-suite-only</em>: an extension case that uses an in-process extension the command line cannot replay; compared inside its suite;</li>
+<li><em>nondeterministic</em>: compared on compile acceptance, load and outcome class only (clause 18);</li>
+<li><em>representation-sensitive</em>: compared on outcome class, and on standard output up to the trap (clause 18);</li>
+<li><em>compile-only</em>: a case its suite compiles and never runs, compared on compile acceptance, diagnostics and the side checks, and counted apart from executed cases;</li>
+<li><em>reviewed difference</em>: clause 19;</li>
+<li><em>pending</em>: clause 20.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(18)" data-kind="clause">
+<p><strong>Relaxation criteria.</strong>
+A case may join a relaxed class only by meeting that class's criterion:</p>
+<ul>
+<li><em>native-only</em>: the case needs program arguments, <code>--max-heap</code>, <code>--max-isolates</code> or <code>caldril_host</code>'s budgets, which the WebAssembly runtime cannot express;</li>
+<li><em>nondeterministic</em>: the case's output depends on a clock or on a race, and no deterministic host clock exists for it;</li>
+<li><em>representation-sensitive</em>: the case is bounded by an instruction budget or by call depth, and a measured difference between the back halves has been explained.
+A heap-quota case is never representation-sensitive: allocation sites and layouts are preserved by rule (<code>CMP-CALDRIL-LOWER-006</code>), so heap quotas are compared exactly.
+Each list is approved by the owner when it is first produced, and each later entry on its own, in the transition's decision record.
+Exact comparison is the default for every case not on an approved list.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(19)" data-kind="clause">
+<p><strong>Reviewed differences.</strong>
+Any observable that changes must be listed here, with its reason: for example the stored name of a source an extension synthesizes, or a generated function name that cannot be kept.</p>
+<ul>
+<li><strong>The owner's standing rule (2026-11-30):</strong> every difference between the legacy back half and the IR back half is approved, and must be recorded.
+Recording means:
+<ul>
+<li>an entry in this list;</li>
+<li>a test showing U's behaviour;</li>
+<li>a line in the decision record.</li>
+</ul>
+</li>
+<li>A difference that is not recorded fails the differential as before.</li>
+</ul>
+<p>The list's entries:</p>
+<ul>
+<li><strong>The handle check</strong> (amendment of 2026-11-30, "wave C decisions"; <code>CMP-CALDRIL-LOWER-019(2)</code>).
+U checks a <code>handle</code> converted to a specific reference, where B and L move it unchecked.
+A case whose handle holds an object of another class traps <code>TypeMismatch</code> in U at the conversion, while B and L carry on with the wrong object.
+The observables that differ are those of clause 13 from the conversion on: the standard output after it, the outcome class, the exit status, the trap and its stack.
+The entry's cases are the manifest's cases of class <em>reviewed</em> that name it; each is compared on every other observable.
+Every other case compares a handle conversion exactly, since a handle that holds the class it is converted to passes the check unchanged.</li>
+<li><strong>A lambda that captures a struct and takes parameters</strong> (F6; <code>CMP-CALDRIL-LOWER-005(1)</code>).
+<ul>
+<li>L declares the struct-capture locals before the parameters, so the lambda reads its parameters from the wrong slots.</li>
+<li>Example: with <code>let at = Point(1, 2); let f = fn(base: i32) -&gt; i32 =&gt; base * 10 + at.y;</code>, <code>f(5)</code> is 2 under L and 52 under U.</li>
+<li>U puts the parameters right after the environment, where the VM passes them.</li>
+<li>The observables that differ are the program's results from the call on and the corresponding argument and local slot ordinals in the lambda's <code>.rdbg</code> names.
+In the example U records <code>arg 1 base</code> and <code>let 2 at</code>.</li>
+</ul>
+</li>
+<li><strong>Function variance requiring a conversion</strong> (<code>LANG-TYPE-009(4)</code>).
+B accepts an assignment requiring an interface box or a narrowing from <code>handle</code> at a parameter or result.
+A subsequent call can trap or pass a value under the wrong type.
+Both candidate back halves diagnose the assignment during type checking.
+Compile acceptance, the diagnostic and the presence of a module and run differ from B.</li>
+<li><strong>A store resource of type void or never</strong> (<code>LANG-STMT-008(2)</code>).
+B accepts a call of type <code>void</code> or <code>never</code> as the resource of a <code>with</code> during type checking and reaches an internal error during compilation.
+L and U diagnose the resource expression during type checking.
+The check's acceptance and diagnostic differ from B.</li>
+<li><strong>An expanding cycle of template arguments.</strong>
+B can emit a module in which a template requests itself at an argument built from its own parameter.
+The VM exhausts its loader work budget while stamping it.
+This also applies to a request reached through an interface base or slot signature.
+L diagnoses the expanding cycle at emission.
+U diagnoses interface declaration cycles before lowering applied slots and checks the full graph at emission.
+Compile acceptance, the diagnostic and the presence of a module and run differ from B.</li>
+<li><strong>A generic result exposing a direct array of concrete structs</strong> (<code>LANG-TYPE-004(2)</code>).
+B accepts a call closing <code>array&lt;T&gt;</code> over a concrete struct and treats a boxed array element as a frame address on a subsequent field read.
+Both candidate back halves diagnose the direct array at the expression that exposes it.
+Compile acceptance, diagnostics and the presence of a module and run differ from B.</li>
+<li><strong>A generic call exposing a function slot closed over a concrete struct</strong> (<code>LANG-TYPE-009(6)</code>).
+B accepts the call and can read a generic ABI box as a frame address or pass a frame address where a box is expected.
+L and U diagnose the argument or result during type checking.
+Compile acceptance, diagnostics and the presence of a module and run differ from B.</li>
+<li><strong>A struct read from a generic class field</strong> (<code>CMP-CALDRIL-LOWER-022(2)</code>).
+U unboxes the generic cell into the concrete struct's frame range.
+B and L can read the box as frame storage and return a wrong value or trap.
+In the reviewed case, reading a struct with an <code>i64</code> and an <code>i32</code> from a <code>Box&lt;T&gt;</code> exits 42 in U and 1 in B and L. Runtime results, exit status and any trap from the read on may differ.</li>
+<li><strong>Programs on which L fails and U compiles</strong> (F6, F7):
+<ul>
+<li>interface slots with a struct parameter or result, and a <code>?.</code> call through a nullable interface, which <code>CMP-CALDRIL-LOWER-021(5)</code> lists with the review's two further cases (L fails with an internal error);</li>
+<li>a shared struct binding (<code>let ref mut</code>) whose struct has a nullable scalar field (<code>CMP-SHARE-004(4)</code>).
+L types the cell's box slot as a scalar, so its module fails VM load.
+The projected cell layout differs in that field's reference flag and the presence of its offset in the reference map.
+In the reviewed case U marks offset 4 and prints <code>107 10</code>.</li>
+<li>In each case, L's outcome is a compile or load failure, and U's is the program's run.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(20)" data-kind="clause">
+<p><strong>Pending.</strong>
+A case is pending when U refused it with <code>C2-pending(&lt;family&gt;)</code>.
+For each case the coverage census predicts the set of families it needs.
+A pending refusal is allowed only when it names a family of that set that has not landed.
+A pending refusal that names a landed family, or a family outside the predicted set, fails the run.
+A pending case never counts as a pass.</p>
+</li>
+<li id="CMP-CONFORM-010(21)" data-kind="clause">
+<p><strong>Pairs.</strong></p>
+<table>
+<thead>
+<tr><th>Pair</th><th>A difference means</th><th>Runs</th></tr>
+</thead>
+<tbody>
+<tr><td>B against L, module bytes</td><td>the shared frontend or the MIR back half changed</td><td>every merge</td></tr>
+<tr><td>L-native against U-native</td><td>a regression of the IR back half</td><td>every stream, every merge</td></tr>
+<tr><td>U-native against U-WebAssembly</td><td>a regression, or a VM divergence the new code exposes</td><td>family exits, merges, the gate</td></tr>
+<tr><td>B-native against B-WebAssembly</td><td>a pre-existing VM defect, reported apart</td><td>once at the pin, then weekly</td></tr>
+<tr><td>B against U, on both VMs</td><td>a failure of the acceptance gate</td><td>from S1</td></tr>
+</tbody>
+</table>
+</li>
+<li id="CMP-CONFORM-010(22)" data-kind="clause">
+<p><strong>No direct pair is needed for L-WebAssembly against U-WebAssembly.</strong>
+Their equality follows from B-native = B-WebAssembly, B = L in bytes, L-native = U-native and U-native = U-WebAssembly.
+Each of those pairs must therefore run wherever that conclusion is drawn.</p>
+<p>The B-against-L byte pair compares Caldril modules the legacy back half emits.
+A case whose module the TypeScript compiler emits is compared by behaviour only, because TypeScript output changes with TypeScript work; the TypeScript byte guard (<code>CMP-CONFORM-011</code>) compares those bytes with the candidate's merge base.</p>
+</li>
+<li id="CMP-CONFORM-010(23)" data-kind="clause">
+<p><strong>The pass rule.</strong>
+A run passes when: no pair that runs shows a difference that is not a reviewed difference; every pending case is predicted; the ratchet holds; the side checks are clean; and the run is not vacuous (clause 24).</p>
+</li>
+<li id="CMP-CONFORM-010(24)" data-kind="clause">
+<p><strong>Vacuity guards</strong>, checked on every run:</p>
+<ul>
+<li>the recorded case set equals the manifest, in both directions, so a lost test or a broken recorder fails the run instead of shrinking it;</li>
+<li>B and L each reproduce every case's recorded in-suite outcome, so a fault of the environment that breaks both worlds alike is reported as a fault, never as equality;</li>
+<li>every U module carries the statement that the IR back half produced it (<code>CMP-PIPELINE-010(4)</code>); a U module without it fails the run;</li>
+<li>at each family exit and at the gate, every coverage row of the families in scope has at least one equal case that executes it on both VMs.
+A compile-only, native-only, pending or refused-by-both case does not satisfy a row.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(25)" data-kind="clause">
+<p><strong>Side checks.</strong></p>
+<ul>
+<li><strong>The contract projection</strong> of every library module is index-free and covers: <code>EXPORTS</code> identities, kinds and signatures, with pass styles and mutability; type descriptors, fingerprints and layouts, and dispatch slot order by symbol identity; intrinsic roles; <code>ERROR_CODES</code> order, flags and payload identity; tokens, native imports with their rights, <code>NATIVE_TYPES</code> and native interface bases; <code>EXPORT_CONFORMANCE</code> rows by identity; the <code>MODULE_REFERENCES</code> list, the relocating flag, and the absence of <code>MODULE_INIT</code> and <code>DECLARATIONS</code>; decoded custom sections; and stored source names.
+It must be equal between the worlds compared.</li>
+<li><strong>The debug-information check:</strong> every function has spans; the sets of stored source names are equal; and <code>.rdbg</code> records are equal by function identity, as each function's named locals in order of (kind, name, slot) and each type's fields by ordinal (<code>CMP-DRIVER-005</code>).</li>
+<li><strong>Two byte-identity guards:</strong> every module the TypeScript suites emit is byte-identical to the candidate's merge base; and every Legacy-emitted Caldril module is byte-identical to B, except the cases of a recorded re-baseline (clause 3).</li>
+<li><strong>Reproducibility:</strong> every U compilation is repeated once, and the two modules must be byte-identical.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-010(26)" data-kind="clause">
+<p><strong>The report</strong> is JSON, with a first-difference summary.
+Cases run in a fixed order, and two runs over the same inputs must give byte-identical reports.
+For each failing case it gives the case id, corpus, test name and theory row and the rules the test cites; the pair and the observable; the first differing line or JSON path, with context; both values; the paths of both modules, which are kept; the commands that reproduce it; and the U side's IR rendering and disassembly of the trapped frame's function.
+It counts equal executed cases, equal refusals, compile-only, different, pending (per family, with mispredictions), native-only, in-suite-only, nondeterministic, representation-sensitive, refused-by-both and reviewed cases, each apart, so the equal count cannot be inflated by programs that never ran.</p>
+</li>
+<li id="CMP-CONFORM-010(27)" data-kind="clause">
+<p><strong>The ratchet.</strong>
+The checked-in set of equal cases only grows.
+A run whose equal set lacks a case of the ratchet fails.</p>
+</li>
+<li id="CMP-CONFORM-010(28)" data-kind="clause">
+<p><strong>The acceptance gate</strong> passes, on a fresh clone with <code>Unified</code> as the default, when:</p>
+<ul>
+<li>B against U shows no difference that is not a reviewed difference, on both VMs, over the whole corpus, and the run is not vacuous;</li>
+<li>every coverage row, and every Std and Prelude export, has an equal executed case on both VMs, or an owner-approved reason;</li>
+<li>the native-only cases, compared on the native VM alone, are reported as a WebAssembly coverage gap, each with its approved reason;</li>
+<li>no case is pending;</li>
+<li>the contract projection and the debug-information check are clean, and double-compile reproducibility holds;</li>
+<li>caldril-browser and caldril-compile give identical bytes for Std, the Prelude and the examples;</li>
+<li>the TypeScript suite, the program corpus and native-against-WebAssembly parity pass;</li>
+<li>the conformance suites and the fresh-clone gate pass;</li>
+<li>the approved lists are unchanged since the owner approved them.
+The run is repeated after the MIR back half is removed, against the cached baseline.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-011" data-kind="rule">
+<h3>CMP-CONFORM-011 — Contract projection and byte-identity guards</h3>
+<p>This rule refines the side checks of <code>CMP-CONFORM-010(25)</code>: what the contract projection holds and how it is compared, and how the two byte-identity guards observe, pair and judge modules.
+The commands are <code>rl run compiler.projection</code>, <code>rl run compiler.guard-typescript</code> and <code>rl run compiler.guard-legacy</code>.</p>
+<ol>
+<li id="CMP-CONFORM-011(1)" data-kind="clause">
+<p><strong>The contract projection</strong> of a module is a JSON document with no table index in it.
+Each index is replaced by what it names: a type by its identity; a function or template by its symbol identity, with an occurrence number when two of them share one, counted in table order; an import by the symbol it targets, and a native import by its library, version, interface and symbol; a <code>MODULE_REFERENCES</code> ordinal by its module identity; and a custom section's reference by its target.
+A set is an object keyed by identity, its keys in ordinal order; members that share an identity are kept under it as an array in text order.
+A list whose order is part of the contract keeps its order: <code>MODULE_REFERENCES</code>, <code>ERROR_CODES</code>, exported fields and methods, signature parameters, generic parameters, layout fields and dispatch slots.
+The document holds, in this order:</p>
+<ul>
+<li>the projection's version and the module identity;</li>
+<li><code>MODULE_REFERENCES</code>, as each reference's module identity and whether it is pinned;</li>
+<li>the relocating flag, and whether <code>MODULE_INIT</code> and <code>DECLARATIONS</code> are present;</li>
+<li><code>EXPORTS</code>: each exported type with its nominal identity, kind, intrinsic role, body (closed, template, or a re-export by provider and export), stored fingerprint, base, interfaces, alias target, fields (name, type, storage, mutability, default record) and methods (identity, name, generic parameters, signature, virtual and interface slot); each exported callable with its generic parameters, signature and body; each exported token; and the shape obligations.
+A signature gives each parameter's type, pass style and mutability, and the result type;</li>
+<li>the layout of every type that has one: kind, header size, size, alignment, the record and cell flags, each field's offset, size, alignment, reference and capability flags and type, and the reference offsets;</li>
+<li>the dispatch table of every class: its base, and the slots of its v-table and of each interface it implements, in slot order, each with its signature and the symbol it binds; and each class's generic slots;</li>
+<li>every type template: parameters, base and interfaces, layout recipe, methods, v-table and interface dispatch with their bindings, closure body and cell flag, or an interface template's bases and members;</li>
+<li><code>ERROR_CODES</code>, each entry as the code it defines with its export flag and payload type, or the code it imports with its expected payload type;</li>
+<li>the tokens it defines, with their service types;</li>
+<li>native imports with their rights and signatures, <code>NATIVE_TYPES</code> and native interface bases;</li>
+<li><code>EXPORT_CONFORMANCE</code> rows, each by its export, class, interface, constructor and members;</li>
+<li>custom sections, decoded: schema, fields, and rows as a set of resolved cells; source entries; and extension provenance by identity, digest and functions;</li>
+<li>the stored source names: every document a debug span names, and every source entry's source.
+It holds nothing else.
+Function and template bodies, spans other than their documents, the string and type tables, closures, instantiation requests and roots, imports other than natives, and digest values other than an extension's are left out, because a back half may change them without changing the contract.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-011(2)" data-kind="clause">
+<p><strong>Comparing projections.</strong>
+Two projections are equal when their texts are equal.
+A comparison reports the first difference in document order, as a JSON path with the two values there, an absent member or element reading as absent.
+A module whose tables are numbered differently but whose contract is the same projects equal.
+A changed field offset, dispatch slot order, pass style or <code>ERROR_CODES</code> export flag is each reported at its own path.
+Directories of observations (clause 4) pair first by identical bytes, then by case and module identity, the images of one module in one case pairing first by equal projection; other directories pair modules by relative path; an unpaired module is a difference.</p>
+</li>
+<li id="CMP-CONFORM-011(3)" data-kind="clause">
+<p><strong>The byte-identity rule.</strong>
+Every image the baseline observes must be observed, byte for byte, in some case of the candidate.
+A candidate image that no baseline case produced is a difference when its case is a baseline case, and otherwise an image of a new case, which is counted and not compared.
+Images pair by bytes and not by case, so that a moved or renamed test, or a library that another test happened to build first, is not a change.
+A changed image is reported with the first difference of its projection, or, when its contract is equal, with the sections whose bytes differ.
+A difference in a case of a recorded re-baseline (<code>CMP-CONFORM-010(3)</code>) is reported and does not fail the guard; the re-baseline is a JSON file naming each such case with its reason.</p>
+</li>
+<li id="CMP-CONFORM-011(4)" data-kind="clause">
+<p><strong>Observation.</strong>
+Each side of a guard is a clean checkout of one commit.
+Its suites are built with the observing writer of the mechanical-rename tool (<code>CMP-RENAME-005</code>) and run on the candidate checkout's Debug VM, as every world runs on the candidate's VM (<code>CMP-CONFORM-010(6)</code>).
+Every image a suite serializes is kept under its case: the test's display name, or <code>library &lt;module&gt;</code> for Std, the Prelude and the TypeScript runtime library, which a suite builds once for all its tests.
+An image is marked as Legacy-emitted when it is the very image the legacy emitter pinned: the replay routes <code>ModuleContentDigest.Pin</code>, each back half's last step, through the observation, which records the image it returns when the nearest caller is the legacy emitter (<code>Caldril.Compiler.Emit</code>).
+The mark holds whoever serializes the image, a test included.
+A copy made afterwards, such as a test's mutation or the driver's added extension sections, is a different image and is not marked, and an image the IR back half pinned never is.
+An image is also marked as serialized by the Caldril driver when the nearest caller of the writer is the Caldril driver's compilation (<code>CompilerDriver</code> or its pipeline); that mark is only counted.
+The nearest caller is the nearest one outside the assembler, the runtime libraries and the driver's artifact writer.
+Only the nearest caller counts, because a test that awaits a shared compilation can resume inline beneath the driver's frames.
+The settings that would change what the suites compile are cleared: the caller's Std directory, typer seam, recorder and back half (<code>CMP-PIPELINE-010(2)</code>).
+The candidate is a commit, so uncommitted changes are not part of it.
+A side's observations are kept by commit and reused.
+A suite that exits with failing tests is reported, its observations are compared as they are and are not kept, and a suite that serializes nothing, or a guard whose scope holds no image, fails.</p>
+</li>
+<li id="CMP-CONFORM-011(5)" data-kind="clause">
+<p><strong>The TypeScript guard</strong> observes <code>Caldril.TypeScript.Frontend.Tests</code>, and <code>Caldril.Backend.Tests</code> where the commit has it, at the candidate and at the merge base of the candidate with <code>main</code> or with a named branch, and applies clause 3 to every image they serialize.</p>
+</li>
+<li id="CMP-CONFORM-011(6)" data-kind="clause">
+<p><strong>The legacy guard</strong> observes <code>Caldril.Compiler.Tests</code> and <code>Caldril.TypeScript.Frontend.Tests</code> at the candidate and at the baseline sha, and applies clause 3 to the images marked as Legacy-emitted (clause 4) in some case of that side: Std, the Prelude, every program those suites compile through the Caldril driver, whether the driver or the test serializes it, and the TypeScript suite's Caldril fixtures.
+Some case suffices, because which test first builds a shared module depends on scheduling.
+An image a test assembles by hand, a copy changed after the legacy emitter returned it, and every image of the TypeScript frontend or the IR back half are outside the guard; clause 5 covers those of the TypeScript suites.</p>
+</li>
+<li id="CMP-CONFORM-011(7)" data-kind="clause">
+<p><strong>Run-dependent cases.</strong>
+A case whose module bytes differ from run to run, because its program text holds a value made by the run such as a fresh temporary file name, is listed with its reason in <code>components/caldril-compiler/src/csharp/tools/Caldril.ModuleGuard/run-dependent.json</code>.
+A changed image of a listed case passes both guards only when its one counterpart in the case has an equal contract projection and the same bytes in every section but <code>STRINGS</code>; it is reported apart.
+A case joins the list only with the owner's approval, recorded in the transition's decision record, as the relaxed lists of <code>CMP-CONFORM-010(18)</code> are.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-012" data-kind="rule">
+<h3>CMP-CONFORM-012 — Recording and replaying the differential's cases</h3>
+<ol>
+<li id="CMP-CONFORM-012(1)" data-kind="clause">
+<p>This rule states how the cases of <code>CMP-CONFORM-010</code> are recorded, inventoried and replayed, and the normalizations the comparison applies beyond that rule's clause 13. The recorder, the manifest and the compile host live in <code>components/caldril-compiler/tests/Differential</code>; the runner is <code>rl run compiler.differential</code>.</p>
+</li>
+<li id="CMP-CONFORM-012(2)" data-kind="clause">
+<p><strong>The recorder.</strong>
+When <code>RILL_C2_RECORD</code> names a directory, each compile chokepoint of the recorded suites records a case for each compilation it makes, and each run chokepoint adds the run to the case whose compile wrote the module.
+When the variable is unset, every chokepoint behaves exactly as it does without the recorder.
+A recording runs the suites with <code>RILL_C2_BACK_HALF</code> cleared, so every recorded outcome is the MIR back half's; a compile whose test selects the back half itself is recorded in-suite-only (clause 5).
+A case records:</p>
+<ul>
+<li>the text of every file the compiler read, at its path relative to the case root: the source's own directory for a source file, and for a project the common directory of everything it read;</li>
+<li>the request: input kind and path, target, metadata-only, output name, the standard library, the references in the driver's order with where each came from (the request, the manifest or the standard library) and the SHA-256 of its bytes, the diagnostic limit and source root;</li>
+<li>the digest of the prelude text the compilation loaded;</li>
+<li>the in-suite outcome: acceptance, the diagnostics as caldril-compile prints them (<code>CMP-SOURCE-009</code>, with <code>source#&lt;id&gt;</code> spans), and the digests of the module, its Prelude sidecar and its <code>.rdbg</code>;</li>
+<li>each run: the tool, its arguments, its working directory, its standard input (or that it inherited the test host's), the modules beside the module by digest, the exit status, standard output and standard error, and the files it wrote; for a <code>caldril_host</code> run, the heap budget, the grants, and the exit's status, value and trap name;</li>
+<li>the test: class, method, display name, theory row and ordinal.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-012(3)" data-kind="clause">
+<p><strong>Case ids</strong> are stable: <code>&lt;suite&gt;:&lt;class&gt;.&lt;method&gt;#&lt;ordinal&gt;</code>, with <code>[&lt;row&gt;]</code> before the ordinal for a theory row.
+The suite is <code>compiler</code>, <code>typescript</code>, <code>hosting</code> or <code>rename</code>; the class drops the suite's root namespace; the row is the first 12 hexadecimal digits of the SHA-256 of the row's arguments, each rendered the same on every machine (a string as given, a number in the invariant culture with its type, a sequence element by element), since xunit's own ids depend on the test assembly's path; the ordinal counts the test's compilations in order.
+A library a suite builds once for all its tests is named for itself, <code>library.&lt;name&gt;</code>, not for the test that asked first.
+The <code>Caldril.Rename.Tests</code> fixture's projects, which its gate compiles in another process, are declared once per run as <code>fixture.&lt;module&gt;</code>, with the outcome the gate requires: they compile.
+A file case's id is <code>file:&lt;path&gt;</code>.</p>
+</li>
+<li id="CMP-CONFORM-012(4)" data-kind="clause">
+<p><strong>Resolving modules by digest.</strong>
+A reference, or a module beside a run, is resolved by its digest: to the case whose compile wrote those bytes; else to the Prelude, when any compile wrote them as its Prelude sidecar; else, for a request's standard library, to the world's own Std; else to the bytes the recording kept, which are then the same in every world.
+A run of a module that no recorded compile published joins the case that wrote the same bytes.
+A run that joins no case, and whose test class is not a listed non-case (clause 7), cannot be replayed, and fails the run.</p>
+</li>
+<li id="CMP-CONFORM-012(5)" data-kind="clause">
+<p><strong>In-suite-only, as recorded.</strong>
+Beyond the extension cases of <code>CMP-CONFORM-010(17)</code>, a case is in-suite-only, with the reason recorded, when the command line cannot replay its compilation: it used an in-process compiler extension; it loaded a prelude other than the toolchain's; it read references through a reference reader other than the toolchain's; it read a project through a virtual file system; a source-file compilation read another file, or read a source outside the case root; the driver threw, or its prelude loader or reference reader failed; the compiler looked for a file, other than its input, that did not exist; or the test selected a back half itself (<code>CMP-PIPELINE-010</code>), since the differential compiles every case under each back half on its own.</p>
+</li>
+<li id="CMP-CONFORM-012(6)" data-kind="clause">
+<p><strong>Other derived classes.</strong>
+A case is <em>compile-only</em> when it has no behaviour run: its test runs nothing, runs the module only through a chokepoint the recorder does not sit at (a debugger session, a host-conformance harness), or only through <code>caldril-disassemble</code>.
+A run is <em>native-only</em>, by the criterion of clause 18 of <code>CMP-CONFORM-010</code>, when it is a <code>caldril_host</code> run, passes program arguments, or passes <code>--max-heap</code>, <code>--max-isolates</code>, <code>--max-fibers</code> or <code>--max-queue</code>; a <code>caldril-trace</code> or <code>caldril-debug</code> run is compared natively only, because the WebAssembly runtime has no such tool.
+A case is native-only when every behaviour run is.
+A file case is compile-only when its corpus compiles it as a library, and compared otherwise.
+The manifest's rewrite keeps every listed class but these four (compared, compile-only, in-suite-only, native-only), which it derives again; the other classes are listed only with the owner's approval.
+Every run checks each case's class and reason against the manifest: a case whose class or reason differs from the listed one fails the run until the manifest is rewritten, so a recorder that loses a case's runs, or a case that becomes in-suite-only, fails the run instead of shrinking what is compared (<code>CMP-CONFORM-010(24)</code>).</p>
+</li>
+<li id="CMP-CONFORM-012(7)" data-kind="clause">
+<p><strong>Completeness.</strong>
+The recording runs <code>Caldril.Compiler.Tests</code> and <code>Caldril.TypeScript.Frontend.Tests</code> in an observed build, which replaces the serializer's return in <code>Caldril.Rmod.Assembler</code> with a note of every module serialized: its digest and identity, the test, and who serialized it.
+The first frame of the call stack outside the assembler decides: test code, the recorder, the TypeScript compiler or backend, or else a Caldril driver compilation when the driver is on the stack.
+No tracked source is edited, and the checkout's own build is not replaced.
+Each note must be accounted for as one of:</p>
+<ul>
+<li>a module a case wrote, referenced or ran beside;</li>
+<li>a Prelude serialized inside a driver compilation;</li>
+<li>an image serialized inside a compilation of an in-suite-only case of the same test;</li>
+<li>a module the TypeScript compiler serialized, which is not a Caldril case and which the TypeScript byte guard covers (<code>CMP-CONFORM-010(25)</code>);</li>
+<li>in <code>Caldril.TypeScript.Frontend.Tests</code>, an image a test serialized itself that no case produced: that suite compiles Caldril only through its recorded chokepoints, so such an image is TypeScript-compiled;</li>
+<li>a note of a test class the manifest lists as a non-case, with its reason: a class whose tests assemble or alter RMOD images and serialize them themselves, or that compile through caldril-compile's own command line in process to test caldril-compile.
+Any other note fails the recording, and so does any <code>new CompilerDriver(</code> in the suites' test code outside the recorder, which would be a compile chokepoint without the recorder.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-012(8)" data-kind="clause">
+<p><strong>Two recordings of one tree</strong> have the same case ids, the same input digests and the same module digests.
+An input digest covers the request (references by producing case), the sources, the prelude, the in-suite-only reasons and the run specifications.
+A case whose test writes a name it generates at random into the program (a temporary file's path) differs in every recording; the manifest lists it, with that reason, and such a case's differences are reported apart.
+It is replayed and compared like any other case.
+Outcomes that differ between two recordings are listed apart: they are candidates for the nondeterministic list, which the owner approves.</p>
+</li>
+<li id="CMP-CONFORM-012(9)" data-kind="clause">
+<p><strong>Compiling a case.</strong>
+A world compiles a case with its caldril-compile, given the command line equivalent to the recorded request: <code>compile &lt;input&gt; --output &lt;name&gt;</code> for a module, <code>compile --metadata</code> for metadata, <code>dump &lt;stage&gt;</code> for an earlier target; <code>--no-stdlib</code> when the request had no standard library; <code>-r</code> for each request reference, staged under <code>refs/&lt;index&gt;/</code>; manifest references staged at their manifest paths; <code>--error-limit</code> and <code>--source-root</code> when set.
+The world's Std, Prelude and prelude source sit in a <code>std/</code> directory above every case directory, where caldril-compile finds them (<code>RILL_PRELUDE_PATH</code> names the prelude).
+The runner may run a world's caldril-compile in a compile host that loads that world's <code>caldril-compile.dll</code> and runs <code>CompileToolApplication.RunAsync</code> once per case, which is the whole of caldril-compile's program; the host ships nowhere.
+Each compile has a wall-clock limit of 600 seconds.
+A compile the host does not finish, because it reached the limit, the host exited or caldril-compile threw, is a fault of the run: it is reported, it is never an outcome two worlds can share, and its host is ended and replaced.
+A baseline compile is cached by the case's input digest, its references' digests and the world's Std digest, under the baseline sha; a compile the host did not finish is not cached.</p>
+</li>
+<li id="CMP-CONFORM-012(10)" data-kind="clause">
+<p><strong>Running a case.</strong>
+Each run is staged in a directory of its own: the module under its recorded file name, each module recorded beside it as its world produced it, and the run's input files.
+It runs with the candidate's tool, the recorded arguments and standard input; an inherited standard input is replayed as an empty one.
+Each run has a wall-clock limit of 60 seconds.
+A <code>caldril_host</code> run is replayed through <code>caldril-run</code>: its heap budget as <code>--max-heap</code>, which is the same root budget (<code>VM-CAP-008</code>), and each grant as <code>--allow</code> of its service, which is replayed only when the grant held every right that <code>--allow</code> gives, so the replay never holds more authority than the recorded run; it is compared on its status, its value and its trap name.
+A WebAssembly run uses a runtime whose toolchain directory holds the world's Prelude, Std and TypeScript runtime library, and gives it the module, the modules beside it as references, the run's files, its standard input and its <code>--allow</code> values as a list, which the runtime reads exactly as the command line does (<code>HOST-WASM-STEP</code>, Page service bridge).
+</p>
+</li>
+<li id="CMP-CONFORM-012(11)" data-kind="clause">
+<p><strong>Directories are spelled, not compared.</strong>
+Each world compiles and runs in directories of its own.
+Before comparison, the case's source directory is spelled <code>{root}</code>, its output and reference directories <code>{out}</code> and <code>{refs}</code>, the world's <code>std/</code> directory <code>{std}</code>, and a run's directory <code>{dir}</code>, in diagnostics, standard output and standard error; the recorder spells the in-suite directories the same way.
+Nothing else in an output is rewritten.</p>
+</li>
+<li id="CMP-CONFORM-012(12)" data-kind="clause">
+<p><strong>Reading standard error.</strong>
+The first line <code>trap &lt;Code&gt;: &lt;message&gt;</code> is the trap line.
+The frames that follow <code>stack:</code>, the VM's <code>joined by fiber &lt;id&gt; at</code> sites, and the frames of a joined isolate's <code>Remote stack trace:</code> form the trap stack, in order.
+Each frame's pc is dropped, and its <code>source#&lt;id&gt;:&lt;start&gt;..&lt;end&gt;</code> is resolved through the string pool of the run's module, then of each module beside it, at the first whose entry <code>&lt;id&gt;</code> (counted from 1) names a <code>.caldril</code> or <code>.ts</code> source: to <code>file:line:column</code> when the world has that source's text, otherwise to the stored name and the span.
+Every other line is the other standard error.
+A <code>caldril-trace</code> run's per-instruction lines are dropped (<code>VM-DIAG-009(3)</code>); a <code>caldril-debug</code> run's <code>pc=</code> values are dropped.</p>
+</li>
+<li id="CMP-CONFORM-012(13)" data-kind="clause">
+<p><strong>The outcome class</strong> is: <em>timed out</em> when the run hit its limit; <em>budget exhausted</em> when standard error has an <code>instruction budget ... exhausted</code> line; <em>trapped</em>, with its code, when there is a trap line; <em>usage-refused</em>, with the host's message, when the exit status is 2, standard output is empty and the first line of standard error is <code>error: &lt;message&gt;</code>: the host refused its options before it read the module (<code>STD-IO-009(3)</code>; the WebAssembly runtime's <code>allow</code> option, <code>HOST-WASM-STEP</code>), and a program cannot write standard error; <em>load-refused</em>, with the refusal's text, when the exit status is 1 natively or 70 on WebAssembly and standard error has an <code>error:</code> or <code>caldril-vm:</code> line; otherwise <em>returned</em>, with the exit status.
+A usage refusal's <code>error:</code> line is its outcome class, and the lines from the first that begins <code>usage: </code> on describe the tool's command line, which the WebAssembly runtime does not have; neither is part of the other standard error.
+A load refusal is compared by its name, the word after <code>vm.load:</code>, <code>vm.verify:</code> or <code>vm.link:</code> (otherwise its text with every 64-digit digest masked), because its text may carry content digests (clause 14 of <code>CMP-CONFORM-010</code>); its line is then not part of the other standard error.</p>
+</li>
+<li id="CMP-CONFORM-012(14)" data-kind="clause">
+<p><strong>The recorded outcome is the oracle.</strong>
+For the vacuity guard of <code>CMP-CONFORM-010(24)</code>, each world must reproduce, for each case, the recorded acceptance and diagnostics exactly, and each recorded run's outcome on every observable of that rule's clause 13 after this rule's normalization.
+A nondeterministic case is held to its compile only.
+An example's expectations (<code>examples/examples.json</code>: exit 0, empty standard error, standard output containing the expected text) stand for its recorded outcome; other file cases have none, and the baseline's outcome is their reference.</p>
+</li>
+<li id="CMP-CONFORM-012(15)" data-kind="clause">
+<p><strong>The report</strong> is <code>report.json</code>, with sorted keys and failures in case order, and <code>summary.txt</code>; both are byte-identical across runs over the same inputs.
+Wall times go to <code>timing.json</code>, which is not part of the report.
+Only a case of the class <em>compared</em> counts as an equal executed case; a case of a relaxed class (native-only, nondeterministic, representation-sensitive) is counted in its class alone, and in <em>different</em> when it differs.
+A run that its class or its tool keeps off WebAssembly is counted once, as the WebAssembly gap.</p>
+</li>
+<li id="CMP-CONFORM-012(16)" data-kind="clause">
+<p><strong>Measuring nondeterminism.</strong>
+With <code>--repeat &lt;n&gt;</code>, every run of the selection is made n times in each world and on each VM, and each repeat is compared with the first on the same VM, on every observable of clause 13 of <code>CMP-CONFORM-010</code> after this rule's normalization.
+A run whose repeats differ is reported as <em>unstable</em>, with the first observable that differs.
+An unstable case on the approved nondeterministic list is reported only; any other unstable case fails the run.
+This is the measurement a nondeterministic entry's reason cites (<code>CMP-CONFORM-010(18)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-013" data-kind="rule">
+<h3>CMP-CONFORM-013 — Coverage census and matrix</h3>
+<ol>
+<li id="CMP-CONFORM-013(1)" data-kind="clause">
+<p>The coverage census ties each mechanism the IR back half must keep, and each export of Std and the Prelude, to the cases of <code>CMP-CONFORM-010</code> that execute it.
+Its inputs are the differential's recording of the candidate, the file corpora, and <code>engineering/c2/features.json</code>, which holds the rows, the family table, the clauses that are not rows and the surface items no case can reach, each with its reason.
+It generates <code>engineering/c2/coverage-matrix.md</code> and <code>engineering/c2/coverage.json</code>; the command is <code>rl run compiler.coverage</code>.</p>
+</li>
+<li id="CMP-CONFORM-013(2)" data-kind="clause">
+<p><strong>Tags.</strong>
+The census compiles every case, as world L compiles it (<code>CMP-CONFORM-012(9)</code>), with a driver that also lowers the same request to MIR, and gives the case a set of tags, and nothing else:</p>
+<ul>
+<li>each kind of HIR node, type-check fact and MIR node the compilation holds, as the kind's record type, each enum-valued property as <code>kind.property=value</code> and each true flag as <code>kind.property</code>; a fact table that describes imported types as well is read like any other;</li>
+<li>shapes a kind alone cannot show, read from where a statement sits: a throw inside a catch (of a try with sibling catches), an exit through a finally or a defer, two defers in one block, a defer in a loop or a switch section, a switch section that falls through (with a defer), a nested try, a nested lambda, a shared binding declared in a loop body or in a recursive function, and a local declared in a loop body;</li>
+<li>what the emitted module holds: each opcode and intrinsic of every body, each layout kind and its record, cell and capability marks, each handler kind and a catch's code kind, each section that is present, each type identity kind, each exported type kind and intrinsic role, the relocating flag, and frame memory;</li>
+<li>each diagnostic's code;</li>
+<li>from the recording: <code>spec.&lt;rule&gt;</code> for each rule the case's test cites (a file case: the <code>spec:</code> lines of its sources); for each recorded behaviour run, whether it trapped and with which code, whether it printed a trap stack, a non-zero exit, standard output, standard input or files, and its run profile; and whether the case links a module another case produced, other than Std.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-013(3)" data-kind="clause">
+<p><strong>Predicted families.</strong>
+A case needs the family that the first entry of the family table whose pattern matches gives each of its HIR, fact, MIR, exported-kind, layout-kind and native-interface tags (the layout and native-interface tags show a declaration that no value of its type uses); a pattern's <code>*</code> matches any run of characters.
+An entry may give no family, for a tag that describes the type world or that another tag already places.
+A case also needs every family of each module it links or runs beside that another case produced, through the modules those link in turn, other than Std (<code>CMP-CONFORM-014(6)</code>).
+The skeleton, M1, is never predicted.
+Std's own case needs S1 as well.
+A tag of those areas that no entry matches fails the census, so a new kind cannot go unpredicted.
+<code>coverage.json</code> holds each case's set; clause 20 of <code>CMP-CONFORM-010</code> checks a pending refusal against it, and the differential's <code>--family</code> selects by it.
+A case the census does not compile (an in-suite-only case) predicts no family, and a case whose request stops before MIR predicts none of its own.
+A case of the recording that <code>coverage.json</code> does not list has no prediction: a <code>--family</code> selection that meets one fails, because the census is stale.</p>
+</li>
+<li id="CMP-CONFORM-013(4)" data-kind="clause">
+<p><strong>Rows.</strong>
+A row has an id, a family, the spec rules it evidences, a detection predicate (tag patterns joined by <code>&amp;</code>, <code>|</code> and <code>!</code>, with parentheses) and the mechanism in a sentence.
+A case executes a row when its class is <em>compared</em>, it compiles, it has a behaviour run the WebAssembly runtime can also make (a <code>caldril-run</code> run with no native-only argument, <code>CMP-CONFORM-012(6)</code>), and its tags satisfy the predicate.
+A native-only, nondeterministic, representation-sensitive, compile-only or in-suite-only case never executes a row.
+A row no case executes is a gap.
+A gap no test can close, because no test host has what it needs, is listed with that reason for the owner's approval, and stays a gap until approved.
+The approval is a date, <code>approved</code>, beside the reason in <code>features.json</code>; a row with a reason and no date is pending, and the check fails on it.</p>
+</li>
+<li id="CMP-CONFORM-013(5)" data-kind="clause">
+<p><strong>Rows from the specification.</strong>
+Every clause of <code>CMP-SEM-PASS</code>, <code>CMP-MIR-LOWER</code>, <code>CMP-GENERICS</code>, <code>CMP-EMIT</code>, <code>CMP-NATIVE</code> and <code>CMP-SHARE</code> whose conformance level is structural or missing is a spec rule of some row, or is listed as not a row with its reason: it fixes a representation no program observes, a contract the projection compares, a decision of the shared frontend, a refusal compared as diagnostics, or a compiler-defect check.
+Every rule of the language chapters that the plan's feature matrix names (<code>features.json</code>, <code>langRules</code>) is a spec rule of some row, or is listed as not a row with its reason.
+A clause or rule that is neither fails the census, and so does a listed clause that is neither structural or missing nor such a language rule.</p>
+</li>
+<li id="CMP-CONFORM-013(6)" data-kind="clause">
+<p><strong>The Std and Prelude surface.</strong>
+Every callable export of Std and of the Prelude (functions, and the methods and constructors of exported types), every intrinsic id the Prelude declares, and every method of an intrinsic interface, must be reached by an executing case, or be listed with a reason and the date of the owner's approval (<code>approved</code>, as for a gap in clause 4); an item with a reason and no date is pending, and the check fails on it.
+A case reaches what its module calls (an import, a template through its import, a method by its call fact, an intrinsic), and what a function it reaches calls inside Std and the Prelude (a call, an import, a template through its instantiation request, a dispatched call through the exported type and slot it names, an intrinsic).
+Because dispatch is not resolved, a reached interface or virtual method also reaches each method of that name that a type implementing the interface, or deriving from the class, declares.
+A method of an intrinsic interface that an intrinsic backs is reached when that intrinsic is, and a Prelude export that is an intrinsic declaration is counted by its id.
+Reached is static: the compiled program makes the call on some path.
+The run itself is compared in full by the differential.</p>
+</li>
+<li id="CMP-CONFORM-013(7)" data-kind="clause">
+<p><strong>The matrix and its check.</strong>
+<code>coverage-matrix.md</code> holds: the counts; for each family, the cases that need it, and for each wave the cases it unlocks; every row with its count of executing cases and the first of them; the gaps; the clauses that are not rows, with their reasons; the cases the MIR back half refuses after type checking (<code>MirLoweringError</code>, <code>EmitError</code>), which the IR back half must reproduce (<code>CMP-CONFORM-010(13)</code>); the surface that is not reached, with its reasons and approval dates; the counts of approved and pending gaps and surface items; and the census's problems.
+<code>coverage.json</code> holds each case's predicted families and the rows it executes.
+Both are written in a fixed order, so the same recording and features give byte-identical files.
+The check regenerates both, and fails when either differs from the checked-in file, when a rule above fails, when a gap has no reason or no approval date, or when an unreached surface item has none (pending or unexplained).</p>
+</li>
+<li id="CMP-CONFORM-013(8)" data-kind="clause">
+<p><strong>Gap tests.</strong>
+A row or surface item no case executes gets a minimal execution test in <code>Caldril.Compiler.Tests</code>, with <code>spec:</code> lines, whose output depends on it.
+The recorder records it like any other test, so it is compared old against new, on both VMs; a baseline world compiles it on demand (clause 2 of <code>CMP-CONFORM-010</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-014" data-kind="rule">
+<h3>CMP-CONFORM-014 — World U</h3>
+<p>This rule states how world U of <code>CMP-CONFORM-010(4)</code> is compiled and checked, from step M1 on.</p>
+<ol>
+<li id="CMP-CONFORM-014(1)" data-kind="clause">
+<p><strong>The compile host.</strong>
+World U compiles a case with the harness-only compile host of <code>CMP-PIPELINE-010(2)</code>, built from the candidate checkout: the candidate's caldril-compile, run in process once per case with the command line of <code>CMP-CONFORM-012(9)</code>, every Caldril compilation under <code>Unified</code>.
+Its prelude and Std are the candidate's, staged as for L, and its compiles are never cached.
+Only this host compiles U's modules.</p>
+</li>
+<li id="CMP-CONFORM-014(2)" data-kind="clause">
+<p><strong>What the host answers.</strong>
+For each compile, caldril-compile's exit status, standard output and standard error, and from the compilation result its statement of the back half that produced the module (<code>CMP-PIPELINE-010(4)</code>), the module's identity, and the pending refusal, if any.
+When the IR back half built the module, the host writes the program's IR rendering (<code>CMP-IR-016</code>) beside it as <code>&lt;name&gt;.ir</code>.</p>
+</li>
+<li id="CMP-CONFORM-014(3)" data-kind="clause">
+<p><strong>The Unified mark.</strong>
+Every U module states that the IR back half produced it.
+A U module of <code>Std</code> that states the MIR back half is the exception of <code>CMP-PIPELINE-010(5)</code> and is counted apart.
+Any other U module without the statement fails the run, as a vacuous one (<code>CMP-CONFORM-010(24)</code>).</p>
+</li>
+<li id="CMP-CONFORM-014(4)" data-kind="clause">
+<p><strong>The side checks with U.</strong> For each pair with U whose two compiles both produced a module, the module of the pair's other world and U's module are compared, after every case has run, on:</p>
+<ul>
+<li>the contract projection (<code>CMP-CONFORM-011(1)</code>);</li>
+<li>debug information: the set of functions, by symbol identity, each with whether it has debug spans, and the sorted stored source names those spans name;</li>
+<li>the <code>.rdbg</code> names by function identity (observable 8 of <code>CMP-CONFORM-010(13)</code>).
+A difference fails the run at that case and pair.</li>
+</ul>
+</li>
+<li id="CMP-CONFORM-014(5)" data-kind="clause">
+<p><strong>Reproducibility.</strong>
+Every U compile that produced a module is repeated once, into an output directory of its own, and the two modules and their <code>.rdbg</code> sidecars must be byte-identical (<code>CMP-CONFORM-010(25)</code>).</p>
+</li>
+<li id="CMP-CONFORM-014(6)" data-kind="clause">
+<p><strong>Pending.</strong>
+A U compile refused as pending is counted by its family, and no pair with U is compared for that case; the pairs without U still are.
+A case compiled against, or run beside, a module that a case pending in U builds is pending in U too, with that case's family, since U has no such module.
+A pending refusal that names a landed family fails the run.
+A pending refusal outside the case's predicted set fails it too: the runner reads the predicted families from <code>engineering/c2/coverage.json</code> (<code>CMP-CONFORM-013(3)</code>), counts the failure as mispredicted, and a case that file does not list is held to the landed families alone.
+A checkout without the file has no predictions, and the report says so.</p>
+</li>
+<li id="CMP-CONFORM-014(7)" data-kind="clause">
+<p><strong>The oracle.</strong>
+B and L each reproduce the recorded outcome (<code>CMP-CONFORM-012(14)</code>).
+U is held to its pairs, never to the recording.</p>
+</li>
+<li id="CMP-CONFORM-014(8)" data-kind="clause">
+<p><strong>The pairs.</strong>
+The pairs with U are L-native against U-native, U-native against U-WebAssembly, and, from S1 on, B against U on both VMs (<code>CMP-CONFORM-010(21)</code>).
+A run with every pair, or with WebAssembly, includes the first two.
+A selection with a pair with U must include a pair that compares U with B or L; the runner refuses any other, since by clause 7 U has no other oracle, and a U compile that crashed or was refused would otherwise count as equal.</p>
+</li>
+<li id="CMP-CONFORM-014(9)" data-kind="clause">
+<p><strong>The report</strong> gives the number of U modules, of those compiled twice, of those the MIR back half produced by rule and of those without the mark; the pending count per family, with the mispredicted ones; and, for a failing case that trapped, the U side's IR rendering of the trapped frame's function from the host's <code>.ir</code> text (<code>CMP-CONFORM-010(26)</code>): the innermost frame whose function the U module renders, since a trap raised inside Std or the Prelude has its first frames there.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="DJZZBCHH5Y" data-kind="section">
+<h2>State and interaction</h2>
+<table>
+<thead>
+<tr><th>Step</th><th>Uses this chapter</th></tr>
+</thead>
+<tbody>
+<tr><td>H1</td><td>builds the recorder, the manifest and the runner of <code>CMP-CONFORM-010</code></td></tr>
+<tr><td>H2</td><td>runs B-native against B-WebAssembly and proposes the native-only and nondeterministic lists</td></tr>
+<tr><td>H3</td><td>builds the coverage census of <code>CMP-CONFORM-013</code>: its predicted family sets (clause 20) and the coverage rows (clause 24)</td></tr>
+<tr><td>H4</td><td>builds the contract projection and the two byte-identity guards (clause 25)</td></tr>
+<tr><td>M1</td><td>builds the switch of <code>CMP-PIPELINE-010</code>, the harness-only compile host and world U (<code>CMP-CONFORM-014</code>)</td></tr>
+<tr><td>F1 to F12, S1, S2</td><td>each exits through the differential</td></tr>
+<tr><td>G1, G2</td><td>run the acceptance gate (clause 28), make <code>Unified</code> the default, then remove the switch and the pairs</td></tr>
+</tbody>
+</table>
+<p>When the MIR back half is removed, these stay as permanent checks and move into <code>CMP-CONFORM</code>: the recorder, the manifest, native against WebAssembly over the Caldril inventory, the contract projection and the coverage matrix.
+The pairs that compare back halves and the baseline world are retired.</p>
+</section>
+<section id="H0FX3BM9QF" data-kind="section">
+<h2>Failure behavior</h2>
+<table>
+<thead>
+<tr><th>Situation</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>A case in the manifest but not in the recording, or the reverse</td><td>the run fails</td></tr>
+<tr><td>B or L does not reproduce a case's recorded outcome</td><td>the run fails, reported as an environment fault</td></tr>
+<tr><td>A U module without the IR back half's statement</td><td>the run fails</td></tr>
+<tr><td>A U compile that does not reproduce its bytes</td><td>the run fails</td></tr>
+<tr><td>A pending refusal naming a landed or unpredicted family</td><td>the run fails</td></tr>
+<tr><td>A changed observable not on the reviewed-difference list</td><td>the run fails, with the first difference</td></tr>
+<tr><td>A Legacy-emitted byte changes without a recorded re-baseline</td><td>the legacy byte guard fails</td></tr>
+<tr><td>caldril-compile reads <code>RILL_C2_BACK_HALF</code></td><td>a defect of <code>CMP-PIPELINE-010(3)</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="VHDPG3C0EM" data-kind="section">
+<h2>Open decisions</h2>
+<p>None.
+The owner approved the plan's recommendations for this chapter on 2026-11-29: the definition of an identical trap (clause 16), the corpora and their exclusions (clauses 7 to 10), and the relaxation criteria (clause 18).
+Each relaxed list, and each reviewed difference, is approved when it is produced.</p>
+</section>
+<section id="QT3TKRC436" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="WVJ0AJ6WER" data-kind="table-row"><td>CMP-PIPELINE-010(1)</td><td><code>BackHalfSkeletonTests.TheIrBackHalfStatesItsModuleAndRefusesAnUnlandedKindByItsFamily</code></td><td>structural</td></tr>
+<tr id="N5AAQBNGGY" data-kind="table-row"><td>CMP-PIPELINE-010(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="JVQ26GCJMS" data-kind="table-row"><td>CMP-PIPELINE-010(3)</td><td><code>BackHalfSkeletonTests.CompileToolEmitsLegacyBytesWhateverTheBackHalfVariableSays</code></td><td>structural</td></tr>
+<tr id="M830CN1PWW" data-kind="table-row"><td>CMP-PIPELINE-010(4)</td><td><code>BackHalfSkeletonTests.TheIrBackHalfStatesItsModuleAndRefusesAnUnlandedKindByItsFamily</code></td><td>structural</td></tr>
+<tr id="Y7ADYAA8WM" data-kind="table-row"><td>CMP-PIPELINE-010(5)</td><td><code>BackHalfSkeletonTests.StdIsStillBuiltByTheMirBackHalfUnderUnified</code></td><td>structural</td></tr>
+<tr id="EC04Q8Y171" data-kind="table-row"><td>CMP-PIPELINE-010(6)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="79RYAGPV86" data-kind="table-row"><td>CMP-CONFORM-010(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="MFBKPFW0PT" data-kind="table-row"><td>CMP-CONFORM-010(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="J34DQRHAAF" data-kind="table-row"><td>CMP-CONFORM-010(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="10E8GS7GSA" data-kind="table-row"><td>CMP-CONFORM-010(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XKXKJB6HGE" data-kind="table-row"><td>CMP-CONFORM-010(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="APEDTJ2VM0" data-kind="table-row"><td>CMP-CONFORM-010(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="X4S93J3AVY" data-kind="table-row"><td>CMP-CONFORM-010(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1FK4ZX2CEK" data-kind="table-row"><td>CMP-CONFORM-010(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="8SWG2JAAPC" data-kind="table-row"><td>CMP-CONFORM-010(9)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2KN70YWGGQ" data-kind="table-row"><td>CMP-CONFORM-010(10)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NVDW4N9EYJ" data-kind="table-row"><td>CMP-CONFORM-010(11)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ZQWZY1AVJ2" data-kind="table-row"><td>CMP-CONFORM-010(12)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="G687B3TP4T" data-kind="table-row"><td>CMP-CONFORM-010(13)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="G7TSRA14A1" data-kind="table-row"><td>CMP-CONFORM-010(14)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="RCR2700BP2" data-kind="table-row"><td>CMP-CONFORM-010(15)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ES3DDC41A8" data-kind="table-row"><td>CMP-CONFORM-010(16)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="85HXSX8SV8" data-kind="table-row"><td>CMP-CONFORM-010(17)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="10V35VN18X" data-kind="table-row"><td>CMP-CONFORM-010(18)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="QKNGK1SHBS" data-kind="table-row"><td>CMP-CONFORM-010(19)</td><td><code>BackHalfClosureTests.AFunctionParameterCannotRequireAnInterfaceBox</code>, <code>BackHalfClosureTests.AFunctionResultCannotRequireAHandleCheck</code>, <code>BackHalfClosureTests.ASharedStructKeepsItsNullableScalarField</code>, <code>BackHalfClosureTests.AStructCaptureFollowsTheLambdaParameters</code>, <code>BackHalfExpansionTests.AnInterfaceMemberCannotGrowItsOwnTypeArgument</code>, <code>BackHalfExpansionTests.ARecursiveTemplateCannotGrowItsOwnTypeArgument</code>, <code>BackHalfGenericTests.AGenericCallCannotCloseFunctionValueSlotsOverStructs</code>, <code>BackHalfGenericTests.AGenericClassFieldReadUnboxesTheWholeStruct</code>, <code>BackHalfGenericTests.AGenericResultCannotExposeADirectArrayOfStructs</code>, <code>ContractProjectionTests.EachSeededMutationIsTheFirstDifference</code></td><td>structural and executable</td></tr>
+<tr id="V4VHBVTYJC" data-kind="table-row"><td>CMP-CONFORM-010(20)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VZYKQY8MYN" data-kind="table-row"><td>CMP-CONFORM-010(21)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PV6GQH009Z" data-kind="table-row"><td>CMP-CONFORM-010(22)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="81XC4AM401" data-kind="table-row"><td>CMP-CONFORM-010(23)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="0N04TJSYDD" data-kind="table-row"><td>CMP-CONFORM-010(24)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="9DF6BXP48A" data-kind="table-row"><td>CMP-CONFORM-010(25)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="08D034PEE3" data-kind="table-row"><td>CMP-CONFORM-010(26)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PKH0K17AH1" data-kind="table-row"><td>CMP-CONFORM-010(27)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="90JZ9WND08" data-kind="table-row"><td>CMP-CONFORM-010(28)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="QX1FMDN7CN" data-kind="table-row"><td>CMP-CONFORM-011(1)</td><td><code>ContractProjectionTests.EachSeededMutationIsTheFirstDifference</code>, <code>ContractProjectionTests.RenumberedTablesProjectTheSameContract</code></td><td>structural</td></tr>
+<tr id="F85YFGW2DV" data-kind="table-row"><td>CMP-CONFORM-011(2)</td><td><code>ContractProjectionTests.EachSeededMutationIsTheFirstDifference</code>, <code>ContractProjectionTests.RenumberedTablesProjectTheSameContract</code></td><td>structural</td></tr>
+<tr id="BWBWTZ8Z6C" data-kind="table-row"><td>CMP-CONFORM-011(3)</td><td><code>ByteComparisonTests.ImagesPairByBytesAndNewImagesInOldCasesAreDifferences</code></td><td>structural</td></tr>
+<tr id="RVB0HHWM6N" data-kind="table-row"><td>CMP-CONFORM-011(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="YW5DKE7JMC" data-kind="table-row"><td>CMP-CONFORM-011(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Z2CKK7X65S" data-kind="table-row"><td>CMP-CONFORM-011(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="T5NARWQQX3" data-kind="table-row"><td>CMP-CONFORM-011(7)</td><td><code>ByteComparisonTests.ImagesPairByBytesAndNewImagesInOldCasesAreDifferences</code></td><td>structural</td></tr>
+<tr id="GTWR39500X" data-kind="table-row"><td>CMP-CONFORM-012(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ARDKWB1012" data-kind="table-row"><td>CMP-CONFORM-012(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="BZAYJFRR8P" data-kind="table-row"><td>CMP-CONFORM-012(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3NM3AFN5XP" data-kind="table-row"><td>CMP-CONFORM-012(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3886ETDEJE" data-kind="table-row"><td>CMP-CONFORM-012(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2DNNA91DBR" data-kind="table-row"><td>CMP-CONFORM-012(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="G83RJSKDTN" data-kind="table-row"><td>CMP-CONFORM-012(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="YBQSPY2CVA" data-kind="table-row"><td>CMP-CONFORM-012(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NCWCJW93HA" data-kind="table-row"><td>CMP-CONFORM-012(9)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="KX8M2R0SF0" data-kind="table-row"><td>CMP-CONFORM-012(10)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="R0YYPSRC3N" data-kind="table-row"><td>CMP-CONFORM-012(11)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2TXM3FZFN7" data-kind="table-row"><td>CMP-CONFORM-012(12)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Q0P8KEK498" data-kind="table-row"><td>CMP-CONFORM-012(13)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="T4NSZ3B6QZ" data-kind="table-row"><td>CMP-CONFORM-012(14)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="97W0914908" data-kind="table-row"><td>CMP-CONFORM-012(15)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VJEAV87JG8" data-kind="table-row"><td>CMP-CONFORM-012(16)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="6QSWF3HD4B" data-kind="table-row"><td>CMP-CONFORM-013(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="8H06030FET" data-kind="table-row"><td>CMP-CONFORM-013(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7X9A25Q4DS" data-kind="table-row"><td>CMP-CONFORM-013(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1T6Q1BB9D4" data-kind="table-row"><td>CMP-CONFORM-013(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="77W1KZBWJ1" data-kind="table-row"><td>CMP-CONFORM-013(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="J0V8MW6F3V" data-kind="table-row"><td>CMP-CONFORM-013(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="0ZJTEBPQMN" data-kind="table-row"><td>CMP-CONFORM-013(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VE7CW17CXM" data-kind="table-row"><td>CMP-CONFORM-013(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Y9CKDA4XKB" data-kind="table-row"><td>CMP-CONFORM-014(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="4AJ5PB3AE1" data-kind="table-row"><td>CMP-CONFORM-014(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="26K3TVXDB6" data-kind="table-row"><td>CMP-CONFORM-014(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="S8EDSZYEDR" data-kind="table-row"><td>CMP-CONFORM-014(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="JDWNCBF2R6" data-kind="table-row"><td>CMP-CONFORM-014(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7574MAZGXV" data-kind="table-row"><td>CMP-CONFORM-014(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TH8910RK3Q" data-kind="table-row"><td>CMP-CONFORM-014(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="K3NV8MDRFT" data-kind="table-row"><td>CMP-CONFORM-014(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="8W6AEFH9XW" data-kind="table-row"><td>CMP-CONFORM-014(9)</td><td>no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

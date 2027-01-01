@@ -1,0 +1,13 @@
+// E4: a child task READS scalar and reference fields of a parent-owned object, incl. one written
+// by the parent after the call but before the child first runs (shows lazy first run).
+using Std;
+class Box { mut n: i32; mut other: Box?; }
+async fn read(b: Box) -> i32 { return b.n + b.other!.n; }
+fn main() -> i32 {
+  let b = new Box(); b.n = 1;
+  let c = new Box(); c.n = 100; b.other = c;
+  let t = read(b);
+  b.n = 2;            // parent runs on after the call: child has not started
+  @print_i32(t.get()); // 102 if the child body first ran here, 101 if it ran at the call
+  return 0;
+}

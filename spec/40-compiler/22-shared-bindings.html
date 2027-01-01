@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Shared bindings</title>
+<article id="CMP-SHARED-BINDINGS" data-kind="specification">
+<h1>Shared bindings</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Shared bindings</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.5</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CMP-EMIT</li><li>VM-RELOCATING-STORES</li></ul></td></tr>
+</table>
+<section id="S2Q00HD61Y" data-kind="section">
+<h2>Purpose</h2>
+<p>A TypeScript closure captures bindings: the declaring function and every closure over a variable read and write one location.
+A frame slot serves one activation, so a captured binding needs a location of its own.
+A compiler-generated cell is that location, one for each binding instance.
+This chapter is DRAFT.</p>
+</section>
+<section id="P80S5TK8X3" data-kind="section">
+<h2>Scope</h2>
+<p>In scope: which bindings need shared storage; the cell; how lowering and emission treat it; what a shared binding means across tasks.</p>
+<p>Out of scope: which bindings capture by reference (the TypeScript profile, section 6); cross-isolate sharing (refused, <code>VM-RELOC-008</code>).</p>
+</section>
+<section id="VX8X8EX3G1" data-kind="section">
+<h2>Terminology</h2>
+<table>
+<thead>
+<tr><th>Term</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr id="FQ7SER894E" data-kind="definition"><td>binding instance</td><td>One execution of a declaration: each time control reaches it, a new instance exists</td></tr>
+<tr id="KNRQM3DQ04" data-kind="definition"><td>value capture</td><td>A closure holds a copy of the binding's value as it was when the closure was created</td></tr>
+<tr id="BKCAWPTCE1" data-kind="definition"><td>reference capture</td><td>The declaring function and every closure over the binding read and write one location</td></tr>
+<tr id="PQS04Z5PYM" data-kind="definition"><td>shared binding</td><td>A binding that needs a location of its own (<code>CMP-SHARE-002</code>)</td></tr>
+<tr id="T64PMX5EFA" data-kind="definition"><td>cell</td><td>The compiler-generated heap object that is a shared binding's location</td></tr>
+<tr id="VAFV3BD6MB" data-kind="definition"><td>per-iteration binding</td><td>A declaration in the head of a three-clause <code>for</code> that is a new instance on each turn</td></tr>
+</tbody>
+</table>
+</section>
+<section id="5875GXRQ2S" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Decl["A local binding"] --&gt; An["Used by a nested function,\nor declared in a generator?"]
+    An -- "no" --&gt; Slot["Frame slot"]
+    An -- "yes" --&gt; Cell["Cell per instance;\nevery read and write\nis field 0 of the cell"]</code></pre>
+</section>
+<section id="MDA1RHNY0K" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-SHARE-001" data-kind="rule">
+<h3>CMP-SHARE-001 — Which bindings capture by reference</h3>
+<ol>
+<li id="CMP-SHARE-001(1)" data-kind="clause">
+<p>A closure can capture enclosing locals, parameters, destructured bindings and local functions.
+An initialized, unchanging value may be captured directly.
+A changing binding or one captured before its first store needs a shared location, including for recursive uses.</p>
+</li>
+<li id="CMP-SHARE-001(2)" data-kind="clause">
+<p>Capture <code>this</code> by value.
+Access shared module bindings in module state.
+A binding local to a loop turn retains its own identity even at file scope.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-002" data-kind="rule">
+<h3>CMP-SHARE-002 — A captured binding needs a cell</h3>
+<ol>
+<li id="CMP-SHARE-002(1)" data-kind="clause">
+<p>A shared location for a local is a cell.
+All closures of the same binding instance must observe the same writes.
+Capturing a reference value directly under CMP-SHARE-001 preserves the identity of its object.</p>
+</li>
+<li id="CMP-SHARE-002(2)" data-kind="clause">
+<p>Save generator parameters and body bindings in the generator frame.
+Save a cell handle for a binding needing a shared location; other values can be saved directly.</p>
+</li>
+<li id="CMP-SHARE-002(3)" data-kind="clause">
+<p>Other locals use frame slots.
+A suspended computation must retain the slots needed on resumption.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-003" data-kind="rule">
+<h3>CMP-SHARE-003 — One location per binding instance</h3>
+<ol>
+<li id="CMP-SHARE-003(1)" data-kind="clause">
+<p>Create each shared location before any closure can use it.
+Allocate early when a closure can precede the declaration or run in its initializer.
+A block binding made on each turn has a fresh location on each turn.</p>
+</li>
+<li id="CMP-SHARE-003(2)" data-kind="clause">
+<p>For a captured changing <code>let</code> in a three-clause <code>for</code>, the next turn receives the previous value in a new cell before the update.
+Direct HIL lowering also separates the initializer's cell from the first turn's.</p>
+</li>
+<li id="CMP-SHARE-003(3)" data-kind="clause">
+<p>Every read and write of a binding held in a cell goes to that instance's value field.
+This holds in the declaring function, sibling closures and nested closures.
+Reassigning a reference changes the field.
+Mutating the object it refers to leaves the field untouched.</p>
+</li>
+<li id="CMP-SHARE-003(4)" data-kind="clause">
+<p>A closure sharing a cell captures its handle by value.
+Taking another closure of the same binding creates no new cell.</p>
+</li>
+<li id="CMP-SHARE-003(5)" data-kind="clause">
+<p>A declaration without an initializer must not make an unassigned slot's zero an assigned value.
+Preserve <code>undefined</code> where the binding admits it.
+Refuse an unproved early use or check it at the use when the type requires an assigned value.</p>
+</li>
+<li id="CMP-SHARE-003(6)" data-kind="clause">
+<p>Separate activations, including recursive ones, have separate cells.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-004" data-kind="rule">
+<h3>CMP-SHARE-004 — The cell is an ordinary generated class</h3>
+<ol>
+<li id="CMP-SHARE-004(1)" data-kind="clause">
+<p>An ordinary cell has one value field.
+Bindings with the same storage type can use the same cell class.
+The typed project layout can keep an assignment flag in a separate cell.
+A forward binding in a source body has its own cell class with value, assigned and declared fields in that order.</p>
+</li>
+<li id="CMP-SHARE-004(2)" data-kind="clause">
+<p>A closure sharing a binding holds the cell handle in its environment.
+Capture any separate state needed to check the binding with it.</p>
+</li>
+<li id="CMP-SHARE-004(3)" data-kind="clause">
+<p>For an open value type the typed project layout can instantiate a one-parameter cell template whose parameter types its value field.
+Emit it as TEMPLATES kind 2. Every instance is a capture cell.
+A cell made in a source body uses the chosen storage type of the binding.</p>
+</li>
+<li id="CMP-SHARE-004(4)" data-kind="clause">
+<p>Allocate a cell with NEW_OBJ.
+Read it with LD_FIELD and write it with ST_FIELD.
+Use the wide forms where required for a 64-bit field or type parameter.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-005" data-kind="rule">
+<h3>CMP-SHARE-005 — Lowering resolves the binding to its cell</h3>
+<ol>
+<li id="CMP-SHARE-005(1)" data-kind="clause">
+<p>The declaring callable keeps the current cell handle in a local.
+A generator retains it through its environment or saved frame.
+A generator local saved directly needs no cell indirection.</p>
+</li>
+<li id="CMP-SHARE-005(2)" data-kind="clause">
+<p>Read and write a shared local through the current handle in its declaring callable or the captured handle in a closure.
+Check required declaration and assignment state before exposing the field.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-006" data-kind="rule">
+<h3>CMP-SHARE-006 — Emission</h3>
+<ol>
+<li id="CMP-SHARE-006(1)" data-kind="clause">
+<p>Trace the reference fields of a capture cell by its class layout.
+The cell has no closure body and no CLOSURES entry.</p>
+</li>
+<li id="CMP-SHARE-006(2)" data-kind="clause">
+<p>Emit a closed capture cell as CLASSES layout kind 4 and a capture cell template as TEMPLATES kind 2. Retain cell identity when instantiating a template.
+The layout or template identifies the cell independently of module flags (CMP-IR-011).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SHARE-007" data-kind="rule">
+<h3>CMP-SHARE-007 — Shared bindings across tasks</h3>
+<ol>
+<li id="CMP-SHARE-007(1)" data-kind="clause">
+<p>Within one isolate, tasks run cooperatively, so a closure running in another task reads and writes the cell directly, in program order.
+No message is sent and nothing waits.</p>
+</li>
+<li id="CMP-SHARE-007(2)" data-kind="clause">
+<p>A write into a cell stores the reference itself, whichever task makes it, so identity and aliases are kept.</p>
+</li>
+<li id="CMP-SHARE-007(3)" data-kind="clause">
+<p>A cell outlives its declaring task while anything reaches it, and is reclaimed when unreachable.</p>
+</li>
+<li id="CMP-SHARE-007(4)" data-kind="clause">
+<p>A cell never crosses an isolate.
+Its transfer is refused (<code>VM-RELOC-008(2)</code>).</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="98ZYBD8X20" data-kind="section">
+<h2>Failure behavior</h2>
+<table>
+<thead>
+<tr><th>Situation</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Shared binding whose type mentions a type parameter</td><td>a generic cell: a class template marked as a cell, TEMPLATES kind <code>2</code> (<code>CMP-SHARE-004(3)</code>)</td></tr>
+<tr><td>Transfer of a cell to another isolate</td><td><code>InvalidTransfer</code> (<code>VM-RELOC-008(2)</code>)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="3RY6K0GFWA" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="0MH6FBTE1E" data-kind="table-row"><td>CMP-SHARE-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="RZDJY14Y5N" data-kind="table-row"><td>CMP-SHARE-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="KQMHDWGBK2" data-kind="table-row"><td>CMP-SHARE-002(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M2R6XE6K4M" data-kind="table-row"><td>CMP-SHARE-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VR4M6VXFFY" data-kind="table-row"><td>CMP-SHARE-002(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XA8X3JC3E0" data-kind="table-row"><td>CMP-SHARE-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="MMVABETC7E" data-kind="table-row"><td>CMP-SHARE-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="K8YPXH2JSM" data-kind="table-row"><td>CMP-SHARE-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="QVJC6X4XQ8" data-kind="table-row"><td>CMP-SHARE-003(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5RPM2W8CXT" data-kind="table-row"><td>CMP-SHARE-003(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="HQZFSS1813" data-kind="table-row"><td>CMP-SHARE-003(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ZXKP2ZTDKR" data-kind="table-row"><td>CMP-SHARE-004(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TZ19936S5D" data-kind="table-row"><td>CMP-SHARE-004(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="R5H2C7HA6V" data-kind="table-row"><td>CMP-SHARE-004(3)</td><td><code>module_format_tests::Module format - a capture cell type template needs relocating stores</code></td><td>structural</td></tr>
+<tr id="Y3K4R6KV4X" data-kind="table-row"><td>CMP-SHARE-004(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="F13W7C67KZ" data-kind="table-row"><td>CMP-SHARE-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="BSRW6EA343" data-kind="table-row"><td>CMP-SHARE-005(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="9GJAF61EES" data-kind="table-row"><td>CMP-SHARE-006(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="SN3MQP5FQB" data-kind="table-row"><td>CMP-SHARE-006(2)</td><td><code>RmodV6CodecTests.CellLayoutCarriesItsMarkerOnlyUnderRelocatingStores</code></td><td>structural</td></tr>
+<tr id="743EMY6118" data-kind="table-row"><td>CMP-SHARE-007(1)</td><td><code>SharedBindingRegressionTests.ACalleesWriteIntoACallersBindingKeepsTheValuesIdentity</code></td><td>executable</td></tr>
+<tr id="4A941YZBNT" data-kind="table-row"><td>CMP-SHARE-007(2)</td><td><code>SharedBindingRegressionTests.ACalleesWriteIntoACallersBindingKeepsTheValuesIdentity</code></td><td>executable</td></tr>
+<tr id="6BQ3H9YC75" data-kind="table-row"><td>CMP-SHARE-007(3)</td><td><code>SharedBindingRegressionTests.ABindingOutlivesTheTaskThatDeclaredIt</code></td><td>executable</td></tr>
+<tr id="CHXN2TRAGT" data-kind="table-row"><td>CMP-SHARE-007(4)</td><td><code>CellTransferTests.ACellCannotCrossAnIsolate</code>, <code>isolate_tests::bootstrap refuses a graph that holds a capture cell</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

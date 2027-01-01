@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: async from TypeScript source</title>
+<article id="J5XG4WPE06" data-kind="log">
+<h1>Phase 3: async from TypeScript source</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The new compiler lowers async functions, async methods, async arrow functions and function expressions, and <code>await</code>, from TypeScript source to the backend's async IR (<a href="08-async.html">08</a>, section 5), with the profile's timing rule (<a href="03-profile.html">03</a> section 5, Async; <a href="14-owner-decisions-2026-11-26.html">14</a>, item 4).
+Branch <code>ts-phase3-w3-async</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<p><strong>Wave 4</strong> (branch <code>ts-phase3-w4-ts-followups</code>): <code>await</code> now follows Caldril's rule, the owner's answer in <a href="14-owner-decisions-2026-11-26.html">14</a>, item 20 (LANG-ASYNC-007, -008; VM-FIBER-005).
+It suspends only while the awaited task is unfinished, reads a finished task's value at once with no yield, and refuses an operand that is not a promise.
+This replaces wave 3's "every await yields once" (sections 1, 2, 5 and 7 below).</p>
+<p>Code: <code>Lowering/Lowerer.Async.cs</code>, <code>Lowering/CheckerTypes.Async.cs</code>, <code>Lowering/TsType.Async.cs</code>, <code>Library/lib.profile.d.ts</code>.
+Tests: <code>Caldril.TypeScript.Frontend.Tests/AsyncLoweringTests.cs</code>.</p>
+<section id="9N41HBYGA1" data-kind="section">
+<h2>1. What is lowered, and how</h2>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>Vocabulary, IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Promise&lt;T&gt;</code></td><td><code>TsPromise(T)</code> (a reference to the library's <code>Promise</code>), carried as <code>IrType.TaskOf(T)</code></td></tr>
+<tr><td><code>async function f(...): Promise&lt;T&gt;</code>, annotated or inferred; <code>async m()</code> in a class, with <code>override</code></td><td><code>IrFunction { IsAsync = true }</code> returning <code>TaskOf(T)</code>; the body is lowered as one returning T</td></tr>
+<tr><td><code>async (x) =&gt; e</code>, <code>async (x) =&gt; { ... }</code>, <code>async function (x) { ... }</code></td><td>an async closure body, with its environment and cells as for any closure</td></tr>
+<tr><td>an async function used as a value</td><td>its trampoline, an ordinary closure returning the task</td></tr>
+<tr><td><code>await p</code>, p a promise</td><td><code>Await(p)</code></td></tr>
+<tr><td><code>await v</code>, v any other value (<code>await 5</code>, <code>await f()</code> for <code>f(): void</code>, a thenable)</td><td>refused, as Caldril's <code>InvalidAwait</code> refuses it (section 5)</td></tr>
+<tr><td><code>return p</code> in an async function, p a promise (adoption), and an async arrow's expression body</td><td><code>Return(Await(p))</code>; for a <code>Promise&lt;void&gt;</code> result, <code>Evaluate(...)</code> then <code>Return()</code></td></tr>
+<tr><td>top-level <code>await</code></td><td>the same, in the entry point <code>main</code>, which stays non-async</td></tr>
+<tr><td><code>p === q</code> on promises</td><td>identity of the task objects (P-1)</td></tr>
+</tbody>
+</table>
+<p><code>Await(p)</code> joins the fiber that runs p's body (<code>FIBER_JOIN</code>).
+For a finished task the join returns at once and the value is read with no yield; otherwise the awaiting fiber parks until the task finishes, and the scheduler runs the other runnable fibers meanwhile (VM-FIBER-005(1)).
+Wave 3 wrapped every await in <code>Suspend(...)</code>, a <code>FIBER_YIELD</code> after the value; the backend keeps <code>IrExpression.Suspend</code>, which the TypeScript frontend no longer emits.</p>
+</section>
+<section id="07ARRJ95XW" data-kind="section">
+<h2>2. Timing</h2>
+<p><em>Superseded 2026-12-21: an async call now runs its body up to its first stop (LANG-ASYNC-004), and an <code>await</code> of a settled task takes one turn (profile section 5).
+This section records the timing before that.</em>
+
+The rule (owner, 14 item 4): calling an async function starts its task; the body runs when the caller's fiber next suspends, at an <code>await</code> of an unfinished task or when the caller ends; a task nobody awaits still runs.
+Node runs the body at the call, up to its first <code>await</code>.</p>
+<p><strong><code>await</code> follows Caldril (owner, 14 item 20).</strong>
+An <code>await</code> of an unfinished task parks the awaiting fiber until the task finishes.
+The tasks queued before it run first, in the order they were started, and so do the tasks they start, since a finished task wakes its awaiter at the back of the ready queue (VM-FIBER-001(2), VM-FIBER-005(2)).
+An <code>await</code> of a finished task reads its value at once and does not yield, so a task started just before it does not run there.
+It runs at the next <code>await</code> that waits, or when the caller ends.
+Node takes a microtask turn at every <code>await</code>.</p>
+<p>Wave 3 made every <code>await</code> suspend once after its join, so that "at any <code>await</code>" held exactly.
+The owner chose Caldril's rule instead: a finished task is not waited for.</p>
+<table>
+<thead>
+<tr><th>Program (tests in <code>AsyncLoweringTests</code>)</th><th>Node</th><th>Caldril</th></tr>
+</thead>
+<tbody>
+<tr><td><code>log("before call"); p = work(); log("after call"); await p</code> (<code>TheBodyRunsAtTheCallersNextSuspension…</code>)</td><td>before, body, after</td><td>before, after, body</td></tr>
+<tr><td><code>a = tag("a"); b = tag("b"); tag("c"); log("main"); await b; …; tag("late"); log("main ends")</code> (<code>TasksRunInTheOrder…</code>)</td><td>a, b, c, main, …, late, main ends</td><td>main, a, b, c, …, main ends, late</td></tr>
+<tr><td><code>p1 = bump(1); p2 = bump(10); log(count)</code> with a shared <code>count</code> (<code>AnAsyncClosureSharesACell…</code>)</td><td>11</td><td>0</td></tr>
+<tr><td>a parent task starting a child, awaited by main (<code>ATaskStartedByAnAwaitedTask…</code>)</td><td>child, parent body, main</td><td>parent body, child, main</td></tr>
+<tr><td>three tasks started, then awaited in turn (<code>AwaitingStartedTasksInTurn…</code>)</td><td>the three bodies, then <code>started</code></td><td><code>started</code>, then the three bodies</td></tr>
+<tr><td><code>await first</code> again after <code>second = tag("second")</code>, <code>first</code> finished (<code>AnAwaitOfAFinishedTaskDoesNotSuspend</code>)</td><td><code>ran second</code> before <code>awaited again first</code></td><td><code>awaited again first</code>, then <code>ran second</code> at the next waiting await</td></tr>
+<tr><td>two tasks each awaiting a finished task in a loop (<code>AFinishedTasksValueIsReadWithoutYielding</code>)</td><td>a 0, b 0, a 1, b 1, a 2, b 2</td><td>a 0, a 1, a 2, b 0, b 1, b 2</td></tr>
+</tbody>
+</table>
+<p>Every other test agrees with Node line for line: results of every kind, loops with <code>break</code> and <code>continue</code>, cells and captured parameters across awaits, async methods with virtual dispatch, async closures as values, adoption, promise identity, left-to-right evaluation around a top-level <code>await</code>, recursion.</p>
+<p><strong>Cost.</strong>
+An <code>await</code> costs a join, and nothing more for a finished task.
+Sequential awaits on the Debug native VM (<code>for (…) total += await id(i)</code>), wave 3's extra yield in brackets: 1,000 awaits 0.24 s (0.26 s), 2,000 0.66 s (0.83 s), 4,000 2.66 s (3.04 s).
+Both grow quadratically, from the VM's fiber table walk (08 section 7).</p>
+</section>
+<section id="D1EXDHCDAF" data-kind="section">
+<h2>3. The library</h2>
+<p><code>lib.profile.d.ts</code> stays minimal, with no <code>then</code>:</p>
+<ul>
+<li><code>interface Promise&lt;out T&gt; {}</code>.
+With no member using T, the checker would measure T as independent and relate <code>Promise&lt;number&gt;</code> to <code>Promise&lt;string&gt;</code>; <code>out</code> declares it covariant, as <code>then</code> makes it upstream.
+The relater reads the annotation (<code>GetTypeParameterModifiers</code>).</li>
+<li><code>interface PromiseLike&lt;out T&gt; {}</code>.
+The contextual type of a value an async function returns is <code>T | PromiseLike&lt;T&gt;</code>; without it, TS2318.</li>
+<li><code>interface PromiseConstructor {}</code> and <code>declare var Promise: PromiseConstructor</code>.
+Upstream requires the global Promise constructor for an async function whose return type it infers (TS2468, TS2705, <code>createPromiseReturnType</code>).</li>
+</ul>
+<p>So <code>.then</code>, <code>Promise.all</code> and <code>new Promise(...)</code> are ordinary type errors (TS2339, TS2351).
+<code>Promise</code> used as a value is refused by lowering ("the library value 'Promise'").</p>
+</section>
+<section id="19XJZAXHC5" data-kind="section">
+<h2>4. The checks</h2>
+<p>Until checkSourceFile replaces the seam's checks (12a section 4), they follow upstream for async:</p>
+<ul>
+<li>a <code>return</code> in an async function, and an async arrow's expression body, are checked with the awaited type of the value against the promised type T (<code>unwrapReturnType</code>), then for representation; so is the ending-return rule;</li>
+<li><code>await</code> is allowed in an async function's body and at the script's top level; anywhere else (a non-async function or arrow, a constructor, a field initializer) is TS1308;</li>
+<li>an annotated async return type must be the global <code>Promise&lt;T&gt;</code>: the checker's <code>checkAsyncFunctionReturnType</code> (TS1064), called for each async function;</li>
+<li>a closure is made at its context's promise type when its promised type is a class whose base the context's is (as 12a section 3 does for results), never at <code>void</code>.</li>
+</ul>
+</section>
+<section id="ZFJHK6RYTV" data-kind="section">
+<h2>5. Refused</h2>
+<table>
+<thead>
+<tr><th>Construct</th><th>Diagnostic</th></tr>
+</thead>
+<tbody>
+<tr><td><code>await</code> outside an async function or the top level</td><td>TS1308</td></tr>
+<tr><td><code>.then</code>, <code>.catch</code>, <code>.finally</code>, <code>Promise.all</code>, <code>race</code>, <code>any</code>, <code>resolve</code>, <code>reject</code></td><td>TS2339</td></tr>
+<tr><td><code>new Promise(executor)</code></td><td>TS2351</td></tr>
+<tr><td><code>Promise</code> as a value</td><td>does not support the library value 'Promise'</td></tr>
+<tr><td><code>Promise&lt;number&gt;</code> where <code>Promise&lt;string&gt;</code> is expected</td><td>TS2322, TS2345</td></tr>
+<tr><td><code>Promise&lt;number&gt;</code> where <code>Promise&lt;void&gt;</code> is expected (TypeScript allows it)</td><td>does not support converting … to type 'Promise&lt;void&gt;'</td></tr>
+<tr><td>an async closure where <code>(…) =&gt; void</code> is expected (TypeScript allows it)</td><td>does not support converting '(n: number) =&gt; Promise&lt;void&gt;' to …</td></tr>
+<tr><td><code>Promise&lt;T&gt;</code> of a type without a task carrier: a union (until the unions work maps it to <code>Object</code>), an array, a generic, another promise</td><td>this return type, this parameter, this type annotation</td></tr>
+<tr><td><code>await</code> of a value that is not a promise: <code>await 5</code>, a call returning void, a nullable promise, a thenable (wave 4; 14 item 20; Caldril's <code>InvalidAwait</code>)</td><td>'await' takes a Promise in this profile, not a value of type 'number': like Caldril's await (InvalidAwait), it waits only for a task. Use the value without 'await'. (For a union with a promise member: Narrow the value to its Promise first.)</td></tr>
+<tr><td>generic async functions</td><td>a generic function (the backend refuses them too)</td></tr>
+<tr><td><code>async</code> on a constructor or a field</td><td>the modifier 'async'</td></tr>
+<tr><td>async generators</td><td>TS2318 (no iterator types in the library; Q4)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="YGAS666N8Y" data-kind="section">
+<h2>6. Errors through tasks</h2>
+<p>The backend throws a task's error again at its await (08 section 6).
+The tests for it from source (<code>AnErrorInATaskIsCaughtByTheAwaitersTry</code>, <code>AnAwaitInALoopCatchesEachTasksError</code>, <code>AnErrorPassesThroughAnAwaitingTask</code>, <code>AnUncaughtErrorEndsTheRunAtItsAwait</code>) need <code>throw</code>, <code>try</code> and <code>Error</code>, which the exceptions lowering brings in parallel.
+They skip themselves while the compiler refuses those constructs, and run once it accepts them, so the merge enables them.
+Their expected output is Node's. Nothing in this lowering is specific to <code>try</code>: an <code>await</code> is an expression, and the awaiting frame keeps its try regions across the join.</p>
+</section>
+<section id="B6QDNREDAP" data-kind="section">
+<h2>7. Decisions for the owner</h2>
+<ol>
+<li><strong>Every <code>await</code> suspends</strong> (section 2): adopted in wave 3, to make the profile's "at any <code>await</code>" exact.
+<strong>Superseded</strong> by the owner's item 20: <code>await</code> follows Caldril's rule (wave 4).</li>
+<li><strong>Top-level <code>await</code> in a file with no imports or exports.</strong>
+TypeScript reports TS1375 (only a module may await at its top level); Node runs such a file as a module.
+The profile accepts it: the program is its entry point.
+The ported checker does not report TS1375 (its await grammar check is not ported).
+<strong>Settled</strong> by the owner (14, item 19): accepted.</li>
+</ol>
+</section>
+<section id="D1434PSJAS" data-kind="section">
+<h2>8. Deferred</h2>
+<ul>
+<li><code>Promise.all</code> and the rest of 08 section 5 item 8. Awaiting started tasks in turn gives <code>Promise.all</code>'s values exactly (every task has run when the first await completes), but for errors it throws the first failing task in array order, after the earlier ones are awaited, where JavaScript rejects with the first failure in time and does not wait.
+It needs arrays and generics in the frontend, then belongs in the runtime library.</li>
+<li>Function conversions: an async closure where a void function is expected, and <code>Promise&lt;T&gt;</code> to <code>Promise&lt;void&gt;</code>.</li>
+<li>Promises of arrays and generic types (a task type carries only its result's kind, nullability and index), and a nullable promise (<code>Promise&lt;T&gt; | null</code>).</li>
+<li>A failed task nobody awaits goes unreported (08 section 7; owner's decision 2, record needed).</li>
+<li>Cancellation (<code>AbortSignal</code>), thenables, <code>for await</code>.</li>
+</ul>
+</section>
+<section id="RMDMV9G5GM" data-kind="section">
+<h2>9. Changes to shared code</h2>
+<p>One arm each, for the integrator:</p>
+<ul>
+<li><code>Lowering/Lowerer.cs</code>: <code>TsPromise</code> arm in <code>IrTypeOf</code>.</li>
+<li><code>Lowering/Lowerer.Expressions.cs</code>: <code>AwaitExpression</code> arm in <code>Expression</code>.</li>
+<li><code>Lowering/Lowerer.Functions.cs</code>: <code>DeclareFunction</code> accepts <code>async</code>; <code>SignatureRules</code> gives an async function a result only when it is a task; <code>Finish</code> sets <code>IsAsync</code>; <code>Closure</code> no longer refuses async, and its expression body goes through <code>AddExpressionBody</code>.</li>
+<li><code>Lowering/Lowerer.Statements.cs</code>: <code>LowerReturn</code> goes through <code>AddReturn</code>.</li>
+<li><code>Lowering/Lowerer.Classes.cs</code>, <code>Lowering/AstQueries.cs</code>: <code>async</code> on a method (<code>IsSupportedModifierOf</code>); <code>AstQueries.IsAsyncFunction</code>, added.</li>
+<li><code>Lowering/Lowerer.Bindings.cs</code>: <code>MissingBinding</code> names a library value.</li>
+<li><code>Lowering/CheckerTypes.cs</code>: <code>PromiseOf</code> arm in <code>TranslateWorker</code>; <code>ConvertsInside</code> for async functions.</li>
+<li><code>Lowering/CheckerTypes.Check.cs</code>: <code>CheckReturn</code>'s async arm; <code>CheckSourceFile</code> calls <code>CheckAsyncFunctions</code>.</li>
+<li><code>Lowering/CheckerTypes.Expressions.cs</code>: <code>AwaitExpression</code> arm in <code>CheckWorker</code>; <code>CheckFunctionExpression</code> no longer skips async functions, and checks an async expression body; <code>AnnotatedReturnType</code> unwraps an async function's.</li>
+<li><code>Caldril.Backend/Emission/FunctionEmitter.cs</code>: a <code>Suspend</code> arm in <code>EmitExpression</code> and in <code>WidestCall</code>; <code>Task</code> in <code>EmitBinary</code>'s identity arm (08 section 8's one token).</li>
+<li><code>tests/…/SliceThreeTests.cs</code>: the pinned refusal of <code>async () =&gt; 1</code> becomes a generator's.</li>
+</ul>
+<p>Wave 4 (14, item 20), in files this stream owns and beyond:</p>
+<ul>
+<li><code>Lowering/Lowerer.Async.cs</code>: <code>Await</code> and <code>AddReturn</code> emit <code>Await(p)</code> without <code>Suspend</code>; the <code>Awaited</code> helper is gone; a non-task operand reaching lowering is an internal error.</li>
+<li><code>Lowering/CheckerTypes.Async.cs</code>: <code>CheckAwait</code> calls <code>CheckAwaitOperand</code>, which refuses an operand that is not the library's <code>Promise</code>.</li>
+<li><code>Caldril.Backend/Ir/Async.cs</code>: <code>Suspend</code>'s comment only.
+The node, its emission (<code>FunctionEmitter.Async.cs</code>, <code>FunctionEmitter.cs</code>) and its arm in <code>Lowerer.Shapes.Conversions.cs</code> are kept, unused by the frontend.</li>
+<li><code>tests/…/AsyncLoweringTests.cs</code>: section 2's two new tests replace <code>EveryAwaitLets…</code>; <code>await 0</code> became an await of a void task; four refusals of a non-promise operand, the thenable's among them.</li>
+</ul>
+</section>
+</article>

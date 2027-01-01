@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Prepared programs: load and verify once, run many times</title>
+<article id="1HSPFBMDQG" data-kind="log">
+<h1>Prepared programs: load and verify once, run many times</h1>
+<p>Status: <strong>Settled</strong>.
+The owner accepted P1 to P4 on 2026-11-30 and reopened and accepted P5 on 2026-12-02.
+The as-built section records both versions.
+Date: 2026-11-30.
+Basis: caldril-system <code>main</code> at <code>6267d73e</code>.</p>
+<section id="XHMQC8BDSG" data-kind="section">
+<h2>1. Summary</h2>
+<p>A host loads, links and verifies a program once, into a <strong>prepared program</strong>: an immutable, reference-counted object that holds the decoded modules, the linked program, the stamped generic instances, the selected entry and the resolved native contracts.
+It then creates any number of machines from it.
+Each machine has its own heap, isolates, authority, grants, budgets, module state, fibers, natives' state and exit record, exactly as a machine has today, and runs once.
+A run from a prepared program is the run a fresh load would make: the same result, output, trap, units (C0) and handle values.</p>
+<p>Nothing in RMOD changes.
+The Host ABI gains a <code>rill_program</code> object and one way to make a machine from it; every existing verb keeps its meaning.</p>
+</section>
+<section id="SK0PXC3AG3" data-kind="section">
+<h2>2. Why</h2>
+<ul>
+<li><strong>Startup cost.</strong>
+Repeated invocations of a policy can reuse the same loaded and verified standard library.</li>
+<li><strong>Memory.</strong>
+Many machines can share the linked program while keeping their execution state separate.</li>
+</ul>
+</section>
+<section id="QES4N3QFKB" data-kind="section">
+<h2>3. What exists</h2>
+<p>The runtime already separates the program from an execution.
+What is missing is only the ability to keep the first and make many of the second.</p>
+<ul>
+<li><strong>Execution reads the program and never writes it.</strong>
+The interpreter's context holds <code>const LoadedProgram&amp; program</code> (<code>vm_exec_state.h:55</code>), and a session is created from a <code>const LoadedProgram&amp;</code> (<code>VmSession::create</code>, <code>vm_exec.h:205</code>).
+Generic instantiation finishes at load (VM-GENERICS), so a linked program has nothing left to fill in.</li>
+<li><strong>Every mutable thing is per execution.</strong>
+The heap, stores and handles (<code>gc_heap.cpp</code>), the isolates and their registry (<code>executionIsolate.registry()</code>, <code>vm_exec.cpp:80</code>; the process-wide <code>globalIsolateRegistry</code> in <code>registry.cpp:255</code> has no caller), the authority tables, the budget tree, module state and lazy module constants (per isolate, VM-EXEC-016), fibers and the scheduler, and each string's text-shape cache (a heap slot's).
+<code>STRING_CONST</code> allocates its string in the running heap from the image's read-only pool (<code>const_ops.h:59</code>).</li>
+<li><strong>Thread state is scoped.</strong>
+The loader's work allowance and the active allocation budget are <code>thread_local</code> pointers set by a scope (<code>module_image.cpp:505-511</code>, <code>allocation_budget.h:115-119</code>), so two machines on two threads do not share them.</li>
+<li><strong>One thing is bound per machine and written into the program:</strong> natives.
+<code>rill_machine_select_entry</code> calls <code>bindNatives</code> on the machine's own linked program (<code>caldril_host.cpp:583</code>), which stores each binding's function pointer and userdata in it (<code>NativeBinding::fn</code>, <code>userdata</code>, <code>natives.h:139-153</code>), and <code>CALL_NATIVE</code> calls through them (<code>native_ops.h:61</code>).
+Natives are therefore the one part this design splits.</li>
+</ul>
+<p>Today a machine owns its module bytes, its <code>ModuleGraph</code> (the decoded images and the linked program) and its entry (<code>caldril_host.cpp:159-192</code>), and frees them with itself.</p>
+</section>
+<section id="VC73A5M95T" data-kind="section">
+<h2>4. The design</h2>
+<section id="JSX8Z2V4TS" data-kind="section">
+<h3>4.1 What is shared, and what is per run</h3>
+<table>
+<thead>
+<tr><th>Shared by every machine of one program (read-only after preparation)</th><th>Per machine (created with it, destroyed with it)</th></tr>
+</thead>
+<tbody>
+<tr><td>the decoded module images and their string pools</td><td>the heap, stores, handles and their generations</td></tr>
+<tr><td>the linked program: types, layouts, vtables and itables, closure tables, error codes, module initialization order</td><td>the isolates, their registry and the budget tree</td></tr>
+<tr><td>stamped generic instances and template bodies</td><td>authority tables, root grants and native grants</td></tr>
+<tr><td>the selected entry</td><td>module state and module constants, per isolate</td></tr>
+<tr><td>the resolved native contracts: which binding each native import is, its witnesses, interface bases and the rights it requires</td><td>the natives' implementations: function pointers' userdata, and the <code>bind</code> callbacks' answers</td></tr>
+<tr><td>the program's identity (section 4.4)</td><td>registered world services, the context provider, the trace hook</td></tr>
+<tr><td></td><td>fibers, scheduler, timers, the step count and its units (C0), the exit record and the typed result</td></tr>
+</tbody>
+</table>
+</section>
+<section id="FX725RKCNE" data-kind="section">
+<h3>4.2 The Host ABI (proposed ABI 2.2, implemented in ABI 2.5, feature <code>"program"</code>)</h3>
+<pre><code data-lang="c">typedef struct rill_program rill_program;
+
+/* A program being prepared. options as rill_machine_create's. */
+RILL_HOST_API rill_status rill_program_create(const rill_machine_options* options,
+                                              rill_program** out);
+/* As rill_machine_load_module and rill_machine_unresolved_module. */
+RILL_HOST_API rill_status rill_program_load_module(rill_program* program,
+                                                   const uint8_t* bytes, size_t len);
+RILL_HOST_API rill_status rill_program_unresolved_module(const rill_program* program,
+    size_t* referrer, char* buf, size_t cap, size_t* len);
+/* Register a native library's contract: its name, version, rights domain, interfaces and
+ * methods with their slots and required rights, and its call functions. The userdata the
+ * struct carries is the default for machines that set none. */
+RILL_HOST_API rill_status rill_program_native_register(rill_program* program,
+                                                       const rill_native_library* library);
+/* Link, verify, resolve natives against their contracts, run each library's bind callback
+ * once, and select the entry; NULL selects `main`. The program is immutable afterwards. Every
+ * refusal is the one rill_machine_select_entry gives today, in rill_program_diagnostic. */
+RILL_HOST_API rill_status rill_program_prepare(rill_program* program, const char* export_name);
+RILL_HOST_API rill_status rill_program_diagnostic(const rill_program* program,
+                                                  char* buf, size_t cap, size_t* len);
+/* The program's identity: the SHA-256 of each module in load order, as the digest query of
+ * the surface stream reports one module's, and the entry's export name. */
+RILL_HOST_API rill_status rill_program_identity(const rill_program* program,
+                                                char* buf, size_t cap, size_t* len);
+/* Drop the host's reference. Machines made from it keep it alive. */
+RILL_HOST_API void rill_program_release(rill_program* program);
+
+/* A machine whose program is `program`: loaded, linked, verified, entry selected. It has no
+ * grants, services, budget or native userdata yet; the host gives them as it does today,
+ * then begins or runs it. */
+RILL_HOST_API rill_status rill_machine_create_from_program(const rill_program* program,
+    const rill_machine_options* options, rill_machine** out);
+/* This machine's userdata for one native library, replacing the program's default: where an
+ * invocation's state reaches the natives. */
+RILL_HOST_API rill_status rill_native_set_userdata(rill_machine* machine, const char* library,
+                                                   void* userdata);</code></pre>
+<p>A machine made from a program refuses <code>rill_machine_load_module</code>, <code>rill_machine_select_entry</code> and <code>rill_native_register</code> (<code>RILL_E_STATE</code>): its program is fixed.
+<code>rill_native_grant</code>, <code>rill_grant_root</code>, <code>rill_service_register*</code>, <code>rill_machine_set_budget</code>, <code>rill_machine_set_contexts</code>, the trace and debug verbs, the drives and the exit verbs work on it as on any machine.
+The type and binding queries of the native ABI (<code>rill_native_type_*</code>, <code>rill_native_binding_*</code>) answer from the program, which is what they read today.</p>
+</section>
+<section id="RBW09488JQ" data-kind="section">
+<h3>4.3 Natives, split in two</h3>
+<p><code>bindNatives</code> does two things today: it resolves each native import against the registered library (version, interface, method, slot kinds, factory, required rights) and refuses the program if anything is missing; and it stores the function pointer and userdata it will call.
+The first is a property of the program and the library's contract; the second belongs to an invocation.</p>
+<ul>
+<li><strong>At preparation:</strong> resolution, witnesses, interface bases, the rights each library's imports need, and the <code>bind</code> callbacks, against <code>rill_program_native_register</code>'s contracts.
+A program that names a native no contract offers is refused here, before any machine exists (VM-NATIVE-001 holds unchanged).</li>
+<li><strong>At machine creation and before its drive:</strong> the machine's implementation table, one entry per binding, initialised from the program's call functions and default userdata, and changed by <code>rill_native_set_userdata</code>.
+<code>CALL_NATIVE</code> reads the function and userdata from the machine's table, not the program's.</li>
+<li><strong>Grants:</strong> the program records the rights its imports need, per library.
+A machine begins only if <code>rill_native_grant</code> has given it at least those; otherwise <code>rill_machine_begin</code> and <code>rill_machine_run</code> refuse with the diagnostic <code>bindNatives</code> gives today.
+So a program is still refused before any of its code runs when its natives are not granted.</li>
+</ul>
+</section>
+<section id="FW97F4PXD5" data-kind="section">
+<h3>4.4 Identity</h3>
+<p>A prepared program is keyed by its exact module bytes (one SHA-256 per module, in load order), its entry and the VM build (<code>rill_abi_version</code> and the library's build identity).
+Its identity verb gives the first two.
+A host that caches programs keys its cache by that identity, and releases a program only when its snapshot and every invocation holding it are done.</p>
+</section>
+</section>
+<section id="TC7B5JAY4R" data-kind="section">
+<h2>5. Isolation</h2>
+<ul>
+<li><strong>Memory.</strong>
+Machines share only what no instruction writes.
+The program is <code>const</code> to the interpreter by type, and the design keeps it so: the machine holds <code>std::shared_ptr&lt;const PreparedProgram&gt;</code>, so a write needs a <code>const_cast</code>, which review refuses.
+No cache may be added to the shared program; any lazily computed fact goes in the machine.</li>
+<li><strong>Authority.</strong>
+Grants, services, natives' userdata and authority tables are per machine, so one invocation's authority is never visible to another's. A capability value resolves only in its own isolate's table (VM-CAP-002(2)), and that table belongs to one machine.</li>
+<li><strong>Threads.</strong>
+One thread drives a machine at a time, as today.
+Machines made from one program may run on different threads at once; the program's reference count is atomic, and nothing else of it changes after preparation.
+This is the written thread rule that the <code>surface</code> stream states for separate machines (its milestone 3), extended to machines that share a program.
+The tests cover a shared program used by separate machines.</li>
+<li><strong>Failure.</strong>
+A trap, a budget stop or a destroyed machine ends that machine only.
+A process fault in one machine (a native defect, or the record-equality stack overflow of the C0 record's findings F1 and F1b) ends the process and every machine in it; sharing a program neither adds to that nor contains it.
+Containment of that class is D13's worker process.</li>
+<li><strong>Hostile modules.</strong>
+Preparation is the load and verification a fresh machine makes, with the same work allowance (16,777,216 units) and refusals (VM-LOAD-019).
+A host still caps module size itself (the loader-hardening review's follow-up 3).</li>
+</ul>
+</section>
+<section id="AYNMC82RSX" data-kind="section">
+<h2>6. Determinism</h2>
+<p>This section describes ABI 2.5.
+ABI 3.0's preparation probe and compatibility conditions are recorded in the as-built section.</p>
+<p>A run from a prepared program must equal the run a fresh load would make, bit for bit.
+That holds if every machine starts from the same per-run state as a freshly loaded one:</p>
+<ol>
+<li><strong>The heap starts empty and allocates in the same order.</strong>
+Handle values are observable: <code>@hash_builtin</code> of a reference hashes its identity, the handle (<code>protocol_intrinsics.h:187-188</code>), so a <code>Map</code> keyed by objects iterates in an order that depends on handle numbering.
+Nothing heap-resident may be made at preparation; whatever a fresh load allocates before the entry (if anything) is allocated at machine creation, in the same order.</li>
+<li><strong>Module initialization runs per machine,</strong> in the program's order, for every isolate, and is counted, as today (VM-EXEC-016; the step budget counts initializers, VM-DIAG-014(2)).
+A prepared program skips loading, not initialization.</li>
+<li><strong>Counts.</strong>
+Preparation is not counted, as a load is not today.
+A machine's <code>steps_used</code> and C0 units are those of a fresh load.</li>
+<li><strong>No state crosses machines.</strong>
+Text-shape caches, module constants and interned strings are per heap, so the second machine of a program starts as cold as the first.
+A cache shared across machines would make the second run's units or results depend on the first, and is ruled out by section 5's first point.</li>
+</ol>
+</section>
+<section id="VQZ7XZ4EYY" data-kind="section">
+<h2>7. Lifecycle</h2>
+<ul>
+<li><strong>Preparation</strong> may fail; the program is then unusable and its diagnostic says why.
+A <code>rill_program</code> that failed is released like any other.</li>
+<li><strong>Machine creation</strong> fails only on allocation or a bad argument; grant shortfalls are reported at begin (section 4.3).</li>
+<li><strong>Release</strong> is by reference count: the host's reference and one per live machine.
+Releasing the host's reference while machines run is safe; the last machine's destruction frees the program.
+A snapshot swap therefore never frees a program under a running invocation.</li>
+<li><strong>Teardown</strong> of a machine is today's <code>rill_machine_destroy</code>: no guest code runs (HOST-STEP-004), and native finalizers run for host objects still alive.</li>
+</ul>
+</section>
+<section id="T7TK5BXWFM" data-kind="section">
+<h2>8. The .NET binding</h2>
+<p><code>Caldril.Hosting</code> gains <code>RillProgram : IDisposable</code> (a <code>SafeHandle</code> over <code>rill_program</code>) with <code>Load</code>, <code>RegisterNatives</code>, <code>Prepare(entry)</code> and <code>Identity</code>, and <code>RillProgram.CreateMachine()</code> returning today's <code>RillMachine</code>, already loaded.
+The <code>surface</code> stream binds the stepped drive, natives and the typed result (its milestone 3); this binding sits on those.
+A program is safe to share across threads; a machine is not.</p>
+</section>
+<section id="2QX1W5Z4QF" data-kind="section">
+<h2>9. What to measure</h2>
+<p>Compare a fresh machine with and without Std with a machine created from a prepared program.
+Measure time per invocation and memory per machine for both Caldril and TypeScript.
+The expected result is near the 0.1 ms of a program without Std plus the policy's own module initialization, but it is to be measured, not assumed.
+Std's own initializers run in every machine (section 6, point 2), and if they are a large share, a later design may make their results part of the prepared state, which would need a decision of its own: it is exactly the sharing section 6, point 4, rules out.</p>
+<section id="EKE89WJ9G9" data-kind="section">
+<h3>Prepared request latency and attribution</h3>
+<p>Measured on 2026-12-02 on <code>vm-robert</code>, an x86-64 KVM guest on an AMD Ryzen AI 9 HX 470, Ubuntu 26.04.1, Linux <code>7.0.0-44-generic</code> and glibc 2.43.
+The harness ran pinned to logical CPU 7. The GCC 13.4.0 Release Host ABI 2.5 (<code>-O3 -DNDEBUG</code>) and compiler and Std artifacts came from <code>e445bd413cc565af9b55e338fef3d464c56f8162</code>.
+The GCC 13.4.0 harness (<code>-O2 -g</code>) is commit <code>fd7995481a2ebc01216fd7f0e4bccea2e46845ab</code>.
+Module bytes were in memory before timing.
+Per case and timing path, 20 warm-ups preceded 200 timed runs, rotating the first case and reversing the order on alternate rounds.
+The p95 is the nearest rank.
+See the build and run commands in the <a href="../components/caldril-vm/hosting/dotnet/benchmarks/prepared-program/README.md">benchmark README</a>.</p>
+<p>The total covers prepared machine creation, scope userdata where applicable, <code>begin</code>, stepped execution, exit collection and the typed result query.
+Setup after Ready is shown separately because <code>begin</code> constructs the session, entry frame and first initializer frame.
+Destroy is a separate interval.
+The total, phase split and per-module times are independent samples.
+Percentiles and medians of the phases need not sum to the total.</p>
+<p>Each cell is median / p95 in µs.</p>
+<table>
+<thead>
+<tr><th>Policy</th><th align="right">Create to typed result</th><th align="right">Create to Ready</th><th align="right">Ready through <code>begin</code></th><th align="right">All initializers</th><th align="right">Entry to typed result</th><th align="right">Destroy</th></tr>
+</thead>
+<tbody>
+<tr><td>TypeScript <code>Set&lt;string&gt;</code></td><td align="right">59.5310 / 92.9730</td><td align="right">0.2110 / 0.8720</td><td align="right">2.2840 / 9.5780</td><td align="right">25.4530 / 30.2760</td><td align="right">31.7730 / 56.2760</td><td align="right">3.1860 / 13.4660</td></tr>
+<tr><td>Caldril, no Std or Prelude</td><td align="right">2.2995 / 11.0610</td><td align="right">0.1010 / 0.5920</td><td align="right">1.3530 / 7.0130</td><td align="right">0 / 0</td><td align="right">0.8520 / 4.5980</td><td align="right">1.1720 / 7.5940</td></tr>
+<tr><td>TypeScript, 0 scopes</td><td align="right">22.7125 / 38.7730</td><td align="right">0.1410 / 0.6120</td><td align="right">1.5025 / 6.1820</td><td align="right">17.1320 / 21.0200</td><td align="right">4.2380 / 9.8490</td><td align="right">2.0335 / 8.5560</td></tr>
+<tr><td>TypeScript, 3 scopes</td><td align="right">30.1360 / 51.2750</td><td align="right">0.1400 / 0.5410</td><td align="right">1.4830 / 6.1020</td><td align="right">17.1520 / 28.8240</td><td align="right">11.6160 / 20.0770</td><td align="right">2.1140 / 8.7060</td></tr>
+<tr><td>TypeScript, 10 scopes</td><td align="right">47.4840 / 69.6400</td><td align="right">0.1500 / 0.6410</td><td align="right">1.5080 / 6.2920</td><td align="right">17.2075 / 20.8180</td><td align="right">28.7040 / 40.2040</td><td align="right">2.3740 / 9.0960</td></tr>
+<tr><td>TypeScript, 30 scopes</td><td align="right">95.7585 / 120.4450</td><td align="right">0.1500 / 0.6710</td><td align="right">1.5230 / 6.4930</td><td align="right">17.3220 / 22.7420</td><td align="right">77.3040 / 100.9680</td><td align="right">2.9860 / 9.8380</td></tr>
+</tbody>
+</table>
+<p>The one-time create, load and prepare costs were 14,178.8420 µs for the Set policy, 181.3380 µs for the Caldril floor and 9,376.9270 µs for the one program that handled all four scope cases, including registering its test facade.
+In the separate alternating fresh versus prepared setup series, the Set policy reached Ready in 12,920.8765 / 14,473.3510 µs fresh and 2.2290 / 11.8930 µs prepared.
+The Caldril floor reached Ready in 16.1110 / 52.2180 µs fresh and 0.1200 / 0.6110 µs prepared.
+Every machine returned successfully, including the check after the host released its program reference.</p>
+<section id="BW3EHQ35S2" data-kind="section">
+<h4>Where initialization runs</h4>
+<p>The Host ABI exposes aggregate charges.
+A calibration pass enabled the instruction trace and drove one-unit slices.
+A slice may overdraw for one metered instruction.
+The trace verified one dispatch per slice and identified the generated <code>&lt;init&gt;</code> entry and <code>RET</code>.
+<code>rill_machine_accounting</code> at each initializer return supplied exact cumulative charged units, peak logical heap, peak live allocations and native calls.
+The timed paths used those exact budgets with tracing disabled.
+The aggregate split used one slice for all initializers.
+Separate per-module trials used one slice for each initializer.
+A timed initializer includes the ABI drive call and, at <code>RET</code>, the transition to the next frame.
+Untraced whole requests matched the calibration accounting and the split runs matched the calibrated total charge.</p>
+<p><code>caldril-disassemble</code> confirmed that Prelude, Std, the original top-level Set policy, the Caldril floor and ScopeFacade carry no <code>MODULE_INIT</code> section.
+Their initializer time and charge are zero.
+The Set policy's top-level work runs in its entry.
+In the scope graph the trace saw ScopePolicy initialize first, followed by Caldril.TypeScript.Runtime.
+Table times are median / p95 in µs.
+Peak counters are cumulative through that initializer's return.</p>
+<table>
+<thead>
+<tr><th>Policy case</th><th>Initializer</th><th align="right">Charged units</th><th align="right">Time</th><th align="right">Peak heap (B)</th><th align="right">Peak live allocations</th><th align="right">Native calls</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td>Caldril.TypeScript.Runtime</td><td align="right">789</td><td align="right">25.7775 / 33.0820</td><td align="right">2,960</td><td align="right">38</td><td align="right">0</td></tr>
+<tr><td>0 scopes</td><td>ScopePolicy</td><td align="right">34</td><td align="right">1.2330 / 2.5540</td><td align="right">1,092</td><td align="right">2</td><td align="right">0</td></tr>
+<tr><td>0 scopes</td><td>Caldril.TypeScript.Runtime</td><td align="right">789</td><td align="right">16.3955 / 19.0450</td><td align="right">3,052</td><td align="right">40</td><td align="right">0</td></tr>
+<tr><td>3 scopes</td><td>ScopePolicy</td><td align="right">34</td><td align="right">1.2375 / 2.9450</td><td align="right">1,092</td><td align="right">2</td><td align="right">0</td></tr>
+<tr><td>3 scopes</td><td>Caldril.TypeScript.Runtime</td><td align="right">789</td><td align="right">16.4310 / 18.1340</td><td align="right">3,052</td><td align="right">40</td><td align="right">0</td></tr>
+<tr><td>10 scopes</td><td>ScopePolicy</td><td align="right">34</td><td align="right">1.2520 / 3.3460</td><td align="right">1,092</td><td align="right">2</td><td align="right">0</td></tr>
+<tr><td>10 scopes</td><td>Caldril.TypeScript.Runtime</td><td align="right">789</td><td align="right">16.4955 / 27.9110</td><td align="right">3,052</td><td align="right">40</td><td align="right">0</td></tr>
+<tr><td>30 scopes</td><td>ScopePolicy</td><td align="right">34</td><td align="right">1.2630 / 3.6270</td><td align="right">1,092</td><td align="right">2</td><td align="right">0</td></tr>
+<tr><td>30 scopes</td><td>Caldril.TypeScript.Runtime</td><td align="right">789</td><td align="right">16.5755 / 25.2970</td><td align="right">3,052</td><td align="right">40</td><td align="right">0</td></tr>
+</tbody>
+</table>
+</section>
+<section id="1CT6BKDT9T" data-kind="section">
+<h4>Scope facade and memory</h4>
+<p>The §5-shaped TypeScript policy fills a <code>string[]</code>, checks membership and returns a host decision object.
+The harness's native facade reads a per-machine scope count and returns each scope directly.
+The operation is <code>createOrder</code>.
+The 0-scope case denies and the other cases allow with <code>orders.write</code> last.
+The <code>2n + 3</code> calls are <code>n + 1</code> count reads, <code>n</code> scope reads, the operation ID and the decision.
+This fixture measures C callbacks, individual UTF-8 string construction and the guest loop.
+These timings cover the native C ABI only.</p>
+<table>
+<thead>
+<tr><th>Policy</th><th align="right">Charged units init / entry / total</th><th align="right">Native calls</th><th align="right">Peak heap (B)</th><th align="right">Peak live allocations</th><th align="right">Process RSS start / after 1,000 / after 10,000 (KiB)</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">789 / 808 / 1,597</td><td align="right">0</td><td align="right">3,267</td><td align="right">49</td><td align="right">11,192 / 11,192 / 11,192</td></tr>
+<tr><td>Caldril floor</td><td align="right">0 / 30 / 30</td><td align="right">0</td><td align="right">424</td><td align="right">2</td><td align="right">6,684 / 6,684 / 6,684</td></tr>
+<tr><td>0 scopes</td><td align="right">823 / 130 / 953</td><td align="right">3</td><td align="right">3,052</td><td align="right">46</td><td align="right">11,108 / 11,108 / 11,108</td></tr>
+<tr><td>3 scopes</td><td align="right">823 / 386 / 1,209</td><td align="right">9</td><td align="right">3,264</td><td align="right">51</td><td align="right">11,108 / 11,108 / 11,108</td></tr>
+<tr><td>10 scopes</td><td align="right">823 / 1,037 / 1,860</td><td align="right">23</td><td align="right">3,845</td><td align="right">65</td><td align="right">11,108 / 11,108 / 11,108</td></tr>
+<tr><td>30 scopes</td><td align="right">823 / 2,897 / 3,720</td><td align="right">63</td><td align="right">5,505</td><td align="right">105</td><td align="right">11,108 / 11,108 / 11,108</td></tr>
+</tbody>
+</table>
+<p>Process RSS came from <code>/proc/self/smaps_rollup</code> after warm-up and after every 1,000 sequential create/run/destroy cycles with the prepared handle live.
+All ten batches per case grew by 0 KiB.
+This rules out observable retained RSS growth over those runs at the measurement resolution.
+Peak heap counts only the logical allocation budget.</p>
+</section>
+<section id="526JM2783H" data-kind="section">
+<h4>CPU profile</h4>
+<p><code>perf record -g --call-graph dwarf</code> on the Release harness failed to open both <code>cycles</code> and <code>cpu-clock:u</code>.
+The kernel set <code>perf_event_paranoid=4</code> and the process had no profiling capabilities.
+The Linux CPU-timer fallback in the benchmark sampled the interrupted instruction pointer at 1 ms CPU-time intervals gated to the relevant <code>rill_machine_step</code> budget.
+Symbol percentages below are exclusive leaf samples.
+Call stacks still require a run where <code>perf</code> can open events.</p>
+<table>
+<thead>
+<tr><th>Phase</th><th align="right">Repetitions / samples</th><th>Leading leaf symbols</th></tr>
+</thead>
+<tbody>
+<tr><td>30-scope entry</td><td align="right">200,000 / 17,768</td><td><code>runFiber</code> 35.24%, <code>decodeInst</code> 11.79%, <code>Dispatcher::execute</code> 5.74%, <code>beginIsolateCancellation</code> lambda 4.30%, <code>malloc</code> 3.37%, <code>__libc_free</code> 2.60%, <code>CallNativeHandler::execute</code> 2.46%</td></tr>
+<tr><td>Set entry</td><td align="right">300,000 / 6,878</td><td><code>runFiber</code> 38.86%, <code>decodeInst</code> 14.90%, <code>Dispatcher::execute</code> 12.07%, <code>beginIsolateCancellation</code> lambda 3.78%, <code>malloc</code> 3.07%, <code>__libc_free</code> 2.30%</td></tr>
+<tr><td>Caldril.TypeScript.Runtime initializer in Set program</td><td align="right">400,000 / 7,355</td><td><code>runFiber</code> 31.56%, <code>decodeInst</code> 12.78%, <code>Dispatcher::execute</code> 5.11%, <code>GcMemoryManager::allocObjectInStore</code> 3.81%, <code>beginIsolateCancellation</code> lambda 3.73%, <code>CallIntrinsicHandler::execute</code> 3.11%</td></tr>
+</tbody>
+</table>
+<p>The scope-entry and runtime-init profiles had 5.33% and 4.55% of samples in libc with no available symbol.
+Native handler leaf time excludes callees and therefore cannot estimate total time attributable to marshalling on its own.</p>
+</section>
+<section id="D08M6W6YX0" data-kind="section">
+<h4>Performance decisions informed by the measurement</h4>
+<ol>
+<li><strong>Reduce per-scope guest and facade work first.</strong>
+From 3 to 30 scopes, the same allow path adds 54 native calls and 2,511 charged entry units.
+Entry median grows by 65.6880 µs and total p95 grows by 69.1700 µs.
+Hoisting the loop's count alone would remove 30 calls at the high end.
+A bounded batched projection and a membership check over that input could eliminate more guest work and per-scope transitions.
+Halving the measured entry increment would save about 32.8 µs median at 30 scopes.
+The new path's cost needs measurement.</li>
+<li><strong>Reduce Caldril.TypeScript.Runtime initializer work within each isolate.</strong>
+The Runtime alone costs 789 units and 16.5755 µs median in the 30-scope workload.
+Halving its wall time would save about 8.3 µs median independent of the scope count.
+Investigate how to reduce construction and dispatch while preserving each isolate's state, deterministic handle identities and budget behavior under §6.
+Sharing initialized state would require an owner decision.</li>
+<li><strong>Measure predecoded interpreter operands after the workload changes.</strong>
+<code>decodeInst</code> accounts for 11.79% of 30-scope entry samples and 12.78% of Runtime init samples.
+Applied to the corresponding phase medians, that is about 11.2 µs of combined time.
+Halving that share would save about 5.6 µs median on the current workload.
+This opportunity overlaps the first two.
+Preserve verification, the instruction boundaries and C0 charges.</li>
+</ol>
+<p>Artifacts used in this run, with the SHA-256 of the complete RMOD bytes:</p>
+<table>
+<thead>
+<tr><th>Module</th><th align="right">Bytes</th><th>SHA-256</th></tr>
+</thead>
+<tbody>
+<tr><td><code>policy.rmod</code></td><td align="right">12,870</td><td><code>1ab7b076ce7961af4ccc52664d3bed733c48f36f2347586f929ba38aa0b20d01</code></td></tr>
+<tr><td><code>floor.rmod</code></td><td align="right">940</td><td><code>99c42a520eb0fbf55f02f1a461e076c935eeab96c81661d60b9c103636edb8c6</code></td></tr>
+<tr><td><code>ScopePolicy.rmod</code></td><td align="right">5,012</td><td><code>ed6030f3e734a0d86e64c46ccfcc1e56c9499d6588b4f437c71472cca3e83414</code></td></tr>
+<tr><td><code>ScopeFacade.rmod</code></td><td align="right">2,312</td><td><code>05232224ae3f19ad5947d5dcc987af47f38d81cebe89e5e5f4f75fea18d0a732</code></td></tr>
+<tr><td><code>Caldril.TypeScript.Runtime.rmod</code></td><td align="right">186,012</td><td><code>2bbd2266c0b881d0cf5a0b3aea9a2d2fc14c0523bfbf07d126ef889d8f0db2be</code></td></tr>
+<tr><td><code>Std.rmod</code></td><td align="right">430,779</td><td><code>1ef1420b35ba8faf2ba680da99e971d32c4fb8a25dae1bd5f4765330b9924b72</code></td></tr>
+<tr><td><code>Prelude.rmod</code></td><td align="right">2,970</td><td><code>9ca61478135f7f676939ca9e8505c08a52c4a15bc441599d0b699bce2fcfc2cb</code></td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="TNWA84W7FR" data-kind="section">
+<h3>Prepare-time initialization latency</h3>
+<p>Measured on 2026-12-02 on the same x86-64 KVM guest, pinned to logical CPU 7. Both GCC 13.4.0 Release libraries ran the same harness and the exact RMOD bytes listed above.
+The baseline was <code>33db7fd0</code> (ABI 2.5).
+The pre-merge item 2 build used the same individual native scope calls.
+Each row has 20 warm-ups and 10,000 timed requests per implementation.
+Before ran first for Set and after ran first for the scope series.
+The harness rotates cases and timing paths within each series.
+The interval runs from prepared machine creation through typed result, with p95 and p99 taken by nearest rank.</p>
+<table>
+<thead>
+<tr><th>Policy</th><th align="right">Before median / p95 / p99 (µs)</th><th align="right">After median / p95 / p99 (µs)</th><th align="right">Initializer units at prepare</th></tr>
+</thead>
+<tbody>
+<tr><td>TypeScript <code>Set&lt;string&gt;</code></td><td align="right">48.6555 / 88.5060 / 387.0830</td><td align="right">24.4050 / 43.2300 / 86.5610</td><td align="right">789</td></tr>
+<tr><td>TypeScript, 0 scopes</td><td align="right">25.9380 / 45.0450 / 90.0670</td><td align="right">7.4240 / 18.4240 / 35.3960</td><td align="right">823</td></tr>
+<tr><td>TypeScript, 3 scopes</td><td align="right">34.4150 / 58.0790 / 134.8830</td><td align="right">15.3890 / 33.0220 / 54.6820</td><td align="right">823</td></tr>
+<tr><td>TypeScript, 30 scopes</td><td align="right">114.0270 / 150.3000 / 3,194.4050</td><td align="right">89.9585 / 130.3240 / 1,607.8620</td><td align="right">823</td></tr>
+</tbody>
+</table>
+<p>Both prepared programs reported snapshot mode.
+Trace calibration ran the original initializer boundaries.
+The untraced trials matched its charged units, peak heap, peak live allocations and native call count.
+The median fell by 18.5140 to 24.2505 µs across these rows.
+The measurements are through the C ABI.</p>
+<section id="KQGZ1VRV4K" data-kind="section">
+<h4>Review-fix latency</h4>
+<p>The review fixes add a native rounding guard on interpreter entry and at host callbacks.
+The C Host ABI harness compared the reviewed <code>ff93460b</code> library with the fixed <code>b94ada3c</code> library.
+Both were GCC 13.4.0 Release builds on the same guest and logical CPU 7, using the exact RMOD bytes above and individual native scope calls.
+Each cell reports median / p95 / p99 in µs over 10,000 requests timed from prepared creation through typed result.
+The second pair reverses the library order for each workload.</p>
+<table>
+<thead>
+<tr><th>Policy</th><th align="right">First pair, reviewed</th><th align="right">First pair, fixed</th><th align="right">Second pair, reviewed</th><th align="right">Second pair, fixed</th></tr>
+</thead>
+<tbody>
+<tr><td>TypeScript <code>Set&lt;string&gt;</code></td><td align="right">21.5310 / 36.8690 / 49.4730</td><td align="right">22.2720 / 38.4320 / 49.8830</td><td align="right">22.3620 / 40.3250 / 55.6340</td><td align="right">22.6620 / 42.4300 / 59.6910</td></tr>
+<tr><td>Caldril floor</td><td align="right">2.2740 / 6.6420 / 13.9560</td><td align="right">3.3660 / 4.1170 / 15.1090</td><td align="right">2.2340 / 2.4850 / 11.0210</td><td align="right">2.2640 / 2.4650 / 11.1010</td></tr>
+<tr><td>TypeScript, 0 scopes</td><td align="right">7.1385 / 22.5420 / 34.1740</td><td align="right">6.7520 / 15.5990 / 28.1120</td><td align="right">6.7630 / 14.9780 / 25.7790</td><td align="right">6.7320 / 15.8000 / 28.5230</td></tr>
+<tr><td>TypeScript, 3 scopes</td><td align="right">14.5870 / 35.5970 / 49.8230</td><td align="right">13.8160 / 28.1520 / 40.4760</td><td align="right">14.0660 / 27.0310 / 41.4480</td><td align="right">13.7660 / 28.7740 / 41.3570</td></tr>
+<tr><td>TypeScript, 10 scopes</td><td align="right">32.8215 / 68.1480 / 85.3600</td><td align="right">30.5270 / 53.5500 / 69.7600</td><td align="right">31.1680 / 52.5480 / 68.8690</td><td align="right">30.3670 / 54.0410 / 72.3450</td></tr>
+<tr><td>TypeScript, 30 scopes</td><td align="right">92.8435 / 155.1790 / 171.4000</td><td align="right">79.3175 / 122.9800 / 148.8380</td><td align="right">82.1330 / 125.4650 / 152.2650</td><td align="right">78.8075 / 122.6100 / 150.4320</td></tr>
+</tbody>
+</table>
+<p>The Set median increased by 0.7410 and 0.3000 µs.
+Scope medians were lower in both pairs, with the smaller differences in the second pair.
+The Caldril floor's 1.0920 µs increase in the first pair fell to 0.0300 µs when repeated in the opposite order.
+Neither workload family showed a repeatable material median increase in these C ABI trials.
+Results, initializer units (789 for Set and 823 for scopes), total C0 units, heap peaks, live-allocation peaks and native call counts matched in both pairs.</p>
+</section>
+</section>
+<section id="CD3D16JDHS" data-kind="section">
+<h3>Batched native scope result</h3>
+<p>Measured on 2026-12-02 on the same <code>vm-robert</code> KVM guest, pinned to CPU 7, with the GCC 13.4.0 Release build of item 1 and the benchmark README's <code>-O2 -g</code> harness.
+Each scope count and timing path had 20 warm-ups and 10,000 timed requests in rotating order.
+The p95 and p99 are nearest ranks.
+The one-minute load averages at the start and end were 70.28 and 61.33.
+The earlier figures are from the 200-sample series above.</p>
+<p>The TypeScript policy calls the checked <code>IRequest.scopes()</code> native once.
+The host lends a prepared buffer of UTF-8 scope text and lengths.
+The VM validates and copies it into a guest array.
+The operation ID and decision each take one more callback.
+The timed create-to-result interval starts at prepared machine creation and includes userdata, <code>begin</code>, execution and the typed result query.</p>
+<table>
+<thead>
+<tr><th align="right">Scopes</th><th align="right">Earlier request median / p95 (µs)</th><th align="right">Batched request median / p95 / p99 (µs)</th><th align="right">Batched entry median / p95 / p99 (µs)</th><th align="right">Native calls earlier → batched</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">0</td><td align="right">22.7125 / 38.7730</td><td align="right">34.7350 / 64.0100 / 103.9440</td><td align="right">5.6800 / 13.9560 / 31.3490</td><td align="right">3 → 3</td></tr>
+<tr><td align="right">3</td><td align="right">30.1360 / 51.2750</td><td align="right">36.9790 / 68.0380 / 113.1520</td><td align="right">8.0550 / 17.7640 / 37.0890</td><td align="right">9 → 3</td></tr>
+<tr><td align="right">10</td><td align="right">47.4840 / 69.6400</td><td align="right">43.1900 / 75.4910 / 125.3930</td><td align="right">14.2570 / 24.7960 / 49.5730</td><td align="right">23 → 3</td></tr>
+<tr><td align="right">30</td><td align="right">95.7585 / 120.4450</td><td align="right">61.9860 / 97.6930 / 186.1380</td><td align="right">32.7710 / 56.9170 / 85.6590</td><td align="right">63 → 3</td></tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr><th align="right">Scopes</th><th align="right">Batched charged units init / entry / total</th><th align="right">Peak heap (B)</th><th align="right">Peak live allocations</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">0</td><td align="right">823 / 114 / 937</td><td align="right">2,988</td><td align="right">46</td></tr>
+<tr><td align="right">3</td><td align="right">823 / 193 / 1,016</td><td align="right">3,092</td><td align="right">48</td></tr>
+<tr><td align="right">10</td><td align="right">823 / 431 / 1,254</td><td align="right">3,421</td><td align="right">55</td></tr>
+<tr><td align="right">30</td><td align="right">823 / 1,110 / 1,933</td><td align="right">4,361</td><td align="right">75</td></tr>
+</tbody>
+</table>
+<p>Each case's RSS was 14,120 KiB at the warmed baseline and after every batch through 10,000 cycles.
+At 30 scopes the entry charge fell from 2,897 to 1,110 units.
+All four measured request p99s exceeded 100 µs on this shared host.
+These measurements cover the C Host ABI path described in the <a href="../components/caldril-vm/hosting/dotnet/benchmarks/prepared-program/README.md">benchmark README</a>.</p>
+<table>
+<thead>
+<tr><th>Batched module</th><th align="right">Bytes</th><th>SHA-256</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ScopePolicy.rmod</code></td><td align="right">4,420</td><td><code>46b0c61954f64a7ce6b83a0a12fde8711b9200f2c4969351915fe75e586c6f3b</code></td></tr>
+<tr><td><code>ScopeFacade.rmod</code></td><td align="right">1,931</td><td><code>9fa508abe6bbaa050e62c04635956b6ab990de3c2cef30a890a875c2def1a79b</code></td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="E1YH93XNZ6" data-kind="section">
+<h2>10. Tests (one per mechanism)</h2>
+<ol>
+<li><strong>Equality with a fresh load:</strong> one program that hashes objects by identity and prints a <code>Map</code>'s iteration order, run fresh, then twice from one prepared program (the second machine after the first has run); exit record, output bytes and <code>steps_used</code> identical, natively and in WebAssembly.</li>
+<li><strong>No leak between machines:</strong> a program that publishes module state and fills a lazy constant; the second machine from the same program sees neither.</li>
+<li><strong>Natives per machine:</strong> two machines of one program with different userdata read their own input; a machine without the native grant is refused at begin with today's diagnostic.</li>
+<li><strong>Threads:</strong> eight machines of one program on eight threads, each result identical to the sequential run; run once under the sanitizer build, and under ThreadSanitizer where the toolchain has it.</li>
+<li><strong>Release order:</strong> releasing the program before its machines finish frees nothing early (the sanitizer build).</li>
+</ol>
+</section>
+<section id="PJNGW9A4BS" data-kind="section">
+<h2>11. Open for the owner (Settled as recommended, 2026-11-30)</h2>
+<table>
+<thead>
+<tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
+</thead>
+<tbody>
+<tr><td>P1</td><td>Add the prepared program to the Host ABI as section 4.2 has it (ABI 2.2, feature <code>"program"</code>), with a decision record when it is built?</td><td>Yes.</td></tr>
+<tr><td>P2</td><td>Natives split into contract (program) and implementation (machine), with per-machine userdata (4.3)?</td><td>Yes: an invocation's input reaches its natives only through per-machine state.</td></tr>
+<tr><td>P3</td><td>Native grants checked at begin rather than at entry selection, for a machine made from a program?</td><td>Yes. The rule is unchanged ("refused before any code runs"); only the verb that refuses moves.</td></tr>
+<tr><td>P4</td><td>Machines from one program on several threads at once (5, Threads)?</td><td>Yes, stated in the native run profile beside the <code>surface</code> stream's thread rule, with test 4 as its evidence.</td></tr>
+<tr><td>P5</td><td>Sharing Std's initialized state across machines (section 9)?</td><td>Declined on 2026-11-30. Reopened and accepted on 2026-12-02 as an immutable snapshot with a private copy per compatible isolate.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="VP1VM87HWT" data-kind="section">
+<h2>12. Specification (proposed; not applied here)</h2>
+<ul>
+<li><code>spec/60-contracts-and-host-profiles/07-host-abi.html</code>: the <code>rill_program</code> verbs and the <code>"program"</code> feature; <code>rill_machine_create_from_program</code>'s refusals.</li>
+<li><code>spec/60-contracts-and-host-profiles/08-native-run-profile.html</code>: the thread rule for machines that share a program.</li>
+<li><code>spec/50-virtual-machine/17-host-natives.html</code>, VM-NATIVE-001: resolution at preparation, implementation and grants per machine.</li>
+<li>A new rule beside VM-DIAG-003: a run from a prepared program equals the run from a fresh load of the same modules, entry, grants, services, natives and budget.</li>
+</ul>
+</section>
+<section id="31NS7DCRD0" data-kind="section">
+<h2>As built (2026-11-30, cx-vm)</h2>
+<p>The C and .NET implementation is in Host ABI <strong>2.5</strong>, the next minor after the C0 accounting change in 2.4.
+See <code>CONTRACT-HOST-011</code> in the Host ABI chapter.</p>
+<ul>
+<li>Preparation decodes each module at its load call.
+It links and verifies the owned decoded images during <code>rill_program_prepare</code>, binds the native contracts, then publishes the graph and entry through <code>shared_ptr&lt;const ProgramData&gt;</code>.
+Machines retain that object.
+Legacy machines use the same link and verification code and still check native grants at entry selection.</li>
+<li>The machine owns its native implementation table and grants.
+At creation it copies callable and finalizer defaults.
+The userdata override applies to every call, factory and finalizer of the library on that machine.
+Prepared machines check their grants at all drive entry points.
+A refused drive leaves the machine Ready so the host can supply the required grant.</li>
+<li>The bind callback receives a temporary read-only machine view for the existing type and binding queries.
+Program identity is a length-prefixed entry name followed by the exact module digests in load order.
+The host includes the VM build and native contracts in a cached preparation's key.</li>
+<li>Each execution starts with its own heap and module state, running Std's initializers per machine.
+<code>RillProgram</code> retains managed callback registrations while machines may use them.
+A host can set per-machine native input with <code>RillMachine.SetNativeState</code> and read it using <code>RillNativeCall.State</code>.</li>
+</ul>
+<section id="1TT3J0X7CN" data-kind="section">
+<h3>TypeScript setup measurement</h3>
+<p>The <a href="../components/caldril-vm/hosting/dotnet/benchmarks/prepared-program/README.md">benchmark harness and policy source</a> are runnable outside the test gates.</p>
+<p>A TypeScript policy that checks an operation against a <code>Set&lt;string&gt;</code> linked three libraries.
+The policy was 12,876 bytes, Std 430,779 bytes, Caldril.TypeScript.Runtime 149,123 bytes, and Prelude 2,970 bytes.
+The Release Host ABI was built with GCC 13 on an AMD Ryzen AI 9 HX 470.
+The benchmark alternated the fresh and prepared paths, with 20 warm-up and 200 measured invocations per path.
+It timed from machine creation to Ready with module bytes already in memory.
+Every timed machine then ran the policy successfully outside the timing interval.</p>
+<table>
+<thead>
+<tr><th>Per invocation to Ready</th><th align="right">Median</th><th align="right">p95</th></tr>
+</thead>
+<tbody>
+<tr><td>Fresh create, load modules and select entry</td><td align="right">16,400.6 µs</td><td align="right">58,095.2 µs</td></tr>
+<tr><td>Create from a prepared program</td><td align="right">5.896 µs</td><td align="right">18.825 µs</td></tr>
+</tbody>
+</table>
+<p>The one-time program creation, decode, link and verification took 22,582.1 µs.
+One additional native smoke run created a machine, released the program handle and then ran that machine successfully.
+The .NET reuse test removed the module file after the first invocation and verified that the bind callback ran once.
+It also compared the first prepared run with a fresh run and exercised the second machine's grant refusal and retry.
+The .NET thread test ran two machines from the same program concurrently and compared their return values and charged units.</p>
+</section>
+</section>
+<section id="AQ7Z1TE769" data-kind="section">
+<h2>As built (2026-12-02)</h2>
+<p>Host ABI <strong>3.0</strong> adds <code>program-init</code>.
+The interpreter probes the verified initializer prefix in linked order without grants, services or native implementations.
+It stops before the entry.
+A reached native or other disallowed operation refuses the probe before dispatch, including inside a guest handler.
+A trap or an incomplete probe also leaves the run on the ordinary initializer path.
+<code>rill_program_initialization</code> reports the result and the captured units.
+<code>rill_program_diagnostic</code> gives the fallback reason.
+The .NET surface exposes both through <code>RillProgram.Initialization</code>.</p>
+<p>The snapshot retains heap slot contents and generations, free-list order, GC counters, store records, module state and lazy constants, and the entry fiber's address and throw metadata.
+Each compatible run copies that state.
+Its entry frame, allocation budget and heap quota belong to the run.
+Initialization's live heap charge and peaks carry forward.
+A counted drive spends the saved initializer units once before the entry and applies the remaining slice as usual.
+Traces, debugging, shorter first slices, changed GC thresholds and limits that cannot admit the captured state use the original initializer path.</p>
+<p>A child with an empty heap and no decoded arguments can use the same snapshot.
+The ordinary guest spawn path decodes the closure and arguments before running its initializers.
+Its bootstrap allocations occupy handle identities and extend the GC roots, so that path runs the initializers after readiness.
+Moving bootstrap decoding to accommodate the snapshot would change established handle and trap behavior.</p>
+</section>
+</article>

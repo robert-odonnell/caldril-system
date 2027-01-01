@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Compiler architecture and specification</title>
+<article id="CMP-INDEX" data-kind="specification-index">
+<h1>Compiler architecture and specification</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Compiler architecture and specification</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td>CMP-MIR</td></tr>
+<tr><th>depends-on</th><td><ul><li>RDPG-INDEX</li><li>CONTRACT-INDEX</li></ul></td></tr>
+</table>
+<p>This part owns compiler phases, intermediate representations, lowering, diagnostics, analysis, and emission.
+Each phase has one input contract, one output contract, and one owner for the facts it produces.</p>
+<section id="J9ZK1NWDVQ" data-kind="section">
+<h2>Chapters</h2>
+<table>
+<thead>
+<tr><th align="right">No.</th><th>Chapter</th><th>Current authority</th><th>Input → output and responsibility</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">01</td><td><a href="01-compiler-pipeline.html">Compiler pipeline</a></td><td>NORMATIVE</td><td>sources and references → verified module or diagnostics</td></tr>
+<tr><td align="right">02</td><td><a href="02-source-projects-and-diagnostics.html">Source, projects, and diagnostics</a></td><td>NORMATIVE</td><td>files/manifests → source set; diagnostic identity and publication</td></tr>
+<tr><td align="right">15</td><td><a href="15-generics-and-templates.html">Generics and templates</a></td><td>APPROVED</td><td>open definitions and closing uses → templates, recipes, and closed requests</td></tr>
+<tr><td align="right">16</td><td><a href="16-emission.html">Emission</a></td><td>APPROVED</td><td>verified executable IR → assembler model and RMOD publication</td></tr>
+<tr><td align="right">17</td><td><a href="17-driver-and-tools.html">Driver and tools</a></td><td>APPROVED</td><td>command inputs → compilation, repairs, diagnostics, and atomic output</td></tr>
+<tr><td align="right">18</td><td><a href="18-compiler-conformance.html">Compiler conformance</a></td><td>NORMATIVE</td><td>phase rules → structural and source-to-VM evidence</td></tr>
+<tr><td align="right">20</td><td><a href="20-native-interface-lowering.html">Native interface lowering</a></td><td>APPROVED</td><td>native calls → Native imports, <code>CALL_NATIVE</code>, type witnesses, and interface bases</td></tr>
+<tr><td align="right">22</td><td><a href="22-shared-bindings.html">Shared bindings</a></td><td>DRAFT</td><td>reference-capture declarations → one generated cell per binding instance</td></tr>
+<tr><td align="right">24</td><td><a href="24-executable-ir.html">Executable IR</a></td><td>APPROVED</td><td>executable program from any frontend → verified, emitted and finalized RMOD module</td></tr>
+<tr><td align="right">26</td><td><a href="26-tokens-and-provisions.html">Tokens and provisions</a></td><td>APPROVED</td><td>token, <code>provide</code> and <code>providers</code> declarations → token and provision rows, and provider discovery</td></tr>
+<tr><td align="right">27</td><td><a href="27-type-ownership.html">Type ownership and type rules</a></td><td>APPROVED</td><td>emitted types → ownership kinds and the kind B register; a library's declared types → their representation, by numbered type rules</td></tr>
+<tr><td align="right">28</td><td><a href="28-from-the-hil-to-the-vm.html">From the HIL to the VM</a></td><td>DRAFT</td><td>a checked TypeScript project at level 2, 3 or 4 → HIL, its facts and refusals, storage and conversions → executable program</td></tr>
+<tr><td align="right">29</td><td><a href="29-hil-object-files.html">HIL object files</a></td><td>DRAFT</td><td>library declarations, bodies and dependency pins in a <code>.rhil</code> file</td></tr>
+</tbody>
+</table>
+<p>An unlinked row is a planned chapter and has no authority.
+Authority begins with the front matter of a written chapter.</p>
+</section>
+<section id="XMN5PJ18G3" data-kind="section">
+<h2>Phase contract</h2>
+<p>Every phase chapter defines:</p>
+<ol>
+<li>input;</li>
+<li>output;</li>
+<li>owned facts;</li>
+<li>permitted transformations;</li>
+<li>invariants;</li>
+<li>diagnostics and poison behavior; and</li>
+<li>conformance evidence.</li>
+</ol>
+<pre><code data-lang="mermaid">flowchart LR
+    Source["TypeScript source"] --&gt; Parse
+    Parse --&gt; Bind
+    Bind --&gt; Check["Check: TypeScript, then the profile"]
+    Check --&gt; HIL["Build and verify HIL, apply the level"]
+    HIL --&gt; IR["Lower to executable IR"]
+    IR --&gt; Verify["Executable IR verification"]
+    Verify --&gt; Emit
+    Emit --&gt; RMOD</code></pre>
+<p>The executable program is the compiler’s representation after type checking.
+It owns function and template bodies, typed expressions and places, structured control flow, exception regions, and symbolic module identities.
+The TypeScript frontend supplies one such program to the shared verifier and emitter.
+The <a href="24-executable-ir.html">executable IR chapter</a> defines its types, operations and verification rules.</p>
+<p>The shared backend verifies IR before emission.</p>
+</section>
+<section id="VHQR7T9NTP" data-kind="section">
+<h2>Lowering documentation</h2>
+<p>The TypeScript profile owns the observable semantics.
+Compiler chapters show how those semantics are preserved through explicit transformations.
+Representative lowering diagrams and neutral pseudocode replace implementation-language class listings.</p>
+</section>
+</article>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generic result inference, inherited fields and indexed member types</title>
+<article id="7G20HVEKKY" data-kind="log">
+<h1>Generic result inference, inherited fields and indexed member types</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="9AMAQFZFWF" data-kind="section">
+<h2>Inferring a writable result</h2>
+<p>In bank-queue, TypeScript 5.9.3 gives <code>tellers.map(...)</code> the contextual type <code>Teller[]</code>, but its resolved callback returns an object whose <code>current</code> is always <code>null</code>.
+In call-graph-scc, the contextual type is <code>number[][]</code> and the resolved result is <code>never[][]</code>.
+The ported checker agrees in both cases.
+Using either resolved result verbatim would create an array that could not accept later writes through the declared variable.</p>
+<p>The profile already collects return-type inferences from the contextual type.
+When a writable destination fixes the element of a writable <code>T[]</code> result, profile inference fixes that candidate before checking the arguments.
+An outer call still collecting inferences can finish its own inference.
+Explicit arguments follow the existing call-resolution path.
+Lowering builds a callback's fresh literals at the instantiated result type, including when the callback ignores trailing arguments such as the array index.
+Returning an existing mutable array still requires its actual element type to match.</p>
+</section>
+<section id="F2VVGEB7YG" data-kind="section">
+<h2>Substitution inside a field or a linked type</h2>
+<p>A generic base declares one physical field.
+When a subclass reads <code>Map&lt;K, Entry&lt;V&gt;&gt;</code>, the checker's member lookup on its instantiated base gives the subclass's names and order for the binders inside <code>Entry&lt;V&gt;</code>.
+Lowering uses that member view when the substituted field and the observed member agree on storage, including nested constructed arguments and the generic interface's shape.
+The base and the subclass access the same map.</p>
+<p>A TypeScript template taking <code>List&lt;T&gt;</code> uses the linked Caldril type definition and applies the ordinary template substitution to its arguments.
+The finite instantiation check visits those arguments as it does for local generic instances.
+The Std module and the program agree on the closed type of <code>List&lt;number&gt;</code> or <code>List&lt;string&gt;</code> at each call.</p>
+</section>
+<section id="YX5G45MWQY" data-kind="section">
+<h2>Selecting an indexed payload</h2>
+<p>Both <code>"count"</code> and <code>"title"</code> use a string at run time.
+Their event payloads can still be a number and a string respectively.
+The compiler identifies uses of <code>E[K]</code> against the source binder for <code>K extends keyof E</code> and adds a template argument for the selected member.
+It resolves that type using the checker's receiver and call substitutions before translating the key to a string.
+A common key on a closed union selects the union of its members’ payloads.
+An optional property includes its absent value.
+Class fields, arrays and object properties can use the argument directly.
+Aliases and generic callers can pass it on.
+Generic virtual calls supply the same member types to each implementation of the slot.</p>
+<p>An open index signature cannot identify a declared member.
+The compiler diagnoses the indexed type at an unsupported instantiation.
+Separately compiled library exports cannot advertise this additional argument in their current declarations.
+A field that stores <code>keyof E</code> directly also needs a fixed key set.
+Value-level keyed reads and writes continue to use the checks in <a href="45-keyed-access-and-conversion-values.html">note 45</a>.</p>
+</section>
+<section id="NPKX64FFK3" data-kind="section">
+<h2>Corpus</h2>
+<table>
+<thead>
+<tr><th>Program</th><th>Result on the generics branch</th></tr>
+</thead>
+<tbody>
+<tr><td>bank-queue</td><td>Matches expected output with writable teller records.</td></tr>
+<tr><td>call-graph-scc</td><td>The map result has the required element type. The next diagnostic is the nested readonly array argument at main.ts line 133, covered by the library-types stream.</td></tr>
+<tr><td>lfu-cache</td><td>Matches expected output using the inherited map.</td></tr>
+<tr><td>std-token-scan</td><td>Matches expected output using the program's generic function over Std List.</td></tr>
+<tr><td>typed-emitter</td><td>The registrations field stores <code>keyof Events</code> under an open <code>Record&lt;string, unknown&gt;</code> constraint. Its diagnostic names the field and the missing fixed key set. The source also asserts a mutable array of <code>Registration&lt;never&gt;</code> to one of <code>Registration&lt;Events[K]&gt;</code>. Supporting a payload in an object member does not establish that writable alias.</td></tr>
+</tbody>
+</table>
+<p>The corpus moves from 104 to 107 passing programs out of 120 on this branch.
+The fixtures and their expected output are unchanged.</p>
+<p>The native and WASM VMs produced byte-identical stdout for all 107 passing corpus programs and all eight runnable examples in the focused suite.
+Node 24.22.3 matched the seven examples using shared semantics.
+The eighth uses Caldril Std.
+Seven additional source tests verify refusals.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/GenericCorpusGapTests.cs">Source tests</a> · <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">Recorded first causes</a></p>
+</section>
+</article>

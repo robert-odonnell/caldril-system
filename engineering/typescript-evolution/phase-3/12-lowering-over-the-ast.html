@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: lowering over the AST</title>
+<article id="QK62YDY7MG" data-kind="log">
+<h1>Phase 3: lowering over the AST</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The new compiler's lowering used to walk the raw RDPG tree with its own scopes and a stub typer woven through it.
+It now walks the upstream-shaped AST (<a href="04-binder-port-trial.html">04</a>), takes names from the ported binder's symbols, and asks every type question through one seam that the ported checker will answer.
+Date: 2026-11-26.</p>
+<section id="WY7MCH17Z6" data-kind="section">
+<h2>1. Pipeline</h2>
+<p><code>TypeScriptCompiler.Compile</code>:</p>
+<table>
+<thead>
+<tr><th>Step</th><th>What it does</th><th>On an error</th></tr>
+</thead>
+<tbody>
+<tr><td>Parse (RDPG)</td><td>tokens and the parse tree</td><td>stop: the binder never sees a tree with a syntax error</td></tr>
+<tr><td><code>AstBuilder.Build</code></td><td>the upstream-shaped AST</td><td>a shape the adapter does not build (<code>UnsupportedSyntaxException</code>) is reported at its span; stop</td></tr>
+<tr><td><code>Binder.BindSourceFile</code></td><td>symbols, locals, members, exports</td><td>its diagnostics (redeclarations, duplicates) are reported; continue</td></tr>
+<tr><td><code>ITypeSeam.CheckSourceFile</code></td><td>type errors (today the stub)</td><td>reported; continue</td></tr>
+<tr><td><code>ProfileCheck.Check</code></td><td>the profile's refusals</td><td>reported; then stop if anything was reported</td></tr>
+<tr><td><code>Lowerer.Lower</code></td><td>the <code>ExecutableProgram</code></td><td>refuses what it cannot represent yet; nothing is emitted</td></tr>
+<tr><td><code>ModuleEmitter.Emit</code></td><td>RMOD</td><td>only with no error at all</td></tr>
+</tbody>
+</table>
+<p>Lowering runs only on a program the binder, the seam and the profile check all accepted, so it trusts their answers.
+A type it cannot map is refused as unsupported at the construct; an error type reaching it is reported as an internal error, never compiled around.</p>
+</section>
+<section id="E50TV0NQ8P" data-kind="section">
+<h2>2. The seam</h2>
+<p><code>Lowering/ITypeSeam.cs</code>.
+Each member names the checker entry point that will answer it:</p>
+<table>
+<thead>
+<tr><th>Member</th><th>Upstream checker</th></tr>
+</thead>
+<tbody>
+<tr><td><code>CheckSourceFile()</code></td><td><code>getDiagnostics(file)</code>, reported into the bag</td></tr>
+<tr><td><code>GetTypeOfExpression(node)</code></td><td><code>getTypeOfExpression</code> / <code>getTypeAtLocation</code></td></tr>
+<tr><td><code>GetTypeOfSymbol(symbol)</code></td><td><code>getTypeOfSymbol</code> (variables, parameters, properties)</td></tr>
+<tr><td><code>GetContextualType(node)</code></td><td><code>getContextualType</code></td></tr>
+<tr><td><code>GetSymbolAtLocation(node)</code></td><td><code>getSymbolAtLocation</code></td></tr>
+<tr><td><code>GetResolvedSignature(call)</code></td><td><code>getResolvedSignature</code> (calls, <code>new</code>, <code>super(...)</code>)</td></tr>
+<tr><td><code>GetSignatureFromDeclaration(decl)</code></td><td><code>getSignatureFromDeclaration</code></td></tr>
+<tr><td><code>GetBaseClass(class)</code></td><td><code>getBaseTypes(getDeclaredTypeOfSymbol(class))</code></td></tr>
+<tr><td><code>GetConstructSignature(class)</code></td><td><code>getSignaturesOfType(typeof C, Construct)</code></td></tr>
+<tr><td><code>GetIntrinsic(symbol)</code></td><td>the runtime library's intrinsic-style declarations (today: <code>console</code>, <code>console.log</code>)</td></tr>
+<tr><td><code>TypeToString(type)</code></td><td><code>typeToString</code></td></tr>
+</tbody>
+</table>
+<p>Types come back in the frontend's vocabulary (<code>Lowering/TsType.cs</code>): <code>TsPrimitive</code> (number, boolean, string, void), <code>TsClass</code> and <code>TsClassObject</code> (by the binder's class symbol), <code>TsFunction</code> (structural), <code>TsOpaque</code> (a library object known by its members), <code>TsUnsupported</code> (no carrier yet; refused where it arises) and <code>TsError</code>.
+Lowering maps the vocabulary to <code>IrType</code> in one place (<code>Lowerer.IrTypeOf</code>).
+Symbols are the binder's throughout.</p>
+<p><strong>The checker's implementation</strong> (done: <a href="12a-checker-backed-seam.html">12a</a>) is an adapter, <code>CheckerTypes : ITypeSeam</code>, over the ported checker.
+It calls the entry points above and translates each checker <code>Type</code> into the vocabulary: the intrinsic number, boolean, string and void types to <code>TsPrimitive</code>; an object type whose symbol is a class to <code>TsClass</code>; <code>typeof C</code> to <code>TsClassObject</code>; an anonymous object type with one call signature and no properties to <code>TsFunction</code>; anything else to <code>TsUnsupported(checker.typeToString(type))</code>.
+<code>CheckSourceFile</code> reports the checker's diagnostics.
+The swap is one line in <code>TypeScriptCompiler</code>; lowering does not change.
+The vocabulary grows as lowering learns each kind (unions, arrays, generics, promises: the backend already has their IR).</p>
+<p><code>StubTypes(.Expressions, .Check).cs</code> implement the seam today with the slices' rules: types from annotations and, for a variable, its initializer; a function expression's parameters and return type from the function type its context expects; no return-type inference from a block body; classes related by inheritance, function types by equality.
+It reports the slices' type errors with the wording the tests pinned.
+What it cannot type it answers as <code>TsUnsupported</code> and reports nothing about, so that the profile check or lowering refuses the construct with the right words, not the stub with the wrong ones.</p>
+</section>
+<section id="MVC1FZ3YAV" data-kind="section">
+<h2>3. Where refusals live</h2>
+<table>
+<thead>
+<tr><th>Kind</th><th>Where</th><th>Wording</th></tr>
+</thead>
+<tbody>
+<tr><td>A shape the AST adapter does not build</td><td><code>TypeScriptCompiler</code>, from <code>UnsupportedSyntaxException</code></td><td>"does not support this syntax: The AST adapter does not build …"</td></tr>
+<tr><td>TypeScript's errors (names, assignability, arity, members, access, overrides, use before declaration)</td><td>the seam (<code>StubTypes</code>, then the checker)</td><td>TypeScript's</td></tr>
+<tr><td>The profile (03): boolean conditions and operands of <code>!</code>, <code>&amp;&amp;</code>, <code>||</code>; no <code>==</code>/<code>!=</code>; <code>+</code> joins a string only with a primitive; no <code>any</code>, <code>for…in</code>, <code>delete</code>, <code>arguments</code></td><td><code>Lowering/ProfileCheck.cs</code>, a pass over the AST that asks the seam for types</td><td>the profile's rule, without "yet"</td></tr>
+<tr><td>What lowering cannot represent yet</td><td><code>Lowerer*.cs</code></td><td>"The new TypeScript compiler does not support … yet."</td></tr>
+</tbody>
+</table>
+<p>The profile check is a pass of its own so that it applies unchanged when the checker replaces the stub, and so that lowering can assume, for example, that every condition is a boolean.</p>
+</section>
+<section id="GTH7ZAXGB9" data-kind="section">
+<h2>4. Names, captures and cells</h2>
+<ul>
+<li><strong>Names.</strong>
+Every identifier lowering reads, writes or calls goes through <code>GetSymbolAtLocation</code>: the stub resolves it with the ported <code>NameResolver</code> over the binder's locals (a script's top-level declarations are its globals, beside the library's <code>console</code>).
+Members resolve through the class's <code>Members</code> table and its bases.
+The hand-rolled scope stack and the by-name function and class tables are gone; a shadowing declaration is simply another symbol, so blocks need no scopes of their own.</li>
+<li><strong>Bindings</strong> are keyed by symbol (<code>FunctionScope.bindings</code>).
+A function's own binding is a local; a closure's capture is a field of its environment, filled when the closure is created.</li>
+<li><strong>Cells.</strong>
+A variable or parameter gets a cell when some reference to its symbol occurs in a function other than the one declaring it (<code>FindCapturedSymbols</code>).
+This is exact; the old rule matched names, so a closure's own parameter could put an outer binding in a cell.</li>
+<li><strong>Per-iteration bindings.</strong>
+A <code>let</code> in a <code>for</code> head whose symbol has a cell gets a fresh cell before each step (CMP-SHARE-003(2)).</li>
+<li><strong><code>this</code></strong> is not a symbol: a method's or constructor's receiver, which a closure captures by value.
+Lowering finds it through the scope chain; the seam has already refused <code>this</code> where upstream's <code>getThisContainer</code> does not give a class instance (a function expression, for example).</li>
+<li><strong>Use before declaration.</strong>
+The seam reports TypeScript's rule (a <code>let</code>, <code>const</code> or class referenced before its declaration outside a deferred function).
+Lowering refuses the deferred case it cannot represent: a closure created before the binding it captures exists.</li>
+</ul>
+</section>
+<section id="TJJAY4GM93" data-kind="section">
+<h2>5. Behaviour that changed</h2>
+<p>All slice tests pass unchanged.
+The move fixed three silent miscompilations of the old lowering, now refused:</p>
+<ul>
+<li>a comma in a <code>for</code> head's initializer or step kept only its first operand;</li>
+<li><code>++</code> on a string field joined <code>"1"</code> instead of being refused;</li>
+<li><code>this</code> in a function expression inside a method took the method's receiver.</li>
+</ul>
+<p>Newly refused, as TypeScript refuses them: redeclared <code>let</code>/<code>const</code> and duplicate parameters (the binder), a class used or extended before its declaration, generics and optional chaining (explicitly, rather than by accident), <code>any</code>, <code>for…in</code>, <code>delete</code>, <code>arguments</code>.</p>
+<p>Newly accepted: a closure that calls itself through an unannotated binding whose type does not depend on its body; <code>super</code> in an arrow function; empty class elements; parenthesized types; names spelled like contextual keywords (<code>get</code>, <code>set</code>, <code>of</code>, <code>type</code>, <code>async</code>).</p>
+<p>Wording that changed (no test pinned any of it):</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Was</th><th>Now</th></tr>
+</thead>
+<tbody>
+<tr><td><code>let x = x + 1</code>; a read before a <code>let</code></td><td>Cannot find name 'x'.</td><td>Block-scoped variable 'x' used before its declaration.</td></tr>
+<tr><td><code>f = …</code> for a function <code>f</code></td><td>Cannot find name 'f'.</td><td>Cannot assign to 'f' because it is a function.</td></tr>
+<tr><td>a class or <code>console</code> used as a value</td><td>Cannot find name …</td><td>does not support a class used as a value / 'console' other than in console.log(...)</td></tr>
+<tr><td><code>class A extends f</code> for a function <code>f</code></td><td>Cannot find name 'f'.</td><td>does not support this heritage clause (…)</td></tr>
+<tr><td><code>export const …</code>, <code>export function …</code></td><td>this statement (ExportDeclaration)</td><td>the modifier 'export'</td></tr>
+<tr><td>a shape the adapter refuses</td><td>this statement (NamespaceDeclaration)</td><td>does not support this syntax: The AST adapter does not build …</td></tr>
+<tr><td>an anonymous function's return</td><td>Function '&lt;&gt;closureN' lacks … / returns a value …</td><td>Function lacks … / This function returns a value …</td></tr>
+<tr><td>two classes of one name</td><td>Duplicate identifier, at the second</td><td>the binder's Duplicate identifier, at both</td></tr>
+<tr><td>any refused statement</td><td>this statement (<em>grammar rule</em>)</td><td>this statement (<em>AST kind</em>), e.g. LabeledStatement</td></tr>
+</tbody>
+</table>
+</section>
+<section id="KSQJWTE55S" data-kind="section">
+<h2>6. Deferred</h2>
+<ul>
+<li>The checker-backed seam (<code>CheckerTypes</code>), when the checker lands; diagnostics then take TypeScript's codes.
+Done in <a href="12a-checker-backed-seam.html">12a</a>.</li>
+<li>Lowering to the backend's exceptions, unions, async and generics IR: each needs its kinds in the vocabulary and a lowering file beside the present ones (statements for <code>try</code>/<code>throw</code>, expressions for narrowing and <code>await</code>, functions for type parameters).</li>
+<li>Module-level state used inside functions (P-5): still refused ("using the script variable … inside a function").</li>
+<li>A class used before its declaration <em>at run time</em> (a function called before the class statement runs): JavaScript throws; this compiler treats classes as static.
+TypeScript does not report it either.</li>
+<li>Static members, accessors, parameter properties, optional and default parameters, object and array literals, template literals, <code>switch</code>, <code>do</code>, <code>for…of</code>, labels: refused as before.</li>
+</ul>
+</section>
+</article>

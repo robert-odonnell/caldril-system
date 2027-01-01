@@ -1,0 +1,1476 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Bringing the TypeScript work's features into Caldril: a proposal</title>
+<article id="J35CK6FV1D" data-kind="log">
+<h1>Bringing the TypeScript work's features into Caldril: a proposal</h1>
+<blockquote>
+<p><strong>Status: a proposal, not decided.</strong>
+It was written on 2026-11-29 for Phase D, and none of its questions has been answered.
+The evidence beside it is stored with a <code>.caldril.txt</code> extension, so that the repository's <code>.caldril</code> scanners (documentation and conformance checks, the indexer) do not read it: <code>samples/x.caldril</code> in the text below is <code>samples/x.caldril.txt</code> here.
+The grammar sketches are <code>grammar/Caldril.proposed.diff</code> and <code>grammar/Caldril.later.diff</code>, against <code>components/caldril-compiler/grammar/Caldril.ebnf</code> at <code>2db40232</code>.</p>
+</blockquote>
+<p>Prepared 2026-11-29 against <code>ts-phase3</code> at 2db40232.
+Nothing in any repository was changed.
+This is preparation for work that starts after the branch merges.</p>
+<p><strong>How to read it.</strong>
+Section 1 is the one-page summary.
+Section 2 records where Caldril's grammar and its specification disagree today, and three rules of today's Caldril that are written nowhere.
+Section 3 has one entry per candidate, each with the same six headings.
+Section 4 is the sequence, section 5 the questions for the owner, section 6 the evidence.</p>
+<p><strong>What was checked, and how.</strong></p>
+<ul>
+<li>"Caldril today" comes from reading <code>components/caldril-compiler/grammar/Caldril.ebnf</code> and <code>spec/10-language/</code> in full, and from compiling 69 small programs with <code>bin/caldril-compile</code> and running some with <code>bin/caldril-run</code> (<code>probes/</code> beside this file).
+Where a statement rests on a probe, the probe is named.</li>
+<li>Every EBNF sketch below was applied to a copy of <code>Caldril.ebnf</code> and run through rdpg itself, with the repository's parser inspector (<code>rdpg/tools/RdpgParserInspector</code>, the built binary, so nothing in the clone was rebuilt):
+<ul>
+<li>the changed grammar compiles with <strong>zero rdpg diagnostics</strong>;</li>
+<li>seven sample programs in the proposed syntax parse cleanly (<code>samples/</code>), and none of them parses under today's grammar;</li>
+<li>all 87 Caldril sources in <code>std/</code>, <code>examples/</code>, <code>components/caldril-vm/tests/</code> and the index fixtures keep exactly the verdict they have today (86 pass; <code>broken.caldril</code>, meant to fail, still fails).</li>
+</ul>
+</li>
+<li>That check covers parsing only.
+It does not cover the syntax normalizer, which must learn each new node, or the Caldril sources that C# tests hold as strings.</li>
+<li>Statements about what the VM supports come from the decision records and the files named.
+I read the records; I did not re-run the VM's own tests.</li>
+</ul>
+<p><strong>No proposal needs a new RDPG capability.</strong>
+Every form below is expressed with what rdpg has today: <code>@soft</code> tokens, <code>@guard</code> with <code>@sequence</code> and <code>@try</code>, <code>@split(angle)</code> and <code>@ll(k)</code>.</p>
+<p>Sizes are rough, for one stream: <strong>S</strong> a few days, <strong>M</strong> one to two weeks, <strong>L</strong> several weeks.</p>
+<hr>
+<section id="QTZ8B33NNB" data-kind="section">
+<h2>1. Summary</h2>
+<section id="H65825NM9G" data-kind="section">
+<h3>Adopt, in this order</h3>
+<table>
+<thead>
+<tr><th>#</th><th>Feature</th><th>Proposed Caldril form</th><th>Size</th><th>When</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Shared bindings (reference capture)</td><td><code>let ref mut total = 0;</code></td><td>S</td><td>Before step 2</td></tr>
+<tr><td>2</td><td><code>never</code> as a bottom type; switches that end a function; switching on a union</td><td><code>let x: i32 = fail();</code> and <code>case is Circle:</code></td><td>S to M</td><td>Before step 2</td></tr>
+<tr><td>3</td><td>Namespaces as qualifiers (module objects, members only)</td><td><code>Std.NodePath.dirname(p)</code> and <code>using Path = Std.NodePath;</code></td><td>S</td><td>Before step 2</td></tr>
+<tr><td>4</td><td>Patterns: nested tuples, records, <code>foreach</code> heads</td><td><code>let { x, y } = point;</code> and <code>foreach ([name, value] in pairs)</code></td><td>S to M</td><td>Before step 2</td></tr>
+<tr><td>5</td><td>Spread in array literals, and <code>??=</code></td><td><code>[0, ...xs, 3]</code> and <code>cache ??= build();</code></td><td>S</td><td>Before step 2</td></tr>
+<tr><td>6</td><td>Function values: one instantiation, a bound method, <code>ref</code> lambda parameters, local functions</td><td><code>id&lt;i32&gt;</code>, <code>counter.add</code>, <code>fn(ref mut x: i32)</code>, <code>fn helper(...) { }</code> in a block</td><td>M</td><td>Before step 2</td></tr>
+<tr><td>7</td><td>Base calls</td><td><code>constructor(n: i32) : base(n) { }</code> and <code>base.m()</code></td><td>S to M</td><td>Before step 2</td></tr>
+<tr><td>8</td><td>Generic constraints</td><td><code>fn total&lt;T: Shape &amp; Named&gt;(xs: T[])</code></td><td>M to L</td><td>With step 2</td></tr>
+<tr><td>9</td><td>Generic records and generic type aliases</td><td><code>record Box&lt;T&gt;(value: T);</code> and <code>type Row&lt;T&gt; = [string, T];</code></td><td>M</td><td>With step 2</td></tr>
+<tr><td>10</td><td>Generic base classes</td><td><code>class Leaf&lt;T&gt; : Node&lt;T&gt;</code> and <code>class Numbers : Box&lt;i32&gt;</code></td><td>M</td><td>After step 2</td></tr>
+<tr><td>11</td><td>Virtual generic methods</td><td><code>virtual fn pick&lt;U&gt;(a: U, b: U) -&gt; U</code></td><td>S to M</td><td>After step 2</td></tr>
+<tr><td>12</td><td>A wider type-argument envelope, and <code>void</code> as a unit type argument</td><td><code>List&lt;fn(i32) -&gt; i32&gt;</code>, <code>Task&lt;void&gt;</code></td><td>M to L</td><td>After step 2</td></tr>
+<tr><td>13</td><td>Module state</td><td><code>let mut hits: i32 = 0;</code> at namespace level, <code>static mut</code> in a class</td><td>M</td><td>After step 2</td></tr>
+</tbody>
+</table>
+<p>"Step 2" is the owner's planned reorganization of the Caldril compiler onto <code>Caldril.Backend</code>.
+Items 1 to 7 are written at or above HIR, so step 2 does not redo them.
+Items 10, 11 and 13 need RMOD sections that only <code>Caldril.Backend</code> emits today, so they are far cheaper after it.</p>
+</section>
+<section id="2AHD1QRP4Z" data-kind="section">
+<h3>Adopt later</h3>
+<table>
+<thead>
+<tr><th>Feature</th><th>Proposed form</th><th>Why later</th></tr>
+</thead>
+<tbody>
+<tr><td>Interface inheritance</td><td><code>interface Solid : Shape, Named { }</code></td><td>Small, and nothing waits on it</td></tr>
+<tr><td>Abstract classes and methods</td><td><code>abstract class Shape { abstract fn area() -&gt; f64; }</code></td><td>Useful once base calls exist</td></tr>
+<tr><td>Labelled <code>break</code> and <code>continue</code></td><td><code>outer: foreach (...) { break outer; }</code></td><td>Small, low demand</td></tr>
+<tr><td>Read-only array views</td><td><code>fn sum(xs: const f64[])</code></td><td>A type-system design of its own</td></tr>
+<tr><td>Generic structs</td><td><code>struct Pair&lt;T&gt;(a: T, b: T);</code></td><td>Layout by value over a type parameter</td></tr>
+<tr><td>A test against any instantiation</td><td><code>x is Box&lt;_&gt;</code></td><td>VM support exists; little demand</td></tr>
+</tbody>
+</table>
+</section>
+<section id="PX7C5CKPMZ" data-kind="section">
+<h3>Reject</h3>
+<p>Accessors, optional methods, structural object types, overloads, function values that drop arguments, polymorphic function values, generic enums, array destructuring with rest or defaults, namespaces and classes as first-class values, <code>&amp;&amp;=</code> and <code>||=</code>, and type-level computation (<code>keyof</code>, mapped, conditional and intersection types).
+Section 3.3 gives the reason for each.</p>
+</section>
+<section id="4REC7GHG9M" data-kind="section">
+<h3>Already in Caldril under another spelling</h3>
+<table>
+<thead>
+<tr><th>TypeScript work</th><th>Caldril already has</th></tr>
+</thead>
+<tbody>
+<tr><td>Record update by spread</td><td><code>{ ...point, y = 9.0 }</code> (<code>LANG-EXPR-017(4)</code>), for records and classes</td></tr>
+<tr><td>Optional members</td><td>A nullable field left out of a record literal is <code>null</code> (<code>LANG-EXPR-017(3)</code>)</td></tr>
+<tr><td>Tagged unions</td><td>A union of records tested with <code>is</code>, narrowed on both branches (<code>LANG-EXPR-018</code>)</td></tr>
+<tr><td>Default and rest parameters, spread arguments</td><td><code>LANG-DECL-010</code>, <code>LANG-FUNC-010(4)</code></td></tr>
+<tr><td>Template literals, <code>?.</code>, <code>??</code>, <code>!</code>, <code>satisfies</code></td><td><code>LANG-EXPR-013</code>, <code>-015</code>, <code>-016</code>, <code>-019</code></td></tr>
+<tr><td>Reference capture</td><td>A one-field class captured by value; <code>let ref mut</code> is that, written by the compiler</td></tr>
+</tbody>
+</table>
+</section>
+<section id="QVCYAAD625" data-kind="section">
+<h3>The three findings that matter most</h3>
+<ol>
+<li><strong>A base class's constructor never runs</strong> when a derived class is constructed, and no syntax can call it (probe <code>s01</code>).
+No specification rule says so.</li>
+<li><strong>A closure that assigns a captured <code>let mut</code> writes its own private copy</strong>, which persists between its calls; the outer variable is unchanged, and there is no diagnostic (probes <code>p02</code>, <code>u02</code>).
+The language chapter does not state it.</li>
+<li><strong>A namespace cannot qualify a function</strong> in an expression: <code>Std.NodePath.dirname("a/b")</code> is "Unknown type 'Std'" (probe <code>q05</code>).
+So two imported namespaces that export the same function name cannot be told apart.</li>
+</ol>
+<hr>
+</section>
+</section>
+<section id="99RYRMC6CS" data-kind="section">
+<h2>2. Caldril today: grammar against specification</h2>
+<section id="BB9RQF2HWM" data-kind="section">
+<h3>2.1 Where they disagree</h3>
+<table>
+<thead>
+<tr><th>#</th><th>Grammar (<code>Caldril.ebnf</code>)</th><th>Specification</th><th>Kind</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>Declaration</code> has <code>"const", ConstantBody</code> (line 249), and <code>export const</code> compiles (probe <code>u01</code>)</td><td><code>LANG-DECL-001(3)</code> lists the forms without <code>const</code>; <code>LANG-MOD-007(1)</code> likewise; the chapter's diagram omits it. Only <code>CMP-TYPE-CHECK-017</code> describes module constants</td><td>Spec omits a form</td></tr>
+<tr><td>2</td><td><code>Declaration</code> has <code>NativeContract, "interface", NativeInterfaceBody</code> (line 245)</td><td><code>LANG-DECL-001(3)</code> omits native interfaces (chapter 13 covers them)</td><td>Spec omits a form</td></tr>
+<tr><td>3</td><td><code>Atom</code> includes <code>RecordLiteral</code> and <code>InterpolatedString</code></td><td><code>LANG-EXPR-001(1)</code> lists the atoms without either</td><td>Spec list is stale</td></tr>
+<tr><td>4</td><td><code>TypePrimary</code> includes <code>$StringLiteral</code> and <code>"[", TypeList, "]"</code></td><td><code>LANG-TYPE-001(1)</code> names four primaries and omits the quoted string; the chapter's diagram omits tuples and strings too</td><td>Spec list is stale</td></tr>
+<tr><td>5</td><td>Token groups <code>ContextualNative</code> (<code>native</code>), and <code>satisfies</code> in <code>ContextualCast</code></td><td><code>LANG-GRAM-003(1)</code> lists neither</td><td>Concordance is stale</td></tr>
+<tr><td>6</td><td>Productions <code>ConstantBody</code>, <code>NativeContract</code>, <code>NativeInterfaceBody</code>, <code>NativeInterfaceMember</code>, <code>NativeArgument</code>, <code>NativeArgumentValue</code>, <code>InterpolatedString</code>, <code>MutModifier</code></td><td>The concordance (<code>LANG-GRAM-005</code> to <code>-008</code>) maps none of them, against <code>LANG-GRAM-001(2)</code> ("No production is left unmapped"). It also says chapters "01 through 10"; chapters 13 and 14 exist</td><td>Concordance is stale</td></tr>
+<tr><td>7</td><td><code>"::": ColonColon</code> is declared (line 157)</td><td>No production uses it, and no rule mentions it</td><td>Unused token</td></tr>
+<tr><td>8</td><td><code>LambdaParam = $Identifier, [ ":", Type ]</code> has no <code>ref</code></td><td><code>LANG-TYPE-005(1)</code> gives function types <code>ref</code> and <code>ref mut</code> parameters. No lambda can have such a type; only a named function can (probes <code>p12</code>, <code>t02</code>)</td><td>A gap, not a contradiction</td></tr>
+<tr><td>9</td><td><code>RecordLiteral</code> allows a trailing comma; <code>ObjectInitializer</code> does not</td><td><code>LANG-EXPR-009</code> and <code>-017</code> describe each correctly</td><td>Inconsistent within the grammar</td></tr>
+</tbody>
+</table>
+</section>
+<section id="S3ED3B99BY" data-kind="section">
+<h3>2.2 Rules of today's Caldril that are written nowhere</h3>
+<p>These were found by running programs.
+Under the owner's rule against hidden rules, each should be written into the specification whether or not anything below is adopted.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Observed</th><th>Probe</th><th>What the specification says</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Constructing a derived class runs the base's field initializers but never the base's constructor</td><td><code>s01</code> prints 11: both <code>new B().n</code> and <code>new C().n</code> are the initializer's 1, never the constructor's 7</td><td><code>LANG-EXPR-008(2)</code> speaks only of "the class's own declared default-value field initializers" and "the constructor"</td></tr>
+<tr><td>2</td><td>A lambda captures a <code>let mut</code> by value when it is created. An assignment to it inside the lambda writes the closure's own copy, which persists across calls</td><td><code>p01</code> returns 1; <code>u02</code> returns 50</td><td><code>LANG-FUNC-004(2)</code> says a lambda "captures any outer local or parameter it references implicitly". It never says by value. <code>CMP-SHARE-001(2)</code> claims <code>LANG-FUNC-004</code> states it</td></tr>
+<tr><td>3</td><td>A <code>switch</code> whose every section returns, with a <code>default</code>, still counts as able to complete: "Function 'main' can reach its end without returning a value"</td><td><code>t04</code></td><td><code>LANG-STMT-005</code> says nothing about whether a switch completes</td></tr>
+</tbody>
+</table>
+<hr>
+</section>
+</section>
+<section id="Q5HKGE8J0G" data-kind="section">
+<h2>3. Candidates</h2>
+<p>Each entry: <strong>Caldril today</strong>, <strong>What the TS work built</strong>, <strong>Proposed Caldril form</strong>, <strong>Semantics and safety</strong>, <strong>Cost and risk</strong>, <strong>Recommendation</strong>.</p>
+<p>Paths under "What the TS work built" are relative to <code>components/caldril-compiler/src/csharp/</code> unless they start with <code>engineering/</code>, <code>spec/</code> or <code>components/caldril-vm/</code>.
+Notes are in <code>engineering/typescript-evolution/phase-3/</code>.</p>
+<section id="D7EWX756ZG" data-kind="section">
+<h3>3.1 Adopt</h3>
+<section id="R0H1MHTDNR" data-kind="section">
+<h4>C1. Shared bindings: <code>let ref mut</code></h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>VariableHead = "let", [ MutModifier ], ( $Identifier | TuplePattern ), [ ":", Type ] | …</code>.</li>
+<li><code>LANG-FUNC-004(2)</code>: "a lambda captures any outer local or parameter it references implicitly, with no declared capture list."</li>
+<li><code>CMP-SHARE-001(2)</code>: "Reference capture is set by a frontend.
+The Caldril frontend never sets it, so Caldril source has value capture everywhere … No Caldril syntax expresses it."</li>
+<li><code>let ref mut r = a;</code> is a parse error today (probe <code>p25</code>).</li>
+<li>Under another spelling: a class with one <code>mut</code> field, captured by value, is a shared location.</li>
+</ul>
+<p><strong>What the TS work built.</strong>
+All of it, in Caldril's own pipeline.</p>
+<ul>
+<li>The study: <code>engineering/typescript-evolution/phase-2-capture-study/README.html</code>.
+Its section 1 names the mode <code>let ref mut x</code>, "internal mode only".</li>
+<li>The specification: <code>spec/40-compiler/22-shared-bindings.html</code> (<code>CMP-SHARE-001</code> to <code>-008</code>).</li>
+<li>The code: <code>DeclarationFlags.ReferenceCapture</code> in <code>Caldril.Compiler.Semantics/Binding/BindingModel.cs</code>; the analysis in <code>Caldril.Compiler.Semantics/Hir/SharedBindingAnalyzer.cs</code>; generic and struct cells.</li>
+<li>The Caldril normalizer already carries the flag, for tests only: <code>Caldril.Compiler.Syntax/Tree/SyntaxNormalizer.Statements.cs:196</code>, through <code>ReferenceCaptureTestScope</code>.</li>
+<li>The emitter marks a module as requiring relocating stores whenever it holds a cell layout (<code>Caldril.Compiler.Emit/RmodV6Emitter.cs:373</code>).</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">let ref mut total = 0;
+let add = fn(n: i32) -&gt; void { total = total + n; };
+add(2);            // total is 2: the owner and the closure share one location</code></pre>
+<pre><code data-lang="ebnf">VariableHead
+  = "let", ( "ref", MutModifier, $Identifier | [ MutModifier ], Pattern ), [ ":", Type ]
+  | "const", Pattern, [ ":", Type ]
+  | "token", $Identifier, [ ":", Type ]
+  ;</code></pre>
+<p><code>ref</code> is already a keyword, so <code>let ref</code> cannot be confused with a name.
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>The rules are <code>CMP-SHARE-002</code> to <code>-007</code>, unchanged: one location per execution of the declaration, shared by the declaring function and every closure.</li>
+<li><strong>It never aliases.</strong>
+<code>let ref mut r = a;</code> copies <code>a</code>'s value into a new location.
+The <code>ref</code> describes how closures capture <code>r</code>, not what <code>r</code> is initialized from.
+Caldril keeps references second-class (parameters only), so a borrow never outlives a call.</li>
+<li>Refused, each with its own diagnostic:
+<ul>
+<li><code>let ref x</code> without <code>mut</code>: an immutable binding has one value for every reader, so the mode would do nothing (<code>CMP-SHARE-001(1)</code>).</li>
+<li>A pattern: <code>let ref mut [a, b]</code>.
+One name per declaration.</li>
+<li>A declaration without an initializer.
+<code>CMP-SHARE-003(5)</code>'s zero-value read then cannot arise from Caldril source.</li>
+<li>A struct with a 64-bit field, and passing a shared struct binding by reference (<code>CMP-SHARE-004(4)</code>, already built).</li>
+</ul>
+</li>
+<li>In a <code>for</code> head, the binding is one location for the whole loop.
+Caldril does not set the per-iteration mark (<code>CMP-SHARE-001(3)</code>); that was TypeScript's rule.</li>
+<li><strong>Isolation.</strong>
+A cell never crosses an isolate; its transfer is refused (<code>VM-RELOC-008(2)</code>).
+The compiler should also refuse, where it can see it, a closure that captures a shared binding and is passed to an isolate spawn.</li>
+<li><strong>Stores.</strong>
+A module with a cell requires relocating stores, and that policy is per isolate (<code>VM-RELOC-001</code>).
+<code>VM-RELOC-001(3)</code> says "A program compiled from Caldril source never declares the requirement". This proposal ends that.
+See question 1.</li>
+<li><strong>Nullability</strong> is per use as always: <code>let ref mut name: string? = null;</code> is a cell holding a nullable string.</li>
+<li><strong>Companion diagnostic.</strong>
+With a way to ask for sharing, an assignment inside a closure to a captured plain <code>let mut</code> should become an error: "this assigns the closure's own copy of 'total'; declare it <code>let ref mut</code> to share it, or copy it into a local of the closure". Today it compiles and silently diverges (section 2.2, row 2).
+This refuses programs that compile now.
+See question 3.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S.</p>
+<ul>
+<li>Grammar: one production.
+Normalizer: set the flag from syntax where the test scope sets it now.</li>
+<li>Specification: <code>LANG-STMT</code> (a new rule), <code>LANG-FUNC-004</code> (state value capture, then the mode), <code>CMP-SHARE-001(2)</code> and <code>(5)</code>, <code>CMP-SHARE-008</code>, <code>VM-RELOC-001(3)</code>.</li>
+<li>Conformance: the existing tests in <code>components/caldril-compiler/tests/Caldril.Compiler.Tests/Driver/SharedBindingTests.cs</code> move from the test scope to real syntax.</li>
+<li>Risk: the store policy (question 1).
+Nothing else is new.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt, first.
+The whole mechanism exists and is specified; only the spelling is missing.</p>
+</section>
+<section id="PAQPS2723J" data-kind="section">
+<h4>C2. <code>never</code> as a bottom type, switches that end a function, and switching on a union</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li><code>LANG-FUNC-011(1)</code>: "<code>void</code> and <code>never</code> are legal only as a callable's return type".</li>
+<li>A call of a <code>-&gt; never</code> function already ends control flow (probe <code>r01</code> compiles), and a <code>-&gt; never</code> function whose body can complete is refused (probe <code>v01</code>).</li>
+<li>But a <code>never</code> expression is not a value: <code>let x: i32 = fail();</code> is "A local initializer must produce a value" (probe <code>p29</code>).</li>
+<li>Grammar: <code>SwitchLabel = "case", Expr, ":" | "default", ":"</code>.</li>
+<li>No switch is ever complete: not over every enum member (probe <code>p09</code>, "Not every path returns a value"), not over every string choice (<code>r03</code>), not even with a <code>default</code> (<code>t04</code>).</li>
+<li>An <code>if</code>/<code>else if</code> chain that tests every alternative of a union is not complete either (<code>p30</code>).</li>
+<li>An enum is closed: there is no conversion between an enum and <code>i32</code> in either direction (probes <code>r02</code>, <code>r11</code>), so an enum value is always one of its members.</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Note 52 (<code>52-never.html</code>), and the profile's section 3: "An expression of type <code>never</code> is evaluated for its effect.
+Control cannot continue past it, so it can appear wherever a value is required.
+Lowering ends that path with a hard <code>FellOffEnd</code> trap".</li>
+<li>Profile section 9: "A <code>switch</code> that covers every member ends its function".</li>
+<li>Backend: <code>IrExpression.Trap</code> and <code>IrStatement.Trap</code> in <code>Caldril.Backend/Ir/ExecutableProgram.cs</code>; the lowering in <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.ControlFlow.cs</code>.
+No opcode was added.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong>
+Three parts.</p>
+<pre><code data-lang="caldril">let limit: i32 = config.limit ?? fail("no limit");   // (a) never where a value is required
+
+fn code(c: Color) -&gt; i32 {                            // (b) a complete switch ends the function
+  switch (c) { case Color.Red: return 1; case Color.Green: return 2; }
+}
+
+fn area(s: Circle | Rect) -&gt; f64 {                    // (c) switching on a union
+  switch (s) {
+    case is Circle: return s.r * s.r;
+    case is Rect:   return s.w * s.h;
+  }
+}</code></pre>
+<pre><code data-lang="ebnf">SwitchLabel
+  = "case", ( "is", Type | Expr ), ":"
+  | "default", ":"
+  ;</code></pre>
+<p><code>is</code> is a keyword that cannot begin an expression, so the choice is one token.
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>
+<p>(a) An expression of type <code>never</code> is assignable to every type.
+It is evaluated once, for its effects, and the code after it is unreachable.
+If it ever completes, the program takes a hard <code>FellOffEnd</code> trap.
+<code>never</code> stays illegal as the type of a local, parameter, field, element or type argument: TypeScript's placeholder slots are not adopted.
+In <code>c ? x : fail()</code> and <code>x ?? fail()</code> only the selected operand runs, and the <code>never</code> operand adds nothing to the result type.</p>
+</li>
+<li>
+<p>(b) A switch cannot complete when all of these hold:</p>
+<ul>
+<li>it has a <code>default</code>, or it is exhaustive;</li>
+<li>no <code>break</code> targets it;</li>
+<li>its last section cannot complete.</li>
+</ul>
+<p>It is exhaustive when its labels cover every member of an enum, every choice of a string-choice type, both <code>bool</code> values, or (with <code>case is</code>) every alternative of a union.
+The compiler emits a <code>FellOffEnd</code> trap as the implicit default.
+For these types that trap is unreachable, because a value of the type is always one of its members.</p>
+</li>
+<li>
+<p>(c) <code>case is T</code> tests as <code>x is T</code> does (<code>LANG-TYPE-008</code>).
+When the switch value is a name that <code>LANG-EXPR-018(3)</code> allows to narrow (an immutable local or a by-value parameter), reads of it in the section have type <code>T</code>. Otherwise the label only tests.</p>
+</li>
+<li>
+<p><strong>Fallthrough.</strong>
+Caldril sections fall through (<code>LANG-STMT-005(2)</code>).
+Falling into a <code>case is</code> section is refused: the narrowed type would not hold there.
+Several <code>case is</code> labels on one section narrow to the union of their types.</p>
+</li>
+<li>
+<p>Duplicate <code>case is</code> labels of one type are a diagnostic, unlike duplicate constants, which <code>LANG-STMT-005(4)</code> leaves silent.</p>
+</li>
+<li>
+<p>This is additive: every program that compiles today still does.
+Whether a switch over a closed type <strong>without</strong> a <code>default</code> should be required to be exhaustive is a separate, stricter rule.
+See question 6.</p>
+</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S to M.</p>
+<ul>
+<li>Grammar: one production.
+Type checker: <code>never</code> in assignability and in joins; the label form.</li>
+<li>Flow analysis: switch completion (the larger part).
+Lowering: a trap where code is unreachable.
+The prelude already declares the intrinsic for a hard trap, <code>@trap_raise</code>.</li>
+<li>Specification: <code>LANG-FUNC-011</code>, <code>LANG-STMT-005</code> (new clauses), <code>LANG-EXPR-018</code> (switch), <code>LANG-TYPE-002</code>.</li>
+<li>Risk: low.
+The completion rule must count <code>break</code> and fallthrough exactly.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt.
+It removes dead <code>return</code> statements that exist only to satisfy the checker, and makes a missing case visible.</p>
+</section>
+<section id="M1GK32R74H" data-kind="section">
+<h4>C3. Namespaces as qualifiers: the module objects, read through their members</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>UsingDecl = "using", DirectiveQualifiedIdent, ";"</code>.</li>
+<li><code>LANG-MOD-004(1)</code>: "A <code>using</code> directive imports one namespace path, making the names another module exports under that namespace reachable unqualified in the importing file only".</li>
+<li><code>LANG-MOD-006(1)</code>: an ambiguous <code>using</code> "is reported as an ambiguous identifier".</li>
+<li>A type can be qualified: <code>new Std.List&lt;i32&gt;()</code> compiles without a <code>using</code> (probe <code>q04</code>).</li>
+<li>A function cannot: <code>Std.NodePath.dirname("a/b")</code> is "Unknown type 'Std'" (probe <code>q05</code>).
+The receiver of a member access must be a value or a type.</li>
+<li>An error code can be qualified (<code>LANG-TRAP-010(1)</code>).
+So types and codes have qualified names and functions and constants do not.</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Owner items 54 and 56 (<code>14-owner-decisions-2026-11-26.html</code>): "A module object is read through its members only, for now … Making module objects first-class later is additive", and "Caldril modules get module objects now".</li>
+<li>Note 27, section 5.7: "A Caldril module has no state, so its module object is a compile-time view and nothing at run time … A namespace's child namespaces are members too". TypeScript reads <code>std.Std.SourceArray.slice</code>.</li>
+<li>Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Caldril.cs</code> and <code>Lowerer.Modules.cs</code>.
+Everything is resolved at compile time; a function member is a <code>CALL_IMPORT</code>.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">using Path = Std.NodePath;          // a name for a namespace
+
+let a = Std.NodePath.dirname(p);    // a namespace qualifies a function or a constant
+let b = Path.dirname(p);            // so does its alias</code></pre>
+<pre><code data-lang="ebnf">UsingDecl  = "using", [ UsingAlias ], DirectiveQualifiedIdent, ";" ;
+UsingAlias @guard { @sequence($Identifier, "=") } = $Identifier, "=" ;</code></pre>
+<p>Qualified access in an expression needs no grammar change: it is the existing <code>MemberSuffix</code> chain, resolved by the binder.
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>
+<p>A namespace, or an alias of one, is read through its members only: <code>N.f(args)</code>, <code>N.Constant</code>, <code>N.Type</code>, <code>N.M.f(args)</code> and <code>throw N.Code</code>.
+It resolves at compile time and costs nothing at run time.</p>
+</li>
+<li>
+<p>A namespace is not a value.
+Storing, passing or returning one is a diagnostic: "the namespace 'Path' is read through its members only; it is not a value".</p>
+</li>
+<li>
+<p>Resolution order for the first segment of <code>a.b.c</code>, written out so that it is not a hidden rule:</p>
+<ol>
+<li>a local, parameter or field;</li>
+<li>a type;</li>
+<li>a <code>using</code> alias;</li>
+<li>a namespace of this module or of a referenced module.</li>
+</ol>
+<p>A name that is both a value or type and a namespace keeps its present meaning, so no program changes.
+A namespace segment that matches more than one module is the existing ambiguity error (<code>LANG-MOD-006</code>).</p>
+</li>
+<li>
+<p><code>using Path = Std.NodePath;</code> imports nothing unqualified.
+It only names the namespace, in that file.
+An alias that collides with a type or another alias is a diagnostic.</p>
+</li>
+<li>
+<p>Visibility is unchanged: a qualified name reaches only what <code>export</code> exposes (<code>LANG-MOD-007</code>).</p>
+</li>
+<li>
+<p>No authority moves: a qualified call is the same import a <code>using</code> would have reached.</p>
+</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S.</p>
+<ul>
+<li>Grammar: one production and one guarded rule.
+Binder: namespace receivers in member access, and the alias table.
+No MIR, emission or VM change.</li>
+<li>Specification: <code>LANG-MOD-003</code>, <code>-004</code>, a new <code>LANG-MOD</code> rule; <code>LANG-FUNC-005</code>'s ladder gains the namespace receiver.</li>
+<li>Risk: low.
+It only gives meaning to programs that fail to compile today.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt.
+It closes a real hole (two namespaces exporting one function name cannot be told apart today) with no run-time cost.</p>
+</section>
+<section id="A903FDN8KN" data-kind="section">
+<h4>C4. Patterns: nested tuples, records, and <code>foreach</code> heads</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>TuplePattern = "[", $Identifier, { ",", $Identifier }@loop, "]"</code>, and <code>"foreach", "(", $Identifier, "in", Expr, ")", Body</code>.</li>
+<li><code>LANG-STMT-010(4)</code>: "Only a flat list of names is a pattern: there are no nested patterns, skipped or rest elements, defaults, or destructuring of arrays, records or <code>foreach</code> variables."</li>
+<li>Probes <code>p07</code> (nested) and <code>p08</code> (<code>foreach</code>) are parse errors.</li>
+<li><code>_</code> is an ordinary name: declaring it twice is "already declared" (probe <code>v02</code>).</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile section 4: <code>const { x, y: { z } } = o</code> lowers to "Field reads … Destructuring evaluates the source once and reads the fields in binding order"; <code>for ([a, b] of pairs)</code>.</li>
+<li>Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Bindings.cs</code>, <code>Lowerer.Shapes.Destructuring.cs</code>, <code>Lowerer.ForOfTargets.cs</code>, <code>Lowerer.Tuples.cs</code>.
+All of it lowers to ordinary field and element reads.
+The backend has nothing specific to it.</li>
+<li>Caldril's normalizer already projects a flat tuple pattern into a hidden local and element reads (<code>ProjectDestructuring</code> in <code>SyntaxNormalizer.Statements.cs</code>).
+Nesting extends that.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">let [a, [b, c]] = [1, [2, 3]];                       // nested tuples
+let { x, y } = point;                                // a record's fields, by name
+let { from = { x = x0 }, to = end } = line;          // field = pattern, as a literal is field = value
+foreach ([name, value] in pairs) { }                 // a pattern in a foreach head
+foreach ({ x, y } in points) { }
+let [first, _] = pair;                               // _ binds nothing</code></pre>
+<pre><code data-lang="ebnf">Pattern       = $Identifier | TuplePattern | RecordPattern ;
+TuplePattern  = "[", Pattern, { ",", Pattern }@loop, "]" ;
+RecordPattern = "{", FieldPattern, { ",", FieldPattern }@loop, [ "," ], "}" ;
+FieldPattern  = $Identifier, [ "=", Pattern ] ;
+
+MutModifier @guard { @sequence("mut", $Identifier) || @sequence("mut", "[") || @sequence("mut", "{") } = "mut" ;
+
+SimpleStmt    = … | "foreach", "(", Pattern, "in", Expr, ")", Body | … ;</code></pre>
+<p>A record pattern mirrors a record literal: the literal <code>{ x = 1.0 }</code> gives field <code>x</code> a value, and the pattern <code>{ x = px }</code> binds <code>px</code> to field <code>x</code>. <code>{ x }</code> is short for <code>{ x = x }</code>.
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>The value is evaluated once, then bound left to right, depth first, as <code>LANG-STMT-010(2)</code> does.</li>
+<li>A tuple pattern needs a non-null fixed tuple of the same length, as today.</li>
+<li>A record pattern needs a non-null record, struct or class whose fields the pattern names.
+It reads fields; it never calls a method.
+A field the type lacks, or a field named twice, is a diagnostic.
+Fields not named are ignored.</li>
+<li><strong>Nullability.</strong>
+A nullable value is refused, at any depth: narrow it first.
+There are no defaults in patterns; <code>??</code> after the binding does that job, visibly.</li>
+<li><strong>Mutability and copying.</strong>
+<code>let mut { x, y } = p;</code> makes mutable locals that are copies.
+A pattern never aliases the source, so it interacts with nothing in the borrow rules.
+A struct's fields copy as struct values do (<code>LANG-OBJ-009(1)</code>).</li>
+<li><code>foreach</code> names stay immutable locals of the loop (<code>LANG-STMT-004(2)</code>).</li>
+<li><code>_</code> in a pattern binds nothing and may repeat.
+Outside a pattern it stays an ordinary name, so no existing program changes.
+See question 8.</li>
+<li><strong>Stays refused:</strong>
+<ul>
+<li>an array as the source: its length is not static, so a pattern would hide a run-time trap;</li>
+<li>rest elements: a tuple rest has no type in Caldril, and a record rest would invent an anonymous type in a nominal language;</li>
+<li>defaults; patterns in parameters; patterns on the left of <code>=</code>.</li>
+</ul>
+</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S to M.</p>
+<ul>
+<li>Grammar: four productions and one guard.
+Normalizer: recursive projection (it already does one level).
+Type checker: field patterns.
+No MIR, emission or VM change.</li>
+<li>Specification: <code>LANG-STMT-010</code>, <code>LANG-STMT-004(2)</code>.</li>
+<li>Risk: low.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt.</p>
+</section>
+<section id="JM6B9H4HPR" data-kind="section">
+<h4>C5. Spread in array literals, and <code>??=</code></h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>ArrayElementList = Expr, { ",", Expr }@loop, [ "," ]</code>.
+A call argument may spread (<code>CallArgument = [ "..." ], Expr</code>), and so may a record literal, but an array literal may not: <code>[...xs, 3]</code> is a parse error (probe <code>p14</code>).</li>
+<li><code>LANG-FUNC-010(4)</code>: "A call argument <code>...xs</code> contributes an array's elements in order … its canonical element type must match exactly, including nullability.
+Each spread is snapshotted before subsequent operands run."</li>
+<li>There is <code>??</code> (<code>LANG-EXPR-015</code>) but no <code>??=</code> (probe <code>p19</code>).</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile section 4: "<code>[...xs, ...ys]</code> … Arguments are evaluated left to right.
+Each spread contributes its elements at that point"; section 5, "Logical assignment": "<code>??=</code> tests the profile's single absent value.
+Evaluate the receiver, index and old value once in order."</li>
+<li>Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Arrays.cs</code>, <code>Lowerer.AssignmentValues.cs</code>.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">let ys = [0, ...xs, 3];
+cache ??= build();</code></pre>
+<pre><code data-lang="ebnf">ArrayElementList = ArrayElement, { ",", ArrayElement }@loop, [ "," ] ;
+ArrayElement     = [ "..." ], Expr ;
+
+// @tokens, Operator:   "??=": QuestionQuestionEqual;
+@right 10: "=", "+=", "-=", "*=", "/=", "%=", "&lt;&lt;=", "&gt;&gt;=", "&amp;=", "|=", "^=", "??=";</code></pre>
+<p>No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>A spread in an array literal follows <code>LANG-FUNC-010(4)</code> exactly: the operand is a non-null array, its element type equals the literal's element type exactly (nullability included), and it is snapshotted where it stands, before later elements are evaluated.
+The result is a fresh array.
+A struct element type stays outside the envelope (<code>LANG-TYPE-004(2)</code>).</li>
+<li>A literal of spreads only still needs an element type, from its context or its first spread.</li>
+<li><code>a ??= b</code> evaluates the place <code>a</code> once.
+If its value is null it evaluates <code>b</code> and assigns it; otherwise <code>b</code> is not evaluated.
+<code>a</code> must be a writable place (<code>LANG-EXPR-005</code>) of a nullable type, and <code>b</code> must be assignable to it.
+A non-nullable <code>a</code> is a diagnostic: the assignment could never happen.
+An optional chain is still not a place (<code>LANG-EXPR-016(4)</code>).</li>
+<li><code>&amp;&amp;=</code> and <code>||=</code> are not proposed: Caldril's conditions are already <code>bool</code>, and the plain forms are as short.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S. Grammar, type checker and HIR lowering; the rest-argument lowering already snapshots spreads.
+Specification: <code>LANG-EXPR-002(1)</code> (twelve assignment operators), <code>LANG-EXPR-015</code>, a new array-literal clause.</p>
+<p><strong>Recommendation.</strong>
+Adopt.
+Both complete forms Caldril already half has.</p>
+</section>
+<section id="3RBXPHDK40" data-kind="section">
+<h4>C6. Function values: one instantiation, a bound method, <code>ref</code> lambda parameters, local functions</h4>
+<p>Four small things that share the closure adapter Caldril already synthesizes for a bare function name (<code>LANG-FUNC-004(1)</code>, the third closure owner).</p>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li><code>LANG-FUNC-003(1)</code>: "A generic free function's bare name … cannot be used as a value … since Caldril v1 has no explicit-specialization syntax for producing a callable value from a generic function."
+Probe <code>p06</code>: "Generic named function values require explicit specialization, which is outside Caldril v1."
+<code>id&lt;i32&gt;</code> without a call is a parse error (<code>r15</code>).</li>
+<li><code>LANG-FUNC-002(2)</code>: a method group used in any other position "is rejected as <code>InvalidCall</code>, since bound and unbound method values are outside Caldril v1."
+Probes <code>p05</code> (instance) and <code>r05</code> (static).</li>
+<li>Grammar: <code>LambdaParam = $Identifier, [ ":", Type ]</code>: no <code>ref</code>. A named function with a <code>ref mut</code> parameter does become a value and works (probe <code>t02</code>), so the closure ABI already carries reference parameters.</li>
+<li>A lambda cannot call itself: its name is not in scope in its own initializer (probe <code>r04</code>).
+A function in a block is a parse error (<code>p18</code>).
+So no local helper can recurse.</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Bound methods: "A method read as a value from an object is a closure bound to that object: reading <code>o.m</code> evaluates <code>o</code> once, at the read … Each read is a new function value."
+Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.MethodValues.cs</code>.</li>
+<li>Generic functions as values: note 42. That is a polymorphic value, applied through a dispatch root in <code>Caldril.TypeScript.Runtime/Library/generic-functions.ts</code>.
+It is more than Caldril needs (see C-R6 in section 3.3).</li>
+<li>Functions declared in a block: profile section 2.1; <code>Lowerer.NestedFunctions.cs</code>, <code>Lowerer.Hoisting.cs</code>.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">let f = id&lt;i32&gt;;                  // one instantiation of a generic function, as a value
+let g = counter.add;              // a method bound to its receiver
+let h = Counter.create;           // a static method
+let bump = fn(ref mut x: i32, by: i32) -&gt; void { x = x + by; };
+
+fn main() -&gt; i32 {
+  fn fact(n: i32) -&gt; i32 { return n &lt;= 1 ? 1 : n * fact(n - 1); }   // a function in a block
+  return fact(5);
+}</code></pre>
+<pre><code data-lang="ebnf">// In @op Expr, after TypeArgsCallSuffix:
+@suffix 120: TypeArgsValueSuffix @virtual @guard @limit(64)
+{
+  @split(angle, @any("&lt;") &amp;&amp; @try(TypeArgs, ( ")" | "]" | "}" | "," | ";" | ":" )))
+};
+TypeArgsValueSuffix = TypeArgs ;
+
+LambdaParam @recover(",", ")") = [ "ref", [ MutModifier ] ], $Identifier, [ ":", Type ] ;
+
+SimpleStmt    = … | LocalFuncDecl | ExprStmt ;
+LocalFuncDecl @guard { @sequence("fn", $Identifier) } = "fn", FuncBody ;</code></pre>
+<ul>
+<li><code>id&lt;i32&gt;</code> as a value commits only when the <code>&gt;</code> is followed by a token that no operand can begin with.
+Every such program is a syntax error today, so no existing expression changes meaning.
+Checked on the sample: <code>a &lt; b</code>, <code>a &lt; b &amp;&amp; c &gt; d</code>, <code>a &lt; b ? c : d</code> and <code>pick(a &lt; b, c &gt; d)</code> stay comparisons, and <code>pick(a &lt; b, c &gt; (d))</code> is a generic call, as it already is.</li>
+<li>A bound method needs no grammar change.
+No RDPG change for any of the four.</li>
+</ul>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li><strong><code>id&lt;i32&gt;</code>.</strong>
+Type arguments are explicit and complete; nothing is inferred.
+The value is an ordinary closed function value of the instantiated type, made by the same adapter a bare non-generic name gets, so <code>LANG-FUNC-004(3)</code> applies: each occurrence is a fresh value.
+The arguments must be inside the template envelope (<code>CMP-GENERICS-004</code>).
+A bare generic name stays refused, with a diagnostic that now suggests the form.</li>
+<li><strong><code>c.m</code>.</strong>
+The receiver is evaluated once, at the read.
+The value is a closure that holds it and calls <code>m</code> on it, dispatched as a direct call would be (<code>LANG-FUNC-006</code>).
+Its type is the method's function type, <code>ref</code> parameters included.
+Each read is a fresh value, so two reads do not compare equal, as two uses of a function name do not.
+<ul>
+<li>A static method <code>C.m</code> gives a zero-capture closure.</li>
+<li>A method with its own type parameters needs them written: <code>c.m&lt;i32&gt;</code>.</li>
+<li>Refused: a method of a nullable receiver (narrow it first), and a method through <code>?.</code>.</li>
+<li>Refused for ever: assigning to a method.
+A method belongs to its class.</li>
+<li>The receiver is captured by value, as every capture is.
+A class or interface receiver is a handle, so the closure sees later changes to the object.
+Structs and records have no methods.</li>
+</ul>
+</li>
+<li><strong><code>ref</code> lambda parameters</strong> mean what they mean on a named function (<code>LANG-DECL-010</code>).
+A <code>ref</code> parameter needs its type written, since <code>LANG-FUNC-010(2)</code> requires an exact match.
+This adds no new borrow: the reference lives for the call, as today.</li>
+<li><strong>A function in a block</strong> is an immutable binding to a closure, created where it is declared.
+<ul>
+<li>It captures as a lambda does (by value, or by reference for <code>let ref mut</code> bindings).</li>
+<li>Its own name is in scope in its body, so it can recurse.
+The recursive call is a direct call of the lifted function with the same environment; no cell is needed.</li>
+<li>It is usable only after its declaration, like any local.
+There is no hoisting, and no mutual recursion between two local functions.
+The diagnostic says to pass one to the other.</li>
+<li>It may have type parameters; used as a value it then needs them written, as above.</li>
+<li><code>async fn</code> in a block is not proposed yet.</li>
+</ul>
+</li>
+<li><strong>Isolation.</strong>
+A bound method or a local function is a closure like any other, and crosses an isolate under the existing transfer rules.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M.</p>
+<ul>
+<li>Grammar: three small changes.
+Type checker: the adapter for an instantiation and for a method, and local function binding.
+HIR: the same closure facts lambdas use.
+No VM change.</li>
+<li>Specification: <code>LANG-FUNC-002</code>, <code>-003</code>, <code>-004(1)</code> (the adapter gains two cases), <code>LANG-EXPR-010</code>, <code>LANG-STMT-001(2)</code> (a fifteenth statement form).</li>
+<li>Risk: the specialization guard is the one subtle piece of grammar.
+It is validated above, and deserves parser tests of its own in the clause conformance suite.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt.
+Each removes a "write a lambda instead" refusal.</p>
+</section>
+<section id="QTPEEDAQR8" data-kind="section">
+<h4>C7. Base calls: <code>: base(args)</code> and <code>base.m()</code></h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>ConstructorRest = "(", [ DeclaredParamList ], ")", Block</code>.
+There is no word for the base class: <code>base.m()</code> is "Unknown type 'base'" (probe <code>p21</code>).</li>
+<li><code>LANG-FUNC-007(2)</code>: "<code>override</code> reuses the base type's vtable slot". An override replaces the base's method and cannot call it.</li>
+<li>A base class's constructor never runs for a derived object (section 2.2, row 1).</li>
+<li><code>this</code> is an implicit declaration, not a keyword; redeclaring it is "already declared" (probe <code>v04</code>).</li>
+<li>No class in <code>std/</code> or <code>examples/</code> has a base class.
+One in <code>components/caldril-vm/tests/natives/natives.caldril</code> does (<code>Labelled : Tagged</code>), and its base declares no constructor.
+So little code depends on this.</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile section 10: "A constructor runs the base constructor, then the class's field initializers in declaration order, then its body … A derived class's constructor calls <code>super(...)</code> as its first statement: a statement before the call is refused", and "<code>super</code> reaches the base class's methods and accessors."</li>
+<li>Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Classes.cs</code>, <code>Lowerer.ClassMembers.cs</code>, <code>Lowerer.FieldInitialization.cs</code>.
+A base call is a direct call of the base's function; the VM needed nothing.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">class B : A {
+  constructor(n: i32, k: i32) : base(n) { this.k = k; }
+  mut k: i32;
+  override fn m() -&gt; i32 { return base.m() + 1; }
+}</code></pre>
+<pre><code data-lang="ebnf">// @tokens:   ContextualBase @soft($Identifier) { "base": BaseKw; }
+
+ConstructorRest = "(", [ DeclaredParamList ], ")", [ BaseInitializer ], Block ;
+BaseInitializer = ":", "base", "(", [ ArgList ], ")" ;</code></pre>
+<p><code>base.m()</code> in a method body needs no grammar change: <code>base</code> there is an implicit declaration, as <code>this</code> is.
+<code>let base = 3;</code> in a free function still parses and means what it means today (checked on the sample).
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>
+<p><strong>The initializer is in the head</strong>, not a statement, so "the base is constructed before the body runs" is structure and not a rule about statement order.</p>
+</li>
+<li>
+<p><strong>Order</strong> for <code>new B(args)</code>, extending <code>LANG-EXPR-008(2)</code>:</p>
+<ol>
+<li>allocate;</li>
+<li>run field initializers, base class first, each class in declaration order (as observed today);</li>
+<li>evaluate <code>B</code>'s constructor arguments;</li>
+<li>evaluate the <code>base(...)</code> arguments and run the base's constructor (recursively);</li>
+<li>run <code>B</code>'s constructor body.</li>
+</ol>
+<p>The <code>base(...)</code> arguments may use the constructor's parameters and may not use <code>this</code>.</p>
+</li>
+<li>
+<p><strong>When it is required.</strong>
+If the base class declares a constructor, a derived class must declare one with a base initializer.
+Otherwise it is a diagnostic naming the base's constructor.
+A base with no constructor needs none.
+This makes today's silent skip an error.
+See question 4.</p>
+</li>
+<li>
+<p><strong><code>base.m(args)</code></strong> calls the nearest base class's implementation of <code>m</code> on <code>this</code>, directly and without dispatch.</p>
+<ul>
+<li><code>base</code> is declared only in instance methods and constructors of a class that declares a base type.
+It is legal only as the receiver of a call.
+Any other use is a diagnostic.</li>
+<li>In such a class, declaring a local or parameter named <code>base</code> is "already declared", as it is for <code>this</code>.
+A field named <code>base</code> is read as <code>this.base</code>.</li>
+<li><code>m</code> must be a method the base class has.
+A static method is not reached this way.</li>
+</ul>
+</li>
+<li>
+<p><strong>Safety.</strong>
+A direct call to a function of a proved base type reaches nothing a virtual call could not.
+A constructor can still call a virtual method before a derived class has run its body; fields then hold their initializers' values, never garbage, because step 2 above runs first for the whole chain.</p>
+</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S to M.</p>
+<ul>
+<li>Grammar: one soft token, one production.
+Binder: the implicit <code>base</code>.
+Type checker: the required-initializer rule.
+Lowering: a direct call; no new MIR instruction.</li>
+<li>Specification: <code>LANG-DECL-005(3)</code>, <code>LANG-EXPR-008(2)</code>, <code>LANG-FUNC-006</code>, <code>-007</code>, <code>-008</code>, and the missing rule of section 2.2.</li>
+<li>Risk: the requirement breaks any derived class whose base has a constructor.
+The repository's own Caldril sources have none; the C# test corpus needs a sweep.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt.
+Without it, inheritance in Caldril cannot initialize a base class or extend a method.
+The silent skip is the least defensible behaviour found in this review.</p>
+</section>
+<section id="J5ZRMJM04A" data-kind="section">
+<h4>C8. Generic constraints</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>GenericParams = "&lt;", $Identifier, { ",", $Identifier }@loop, "&gt;"</code>.</li>
+<li><code>LANG-DECL-003(1)</code>: "<code>GenericParams</code> is an unconstrained list of bare identifiers (<code>&lt;T, U&gt;</code>, no bounds or variance)". <code>LANG-TYPE-007(3)</code> repeats it.</li>
+<li><code>LANG-TYPE-006(2)</code>: "<code>?</code> is rejected on an unconstrained generic type parameter, because it may later be substituted with a struct". The word "unconstrained" already anticipates this.</li>
+<li>A value of type <code>T</code> has no members, and cannot be cast to an interface: "Expected 'Shape', but found 'T'" (probe <code>r14</code>).
+<code>&lt;T: Shape&gt;</code> is a parse error (<code>p04</code>).</li>
+<li>Std works around it with intrinsics that dispatch at run time, such as <code>equalsOf&lt;T&gt;</code>.</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile section 11, "Structural constraints used by a generic body": "the concrete argument must supply that interface's slots … A forwarded parameter carries the requirement to its caller."</li>
+<li>Interface calls on a raw receiver: <code>CALL_IFACE</code> flags 1 (<code>VM-EXEC-015</code>).
+The interface comes from verified, load-resolved evidence, never from the value, and a class that does not list it traps.
+This is what lets a template call an interface method on a <code>T</code> without boxing it.</li>
+<li>Code: <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.ConstraintViews.cs</code>, <code>Lowerer.Generics.cs</code>; <code>Caldril.Backend/Ir/Generics.cs</code>; note 50 for stored constraints.</li>
+<li><strong>What is missing:</strong> a Caldril module's contract carries no constraints.
+Profile section 8.6: "Type parameters are unconstrained, as the contract carries no constraints; an instantiation the template refuses fails at load."</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">fn total&lt;T: Shape&gt;(xs: T[]) -&gt; f64 { … x.area() … }
+fn label&lt;T: Shape &amp; Named&gt;(x: T) -&gt; string { return x.name(); }
+class Cache&lt;K: Equatable, V: object&gt; { mut last: V?; }</code></pre>
+<pre><code data-lang="ebnf">GenericParams @split(angle) = "&lt;", GenericParam, { ",", GenericParam }@loop, "&gt;" ;
+GenericParam  = $Identifier, [ ":", Constraint ] ;
+Constraint    = NamedType, { "&amp;", NamedType }@loop ;</code></pre>
+<p><code>:</code> is what a class already uses for its base, and <code>&amp;</code> joins requirements that must all hold.
+<code>@split(angle)</code> lets <code>&lt;T: Box&lt;i32&gt;&gt;</code> close with <code>&gt;&gt;</code>, as <code>TypeArgs</code> already does.
+No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>A constraint is a list of <strong>nominal</strong> requirements: any number of interfaces, at most one class, or the built-in <code>object</code> (any reference type).
+There are no scalar constraints, because no type is a subtype of <code>i32</code> or <code>string</code>.</li>
+<li>A type argument satisfies <code>T: I</code> when it is assignable to <code>I</code> by <code>LANG-TYPE-009(2)</code>: a class that lists <code>I</code> in <code>implements</code>, a class derived from one, or an interface.
+Nothing structural.</li>
+<li>Inside the body:
+<ul>
+<li>a value of type <code>T</code> has the constraint's members: interface methods, and for a class constraint its fields and methods;</li>
+<li><code>T</code> is assignable to each constraint type;</li>
+<li><code>T?</code> is legal, because a constrained <code>T</code> cannot be a struct.
+That closes the hole <code>LANG-TYPE-006(2)</code> names.</li>
+</ul>
+</li>
+<li><strong>Checked where it is written.</strong>
+Every instantiation, explicit or inferred, is checked at compile time.
+A generic caller that forwards its own <code>U</code> as <code>T</code> must declare <code>U</code> with at least the same constraint.
+Nothing waits for load.</li>
+<li><strong>Across modules.</strong>
+The constraint must be in the module contract, so that an importer is checked at compile time and the loader refuses an instantiation that breaks it.
+That is an RMOD contract change (<code>CONTRACT-RMOD</code>, the generic parameter descriptor), versioned, with older modules read as unconstrained.</li>
+<li><strong>Lowering.</strong>
+A method call through an interface constraint is <code>CALL_IFACE</code> on the raw receiver (flags 1), with the interface in the site's evidence.
+It allocates nothing.
+A class constraint uses the class's own slots and layout.</li>
+<li><strong>Unchanged:</strong> <code>LANG-FUNC-010(3)</code> (a <code>ref</code> parameter's type may not contain a type parameter), <code>LANG-OBJ-002(3)</code> (an interface is listed once), and no variance annotations.</li>
+<li><strong>Determinism.</strong>
+Dispatch is by verified table, and stamping happens at load.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M to L.</p>
+<ul>
+<li>Grammar: three productions.
+Type checker: member lookup on <code>T</code>, the instantiation check, and inference under constraints.
+Lowering and emission: raw-receiver interface calls and their evidence, which <code>Caldril.Backend</code> emits today and <code>Caldril.Compiler.Emit</code> does not.</li>
+<li>RMOD: constraints in the contract; both verifiers; a format version.</li>
+<li>Specification: <code>LANG-DECL-003</code>, <code>LANG-TYPE-006(2)</code>, <code>-007(3)</code>, <code>CMP-GENERICS</code> (new rules), <code>CONTRACT-RMOD</code>.</li>
+<li>Risk: the contract change is the only genuinely new platform work in this proposal's "adopt" list.
+Inference with constraints needs care to stay predictable: a constraint never guides inference, it only checks the result.</li>
+</ul>
+<p><strong>Recommendation.</strong>
+Adopt, with step 2. It comes first in the generics group, because generic records, bases and values are all more useful, and more safely specified, once a parameter can say what it needs.</p>
+</section>
+<section id="9X45P1DERH" data-kind="section">
+<h4>C9. Generic records and generic type aliases</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li><code>LANG-DECL-003(2)</code>: "<code>struct</code>, <code>record</code>, <code>enum</code>, and <code>type</code> alias declarations have none". <code>LANG-OBJ-003(2)</code>: "a declaration like <code>record Box&lt;T&gt;(value: T);</code> fails to parse".</li>
+<li>Probes <code>p03</code> (record), <code>p16</code> (alias), <code>r12</code> (struct) and <code>r13</code> (enum) are parse errors.</li>
+<li><code>LANG-OBJ-010(2)</code>: "Two records of the identical, non-generic record type compare with <code>==</code>".</li>
+<li><code>LANG-OBJ-010(7)</code>: "Inside generic code, <code>==</code> on two operands typed by the same type parameter is <code>==</code> for the type argument of each instantiation". So a generic record's equality is expressible already.</li>
+<li>A fixed tuple of an open type is refused: "open generic tuple elements are not yet supported" (probe <code>r07</code>).</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile section 11, "Generic interfaces and aliases": "In, at their instantiations".</li>
+<li>Tuples over a type parameter: profile section 4, "Fixed tuples" (the element carrier as a template argument); note 51 (<code>51-generic-carriers.html</code>) and note 57.</li>
+<li>Code: <code>Caldril.Backend/Ir/Generics.cs</code>, <code>Emission/ModuleEmitter.Generics.cs</code>.</li>
+<li>A generic class is already a VM template in Caldril.
+A record is a class with a generated constructor and equality, so most of the machinery is Caldril's own.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">record Box&lt;T&gt;(value: T);
+record Pair&lt;A, B&gt;(first: A, second: B);
+type Row&lt;T&gt; = [string, T];
+type Handler&lt;T&gt; = fn(T) -&gt; void;</code></pre>
+<pre><code data-lang="ebnf">RecordBody    = $Identifier, [ GenericParams ], "(", [ RecordFieldList ], ")", ";" ;
+TypeAliasBody = $Identifier, [ GenericParams ], "=", Type, ";" ;</code></pre>
+<p>No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>A generic record is a record template.
+<code>new Box&lt;i32&gt;(1)</code> constructs it; its type arguments may be inferred from the constructor's arguments, as a generic class's are (<code>CMP-GENERICS-002(2)</code>).
+Fields stay read-only (<code>LANG-OBJ-005(3)</code>).</li>
+<li><strong>Equality.</strong>
+Two values of the same instantiation compare field by field, each field by <code>==</code> at its instantiated type (<code>LANG-OBJ-010(7)</code>).
+Two different instantiations do not compare.
+A record with a nullable scalar field still has no structural equality (<code>LANG-TYPE-006(4)</code>), and that is decided per instantiation.</li>
+<li>A record literal <code>{ value = 1 }</code> builds the instantiation its expected type names (<code>LANG-EXPR-017(1)</code>); it infers no type arguments.</li>
+<li><strong>A generic alias</strong> is a compile-time name.
+<code>Row&lt;f64&gt;</code> is exactly <code>[string, f64]</code>: one type, no new identity, no run-time presence.
+Its arity is checked like any generic reference (<code>LANG-TYPE-007(2)</code>).
+An alias may not refer to itself.</li>
+<li>An alias over a tuple of a type parameter (<code>type Row&lt;T&gt; = [string, T]</code>) is usable in closed code at once.
+Inside generic code it needs open tuple elements, which is C12's work.</li>
+<li>Constraints (C8) apply to both.</li>
+<li><strong>Generic structs</strong> stay refused for now (later list): a struct is laid out by value, and a field of a type parameter is a 64-bit cell whose handling as a struct inside a struct needs its own design.
+<strong>Generic enums</strong> are rejected: an enum has no payload for a parameter to describe.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M. Grammar: two optional slots.
+Type checker: record templates, the equality function as a template, alias substitution.
+Emission: record templates through the class-template path.
+Specification: <code>LANG-DECL-003</code>, <code>-007</code>, <code>-009(1)</code>, <code>LANG-OBJ-003</code>, <code>-010(2)</code>, <code>CMP-GENERICS-006</code>.
+Risk: low for aliases; moderate for record equality across instantiations.</p>
+<p><strong>Recommendation.</strong>
+Adopt, with step 2, after constraints.</p>
+</section>
+<section id="8PZWZ87ETS" data-kind="section">
+<h4>C10. Generic base classes</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: <code>BaseType = QualifiedIdent</code>, with the comment "one non-generic base".</li>
+<li><code>LANG-DECL-004(2)</code>: "giving the base class a generic argument, <code>: Base&lt;i32&gt;</code>, is a parse error even when the class itself declares generic parameters."
+Probe <code>p15</code>.</li>
+</ul>
+<p><strong>What the TS work built.</strong>
+Everything below the grammar.</p>
+<ul>
+<li>Generic class bases (<code>class Leaf&lt;T&gt; extends Node&lt;T&gt;</code>): "Inherited implementations come from the stamped, verified base.
+An override cannot change a slot's signature … Cycles, growing chains and non-class bases are refused at load". It says of Caldril: "Caldril's grammar is unchanged (LANG-DECL-004(2) …)".</li>
+<li>A closed class over an instantiation (<code>class Numbers extends Box&lt;number&gt;</code>).</li>
+<li>Code: <code>Caldril.Backend/Ir/GenericBases.cs</code>, <code>Emission/ModuleEmitter.GenericBases.cs</code>; the assembler's verifier; the loader in <code>components/caldril-vm/src/runtime/vm/module_image.cpp</code>.
+Note 17, section 8.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">class Leaf&lt;T&gt; : Node&lt;T&gt; { }
+class Numbers : Box&lt;i32&gt; { }</code></pre>
+<pre><code data-lang="ebnf">BaseType = NamedType ;</code></pre>
+<p>No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>The base is a class type, closed or over the class's own parameters.
+Inherited fields keep their exact types; an inherited slot binds the stamped base's implementation; an override keeps the slot's signature exactly (<code>LANG-FUNC-007(2)</code> after substitution).</li>
+<li>Assignability widens with substitution, which <code>LANG-TYPE-009(2)</code> already describes ("substituting the source's own closed type arguments along the way").</li>
+<li>Refused at compile time, with the cycle named: a base chain that grows without bound (<code>class A&lt;T&gt; : A&lt;Box&lt;T&gt;&gt;</code>).
+The loader refuses it too.</li>
+<li>Constraints: the base's constraints must hold for the arguments the class passes it.</li>
+<li>With C7, <code>: base(args)</code> and <code>base.m()</code> reach the instantiated base.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M after step 2; L before it.
+The old emitter (<code>Caldril.Compiler.Emit</code>) knows neither the inherited recipe nor the closed-over-instantiation dispatch target; <code>Caldril.Backend</code> emits both.
+Specification: <code>LANG-DECL-004</code>, <code>LANG-OBJ-002</code>, <code>CMP-GENERICS-006</code>, <code>-016</code>.</p>
+<p><strong>Recommendation.</strong>
+Adopt, after step 2. It is a one-line grammar change over finished platform work, once the Caldril compiler emits through the backend.</p>
+</section>
+<section id="4SBMY7M265" data-kind="section">
+<h4>C11. Virtual generic methods</h4>
+<p><strong>Caldril today.</strong>
+<code>LANG-FUNC-007(1)</code>: "<code>virtual</code> and <code>override</code> … neither may be combined with function-owned generic parameters."
+Probe <code>p26</code>: "A method with function-owned generic parameters cannot be virtual or override in Caldril v1."</p>
+<p><strong>What the TS work built.</strong>
+Virtual generic methods: "Every implementation a virtual generic call can reach is stamped and verified at load.
+Nothing is stamped while a program runs."
+A new RMOD section (<code>GENERIC_DISPATCH</code>), <code>CALL_VIRT</code> flags 1, <code>VM-GEN-011</code>.
+Code: <code>Caldril.Backend/Ir/GenericsCompleteness.cs</code>, <code>Emission/ModuleEmitter.GenericsCompleteness.cs</code>, <code>Caldril.Rmod.Assembler/Modules/GenericDispatch.cs</code>.</p>
+<p><strong>Proposed Caldril form.</strong>
+No new syntax: lift the restriction.</p>
+<pre><code data-lang="caldril">class Source { virtual fn pick&lt;U&gt;(a: U, b: U) -&gt; U { return a; } }
+class Last : Source { override fn pick&lt;U&gt;(a: U, b: U) -&gt; U { return b; } }</code></pre>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>An override has the same number of type parameters, the same constraints, and the same signature after renaming them by position.</li>
+<li>The set of instantiations must be finite and visible at load.
+Polymorphic recursion through such a slot is refused at compile time, naming the cycle (owner item 76's rule).</li>
+<li>Interface methods with their own type parameters follow the same rule.</li>
+<li>A receiver with no implementation at a site cannot occur in a verified program.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+S to M after step 2. The type checker drops one refusal and adds the override match; the backend already emits the section.
+Specification: <code>LANG-FUNC-006</code>, <code>-007</code>, <code>CMP-GENERICS-014(2)</code>.</p>
+<p><strong>Recommendation.</strong>
+Adopt, after step 2.</p>
+</section>
+<section id="231XNT179C" data-kind="section">
+<h4>C12. A wider type-argument envelope, and <code>void</code> as a unit type argument</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li><code>CMP-GENERICS-004(2)</code>: "Function types, still-open generic definitions, and the token type are excluded outright". Probe <code>r06</code>: <code>List&lt;fn(i32) -&gt; i32&gt;</code> is "outside the Caldril v1 closed template argument envelope".</li>
+<li><code>LANG-SHARED-002(3)</code>: "A union with a boxed scalar alternative is outside that envelope". Probe <code>r10</code>: <code>List&lt;string | f64&gt;</code>.</li>
+<li><code>LANG-SHARED-001(3)</code>: "open generic element types … are unsupported" (probe <code>r07</code>).</li>
+<li><code>LANG-TYPE-007(2)</code>: no type argument "may be <code>void</code> or <code>never</code>" (probe <code>p10</code>).</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Profile P-7: "Generic arguments that are function types, nested generic records or unions: the new backend uses VM templates where representable and specialises otherwise."</li>
+<li>Carriers: notes 51, 56 and 57; profile section 3, "When substitution can change the representation of a union, the caller supplies its carrier as an additional template argument".</li>
+<li><code>void</code>: profile section 5: "When a typed slot requires <code>void</code>, including a type argument … it holds the unit value".</li>
+<li>Code: <code>Caldril.Backend/Ir/Generics.cs</code>, <code>Ir/Unions.cs</code>, <code>Emission/FunctionEmitter.Representations.cs</code>.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong>
+No new syntax.
+The envelope grows in four steps, each on its own:</p>
+<table>
+<thead>
+<tr><th>Step</th><th>Admits</th><th>Example</th></tr>
+</thead>
+<tbody>
+<tr><td>a</td><td>A function type as a type argument</td><td><code>List&lt;fn(i32) -&gt; i32&gt;</code></td></tr>
+<tr><td>b</td><td>A fixed tuple with a type-parameter element, inside generic code</td><td><code>fn pair&lt;T&gt;(a: T) -&gt; [T, T]</code></td></tr>
+<tr><td>c</td><td>A union with a scalar alternative as a type argument</td><td><code>List&lt;string | f64&gt;</code></td></tr>
+<tr><td>d</td><td><code>void</code> as a type argument</td><td><code>Task&lt;void&gt;</code>, <code>run&lt;void&gt;(job)</code></td></tr>
+</tbody>
+</table>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li>Each step keeps exact types: a value read back out of a generic has the type that went in, checked.
+That is the property <code>LANG-SHARED-002(3)</code> protects today by refusing.</li>
+<li><strong><code>void</code>.</strong>
+A type argument <code>void</code> is a unit type.
+A parameter, field or local of that type holds the one unit value, which nothing can read.
+A callback returning <code>T</code> at <code>T = void</code> returns nothing.
+<code>void</code> stays illegal written directly as a parameter, field or local type (<code>LANG-FUNC-011</code>); only instantiation produces it.
+<code>never</code> stays refused as a type argument.</li>
+<li>Exported templates: where a caller must supply a representation the contract cannot describe, the instantiation is refused with a diagnostic, as the TypeScript profile does.
+It is never guessed.</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M to L after step 2, in order a, b, c, d. Step c (carriers) is the hard one and can wait indefinitely.
+Specification: <code>CMP-GENERICS-004</code>, <code>LANG-SHARED-001(3)</code>, <code>-002(3)</code>, <code>LANG-TYPE-007(2)</code>, <code>LANG-FUNC-011</code>.</p>
+<p><strong>Recommendation.</strong>
+Adopt steps a and b after step 2; treat c and d as optional follow-ons.</p>
+</section>
+<section id="46FVTD8T2Z" data-kind="section">
+<h4>C13. Module state</h4>
+<p><strong>Caldril today.</strong></p>
+<ul>
+<li>Grammar: the top level has <code>"const", ConstantBody</code> and no <code>let</code> (probe <code>p24</code>).
+A class has <code>static const</code> and no mutable static: <code>LANG-DECL-006(1)</code>, "<code>static</code> on a mutable or bare field is illegal."</li>
+<li>Caldril has no module-level mutable state.
+Constants are lazy, per isolate, initialized on first read (<code>CMP-TYPE-CHECK-017</code>).</li>
+</ul>
+<p><strong>What the TS work built.</strong></p>
+<ul>
+<li>Owner items 39 to 43 and 55; profile section 8.3, "Module objects"; note 27, sections 5 and 6.</li>
+<li>Module initialization: a new RMOD section <code>MODULE_INIT</code>, two intrinsics, and initializer frames.
+"Module state is per isolate … each isolate builds its own, nothing crosses an isolate … A module reads only its own state … A read before publication traps; it never sees a default."
+The Caldril compiler writes none.</li>
+<li>Code: <code>Caldril.Backend/Ir/Modules.cs</code> (<code>IrModuleInitialization</code>), <code>Emission/ModuleEmitter.Modules.cs</code>, <code>Caldril.Rmod.Assembler/Modules/ModuleInitialization.cs</code>, <code>components/caldril-vm/src/runtime/vm/module_initialization.cpp</code>; <code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Modules.cs</code> and <code>Lowerer.StaticState.cs</code>.</li>
+</ul>
+<p><strong>Proposed Caldril form.</strong></p>
+<pre><code data-lang="caldril">namespace Demo.App;
+
+let mut hits: i32 = 0;              // module state: one per isolate
+
+class Counter {
+  static mut live: i32 = 0;         // the same, scoped to a class
+}</code></pre>
+<pre><code data-lang="ebnf">Declaration        = … | "let", ModuleVariableBody | … ;
+ModuleVariableBody = MutModifier, $Identifier, ":", Type, "=", Expr, ";" ;
+
+ClassBehaviorDecl
+  = [ "public" ],
+    ( "static", ( "const", ClassStaticConstantRest
+                | MutModifier, ClassStaticVariableRest
+                | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest )
+    | … ) ;
+ClassStaticVariableRest = $Identifier, ":", Type, "=", Expr, ";" ;</code></pre>
+<p><code>TopLevelDecl</code>'s recovery set gains <code>"let"</code>. No RDPG change.</p>
+<p><strong>Semantics and safety.</strong></p>
+<ul>
+<li><strong>Per isolate, always.</strong>
+Each isolate builds its own state before its first instruction, and nothing crosses an isolate.
+This is module initialization as built.</li>
+<li><strong>The initializer must be inert.</strong>
+Caldril files share namespaces without importing one another, so Caldril has no file graph to order effectful initializers by, and the owner rejected both a tie-breaker and lazy initialization for module state (item 40).
+So an initializer is one of: a literal; <code>null</code>; an enum member; a module or class constant with an inert initializer; an array or record literal of inert values; a lambda; or an operator over inert operands.
+Anything else is refused, quoting the first effectful expression.
+State that needs computing is assigned by code, which makes the order the program's own.</li>
+<li>With inert initializers no order can be observed, so none has to be chosen, and a read can never come before the initializer.</li>
+<li><strong>Never exported.</strong>
+<code>export let mut</code> is refused.
+Another module reaches state only through functions the owning module exports.
+Within the module, visibility follows namespaces as other declarations do.</li>
+<li><strong>No capabilities.</strong>
+A module variable's type may not be or contain <code>Cap&lt;S&gt;</code>.
+A capability in module state would be ambient authority: any function of the module could use it without being handed it.
+That needs a recorded decision of its own.</li>
+<li><strong>Borrows.</strong>
+A module variable is a place: it can be assigned, and passed <code>ref</code> or <code>ref mut</code>.</li>
+<li><strong>Stores.</strong>
+A value built in a task's store and written into module state needs relocating stores, or it traps <code>CrossStoreRef</code> under conventional ones.
+This is question 1 again.</li>
+<li><strong>Determinism.</strong>
+Tasks within an isolate are cooperative, so writes happen in program order.</li>
+<li>A generic class has no <code>static mut</code>, as it has no static constants (<code>LANG-OBJ-004(1)</code>).</li>
+</ul>
+<p><strong>Cost and risk.</strong>
+M after step 2. The old emitter writes no <code>MODULE_INIT</code>; the backend does.
+Type checker: the inert-expression rule (the profile's section 8.5 is the model) and the two refusals.
+Specification: <code>LANG-DECL-001</code>, <code>-006</code>, <code>LANG-MOD</code> (new rule), <code>CMP-TYPE-CHECK-017</code>.
+Risk: this is the one adoption that changes what kind of language Caldril is.
+See question 9.</p>
+<p><strong>Recommendation.</strong>
+Adopt, last, after step 2, with the three limits above.</p>
+</section>
+</section>
+<section id="6E2MDJ331Q" data-kind="section">
+<h3>3.2 Adopt later</h3>
+<section id="3CM1WFEKAG" data-kind="section">
+<h4>C14. Interface inheritance</h4>
+<ul>
+<li>
+<p><strong>Caldril today.</strong>
+<code>InterfaceBody = $Identifier, [ GenericParams ], "{", …</code>.
+Only a native interface may list others (<code>NativeInterfaceBody</code>).
+<code>interface B : A</code> is a parse error (<code>p13</code>).</p>
+</li>
+<li>
+<p><strong>What the TS work built.</strong>
+TypeScript interfaces extend one another structurally; nothing in the backend is specific to it.</p>
+</li>
+<li>
+<p><strong>Proposed form.</strong>
+<code>interface Solid : Shape, Named { fn volume() -&gt; f64; }</code></p>
+<pre><code data-lang="ebnf">InterfaceBody = $Identifier, [ GenericParams ], [ ":", Type, { ",", Type }@loop ],
+                "{", { InterfaceMethodDecl }@loop, "}" ;</code></pre>
+</li>
+<li>
+<p><strong>Semantics and safety.</strong>
+A class that implements <code>Solid</code> must supply every method of <code>Shape</code> and <code>Named</code> and is assignable to each.
+No cycles.
+A method name declared by two bases with different signatures is a diagnostic.</p>
+</li>
+<li>
+<p><strong>Cost and risk.</strong>
+S to M: the type checker and the class's interface tables.</p>
+</li>
+<li>
+<p><strong>Recommendation.</strong>
+Adopt later.
+It pairs naturally with constraints (<code>T: Solid</code>).</p>
+</li>
+</ul>
+</section>
+<section id="5D4D0EPG0R" data-kind="section">
+<h4>C15. Abstract classes and methods</h4>
+<ul>
+<li>
+<p><strong>Caldril today.</strong>
+No <code>abstract</code> (probe <code>p28</code>).
+A base class must give every virtual method a body.</p>
+</li>
+<li>
+<p><strong>What the TS work built.</strong>
+Profile section 10, "Abstract classes"; all in the frontend.</p>
+</li>
+<li>
+<p><strong>Proposed form.</strong></p>
+<pre><code data-lang="caldril">abstract class Shape { abstract fn area() -&gt; f64; fn twice() -&gt; f64 { return this.area() * 2.0; } }</code></pre>
+<pre><code data-lang="ebnf">// ContextualBase gains  "abstract": AbstractKw;
+Declaration       = … | "abstract", "class", ClassBody | … ;
+ClassBehaviorDecl = [ "public" ], ( … | AbstractModifier, [ "async" ], "fn", IfaceMethodRest | … ) ;
+AbstractModifier @guard { @sequence("abstract", "fn") || @sequence("abstract", "async") } = "abstract" ;</code></pre>
+<p>A field named <code>abstract</code> still parses (checked).</p>
+</li>
+<li>
+<p><strong>Semantics and safety.</strong>
+<code>new</code> of an abstract class is refused.
+A concrete class must override every abstract method.
+An abstract method is a virtual slot with no body; no object of an abstract class exists, so the slot is never empty at a call.</p>
+</li>
+<li>
+<p><strong>Cost and risk.</strong>
+S to M.</p>
+</li>
+<li>
+<p><strong>Recommendation.</strong>
+Adopt later, after base calls.</p>
+</li>
+</ul>
+</section>
+<section id="33AX7P0HS6" data-kind="section">
+<h4>C16. Labelled <code>break</code> and <code>continue</code></h4>
+<ul>
+<li>
+<p><strong>Caldril today.</strong>
+<code>"break", ";"</code> and <code>"continue", ";"</code>. <code>LANG-STMT-006(3)</code>: "A <code>break</code> exits the nearest enclosing loop or switch."
+Probe <code>p20</code>.</p>
+</li>
+<li>
+<p><strong>What the TS work built.</strong>
+Profile section 2; <code>Caldril.TypeScript.Frontend/Lowering/JumpTargets.cs</code>.</p>
+</li>
+<li>
+<p><strong>Proposed form.</strong>
+<code>outer: foreach (x in xs) { … break outer; … }</code></p>
+<pre><code data-lang="ebnf">SimpleStmt  = … | "break", [ $Identifier ], ";" | "continue", [ $Identifier ], ";" | LabeledStmt | … ;
+LabeledStmt @guard { @sequence($Identifier, ":") }
+  = $Identifier, ":", ( "while", "(", Expr, ")", Body | "foreach", "(", Pattern, "in", Expr, ")", Body | ForStmt ) ;</code></pre>
+</li>
+<li>
+<p><strong>Semantics and safety.</strong>
+A label names a loop only.
+<code>defer</code> and <code>finally</code> run for every scope left, innermost first (<code>LANG-STMT-007(2)</code>).
+A label that names no enclosing loop is <code>InvalidControlFlow</code>.</p>
+</li>
+<li>
+<p><strong>Cost and risk.</strong>
+S.</p>
+</li>
+<li>
+<p><strong>Recommendation.</strong>
+Adopt later.
+It also fixes the awkward case of leaving a loop from inside a <code>switch</code>, where <code>break</code> means the switch.</p>
+</li>
+</ul>
+</section>
+<section id="EAD1TPJEZ3" data-kind="section">
+<h4>C17. Read-only array views</h4>
+<ul>
+<li>
+<p><strong>Caldril today.</strong>
+An array is always writable, even through an immutable <code>let</code>: <code>LANG-EXPR-005(4)</code>, "An index expression with an array-shaped receiver is writable."
+Records are read-only; classes choose per field.</p>
+</li>
+<li>
+<p><strong>What the TS work built.</strong>
+Notes 47, 53 and 58. Owner item 75: "A readonly view never changes an array's element representation". Profile section 3: views share the array; the checker enforces the restriction; nothing exists at run time.</p>
+</li>
+<li>
+<p><strong>Proposed form.</strong>
+<code>fn sum(xs: const f64[]) -&gt; f64</code></p>
+<pre><code data-lang="ebnf">TypeTerm = [ "const" ], TypePrimary, { TypeSuffix }@loop ;</code></pre>
+<p><code>const</code> because Caldril already uses it for "never written" on fields and locals.</p>
+</li>
+<li>
+<p><strong>Semantics and safety.</strong>
+<code>const T[]</code> is the same array, seen through a type that has no writes.
+<code>T[]</code> is assignable to <code>const T[]</code>, never the reverse, and <code>as</code> cannot remove it.
+It is a view and not a freeze: a writer elsewhere is still seen.
+It applies to the outermost array only.
+Item 75's rule holds: a view never changes the element representation.</p>
+</li>
+<li>
+<p><strong>Cost and risk.</strong>
+M to L: every array operation in the prelude needs a read-only or writing classification, and generic code needs a rule for <code>const T[]</code> against <code>T[]</code>.</p>
+</li>
+<li>
+<p><strong>Recommendation.</strong>
+Adopt later, as its own design.
+It is worth doing, because a callee that cannot write its argument is a static guarantee in the same family as <code>ref</code> against <code>ref mut</code>.</p>
+</li>
+</ul>
+</section>
+<section id="80WZ56VVCP" data-kind="section">
+<h4>C18. Generic structs, and a test against any instantiation</h4>
+<ul>
+<li><strong>Generic structs</strong> (<code>struct Pair&lt;T&gt;(a: T, b: T);</code>, probe <code>r12</code>).
+A struct is laid out by value, and <code>LANG-TYPE-006(2)</code> and <code>LANG-TYPE-004(2)</code> already fence structs out of nullable and array positions.
+A type-parameter field is a 64-bit cell; a struct argument for it is a boxed struct (<code>CMP-GENERICS-008</code>).
+Adopt later, after generic records show what is needed.</li>
+<li><strong><code>x is Box&lt;_&gt;</code>.</strong>
+The TS work built the test in the VM: "The answer comes from the VM's own record of which template stamped a class."
+Caldril would need a wildcard in <code>TypeArgs</code>.
+The result cannot narrow to a usable type, so it is of little use without more design.
+Adopt later, if a need appears.</li>
+</ul>
+</section>
+</section>
+<section id="5Z8Y9AC88S" data-kind="section">
+<h3>3.3 Reject</h3>
+<p>Each is listed with what Caldril has instead, so that the rejection is a written rule.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Candidate</th><th>What the TS work built</th><th>Why Caldril should not take it</th><th>Caldril's spelling</th></tr>
+</thead>
+<tbody>
+<tr id="C-R1" data-kind="table-row"><td>C-R1</td><td>Accessors (<code>get</code>/<code>set</code>)</td><td>Profile section 9; <code>Lowerer.Accessors.cs</code>; <code>LANG-OBJ-012</code> already lets a frontend use read slots</td><td>In Caldril <code>a.x</code> is always a field read and <code>a.x()</code> is always a call. An accessor makes a read run user code, the same reason <code>==</code> "never runs user code" (<code>LANG-OBJ-010(8)</code>). Probe <code>p27</code></td><td>A method: <code>fn size() -&gt; i32</code></td></tr>
+<tr id="C-R2" data-kind="table-row"><td>C-R2</td><td>Optional methods and optional interface members</td><td>Note 47 ("a presence-test slot followed by its call slot")</td><td>A method that may be missing makes every call a two-step protocol. Caldril's interfaces are complete</td><td>A nullable function-typed field, or two interfaces</td></tr>
+<tr id="C-R3" data-kind="table-row"><td>C-R3</td><td>Structural object types and shapes</td><td><code>Caldril.Backend/Ir/Shapes.cs</code></td><td>Caldril is nominal (<code>LANG-OBJ-001</code>). Structural views exist for TypeScript's checker</td><td>Interfaces and records</td></tr>
+<tr id="C-R4" data-kind="table-row"><td>C-R4</td><td>Overloads</td><td>Profile section 2.1</td><td><code>LANG-FUNC-005(4)</code>: no signature-based resolution. One name, one meaning</td><td>Distinct names, default parameters</td></tr>
+<tr id="C-R5" data-kind="table-row"><td>C-R5</td><td>Function values that drop arguments or discard results</td><td><code>Caldril.Backend/Ir/FunctionVariance.cs</code></td><td>A callback that silently ignores what it is passed hides arity mistakes. <code>LANG-TYPE-009(4)</code> requires matching counts</td><td>A forwarding lambda</td></tr>
+<tr id="C-R6" data-kind="table-row"><td>C-R6</td><td>Polymorphic function values (<code>fn&lt;T&gt;(T) -&gt; T</code> as a type)</td><td><code>generic-functions.ts</code></td><td>Needs run-time type application through a library dispatch root, for something <code>id&lt;i32&gt;</code> (C6) covers in almost every use</td><td><code>id&lt;i32&gt;</code>; an interface with a generic method</td></tr>
+<tr id="C-R7" data-kind="table-row"><td>C-R7</td><td>Generic enums</td><td>Nothing</td><td>An enum member has no payload</td><td>A union of generic records</td></tr>
+<tr id="C-R8" data-kind="table-row"><td>C-R8</td><td>Array destructuring, rest elements, defaults in patterns</td><td>Profile section 4</td><td>A static pattern over a run-time length hides a trap; a record rest invents a type</td><td>Index reads; <code>??</code></td></tr>
+<tr id="C-R9" data-kind="table-row"><td>C-R9</td><td>Namespaces and classes as first-class values</td><td>Refused in the profile too (items 54; section 9, "A class's alias")</td><td>Both are compile-time names</td><td>Members-only access (C3)</td></tr>
+<tr id="C-R10" data-kind="table-row"><td>C-R10</td><td><code>&amp;&amp;=</code> and <code>||=</code></td><td>Profile section 5</td><td>No gain over the plain forms on <code>bool</code></td><td><code>a = a &amp;&amp; b</code></td></tr>
+<tr id="C-R11" data-kind="table-row"><td>C-R11</td><td><code>keyof</code>, mapped, conditional and intersection types; keyed access <code>o[k]</code></td><td>Profile sections 1 and 2; notes 45, 50, 54</td><td>Type-level computation and reflection over member names. Caldril's types are what is written</td><td>Records, <code>switch</code>, <code>Map</code></td></tr>
+<tr id="C-R12" data-kind="table-row"><td>C-R12</td><td>User type predicates and assertion functions</td><td>Profile section 3</td><td>A function's claim about a type needs a run-time check to be sound; <code>is</code> already narrows</td><td><code>x is T</code></td></tr>
+<tr id="C-R13" data-kind="table-row"><td>C-R13</td><td>Truthiness on nullable objects (<code>if (o)</code>)</td><td>Profile section 5's one exception</td><td>Conditions are <code>bool</code> (<code>LANG-EXPR-003(1)</code>)</td><td><code>o != null</code></td></tr>
+</tbody>
+</table>
+<hr>
+</section>
+</section>
+<section id="1PK5TTKGBW" data-kind="section">
+<h2>4. Sequence</h2>
+<section id="WJ7X81MCP7" data-kind="section">
+<h3>4.0 Before any feature: write down what is true today</h3>
+<p>Repair the nine disagreements of section 2.1 and write the three unwritten rules of section 2.2 into <code>spec/10-language/</code>.
+This is specification work only, and it gives every later change a correct baseline to amend.</p>
+</section>
+<section id="5XVQF9DDBJ" data-kind="section">
+<h3>4.1 Before step 2 (items 1 to 7)</h3>
+<p>These are written at or above HIR: the grammar, the normalizer, the binder, the type checker and HIR lowering.
+None adds a MIR instruction or an RMOD structure, so reorganizing onto <code>Caldril.Backend</code> does not redo them.</p>
+<table>
+<thead>
+<tr><th>Order</th><th>Item</th><th>Depends on</th><th>Why here</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>C1 <code>let ref mut</code></td><td>Question 1</td><td>The mechanism is built; this is the cheapest and the owner named it</td></tr>
+<tr><td>2</td><td>C2 <code>never</code>, switch completion, <code>case is</code></td><td>None</td><td>Independent; improves every later sample and test</td></tr>
+<tr><td>3</td><td>C3 namespace qualifiers</td><td>None</td><td>Independent; binder only</td></tr>
+<tr><td>4</td><td>C4 patterns</td><td>None</td><td>Normalizer already does one level</td></tr>
+<tr><td>5</td><td>C5 array spread, <code>??=</code></td><td>None</td><td>Small</td></tr>
+<tr><td>6</td><td>C6 function values</td><td>C1 (a local function reads shared bindings)</td><td>Shares one adapter</td></tr>
+<tr><td>7</td><td>C7 base calls</td><td>Question 4</td><td>Needed before generic bases mean much</td></tr>
+</tbody>
+</table>
+<p>Items 2 to 5 are independent and can run as parallel streams.
+They all touch <code>Caldril.ebnf</code>, so the grammar edits should land in one agreed order, with the generated parser regenerated once per merge.</p>
+</section>
+<section id="1YCKQMJ8YC" data-kind="section">
+<h3>4.2 With step 2 (items 8 and 9)</h3>
+<table>
+<thead>
+<tr><th>Order</th><th>Item</th><th>Depends on</th><th>Why here</th></tr>
+</thead>
+<tbody>
+<tr><td>8</td><td>C8 constraints</td><td>Step 2's emission of raw-receiver interface calls; the RMOD contract change</td><td>Constraints first: the rest of the generics group is specified in their terms</td></tr>
+<tr><td>9</td><td>C9 generic records and aliases</td><td>C8</td><td>Uses the class-template path the backend already has</td></tr>
+</tbody>
+</table>
+<p>Design the contract change for constraints before step 2 starts, so that the reorganized compiler emits it from its first day.</p>
+</section>
+<section id="D75RJP90KT" data-kind="section">
+<h3>4.3 After step 2 (items 10 to 13)</h3>
+<table>
+<thead>
+<tr><th>Order</th><th>Item</th><th>Depends on</th><th>Why after</th></tr>
+</thead>
+<tbody>
+<tr><td>10</td><td>C10 generic bases</td><td>C7, C8, step 2</td><td>The inherited recipe and the closed-over-instantiation target are emitted only by <code>Caldril.Backend</code></td></tr>
+<tr><td>11</td><td>C11 virtual generic methods</td><td>C8, step 2</td><td><code>GENERIC_DISPATCH</code> is emitted only by <code>Caldril.Backend</code></td></tr>
+<tr><td>12</td><td>C12 envelope steps a and b</td><td>C9, step 2</td><td>Carriers live in the backend</td></tr>
+<tr><td>13</td><td>C13 module state</td><td>Questions 1 and 9, step 2</td><td><code>MODULE_INIT</code> is emitted only by <code>Caldril.Backend</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="KMZEJSJEK0" data-kind="section">
+<h3>4.4 Later, in any order</h3>
+<p>C14 interface inheritance, C15 abstract classes, C16 labels, C17 read-only views, C18, and C12 steps c and d.</p>
+</section>
+<section id="AXSATNZ90G" data-kind="section">
+<h3>4.5 What step 2 changes about cost</h3>
+<table>
+<thead>
+<tr><th>Feature</th><th>Before step 2</th><th>After step 2</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>C1 to C7</td><td>S to M</td><td>The same</td><td>Written above MIR</td></tr>
+<tr><td>C8 constraints</td><td>L</td><td>M</td><td>Raw-receiver calls and their evidence exist in the backend</td></tr>
+<tr><td>C10 generic bases</td><td>L</td><td>M</td><td>Two emission paths exist only in the backend</td></tr>
+<tr><td>C11 virtual generic methods</td><td>L</td><td>S to M</td><td>One RMOD section exists only in the backend</td></tr>
+<tr><td>C13 module state</td><td>L</td><td>M</td><td>One RMOD section exists only in the backend</td></tr>
+</tbody>
+</table>
+<p>Checked by search: <code>Caldril.Compiler.Emit</code>, <code>Caldril.Compiler.Mir</code> and <code>Caldril.Compiler.Semantics</code> contain no reference to <code>ModuleInit</code> or <code>GenericDispatch</code>.
+<code>Caldril.Rmod.Assembler</code> and <code>Caldril.Backend</code> do.</p>
+<hr>
+</section>
+</section>
+<section id="JCAE8NBW49" data-kind="section">
+<h2>5. Questions for the owner</h2>
+<p><strong>Answered, 2026-11-29:</strong> questions 1 to 4, each with its recommendation.
+Questions 5 to 11 are open.</p>
+<p>Each has a recommendation.
+Questions 1, 3, 4 and 9 decide scope; the rest decide spelling.</p>
+<ol>
+<li>
+<p><strong>May a native Caldril module require relocating stores?</strong></p>
+<ul>
+<li><code>let ref mut</code> (C1) produces capture cells, and the emitter already marks any module with a cell as requiring relocating stores.
+The policy is per isolate, so Std and every other module in that isolate run under it too (<code>VM-RELOC-001(5)</code>).
+<code>VM-RELOC-001(3)</code> promises that a Caldril program never asks for it.
+Module state (C13) raises the same question.</li>
+<li>The alternative is cells under conventional stores.
+That needs a VM and loader change (a cell layout is accepted only in a relocating module today), and a write of a task-built object into a cell would trap <code>CrossStoreRef</code>, as a write into any Caldril object does now.</li>
+<li><strong>Recommendation:</strong> yes, a Caldril module that uses <code>let ref mut</code> or module state requires relocating stores, as built.
+It is already the owner-approved policy for the same mechanism, it changes nothing for a module that uses neither feature, and the mapped-references proposal can replace the mechanism later without changing the syntax.</li>
+</ul>
+</li>
+<li>
+<p><strong>Is <code>let ref mut x = v</code> the spelling?</strong>
+It reads as "a mutable binding that closures hold by reference". A reader could take <code>let ref mut r = a;</code> for an alias of <code>a</code>, which it is not.</p>
+<ul>
+<li><strong>Recommendation:</strong> keep it.
+It is the name the study and <code>CMP-SHARE</code> already use.
+Write the rule that a <code>let</code> never aliases, and refuse <code>let ref x</code> and patterns.</li>
+</ul>
+</li>
+<li>
+<p><strong>Should assigning a value-captured <code>let mut</code> inside a closure become an error?</strong>
+Today it compiles and writes the closure's private copy (section 2.2, row 2).</p>
+<ul>
+<li><strong>Recommendation:</strong> yes, once <code>let ref mut</code> exists, with a diagnostic naming both fixes.
+It refuses programs that compile today, so it needs a sweep of Std and the tests first.
+If the sweep finds real uses of the private copy, keep it legal and write the rule into <code>LANG-FUNC-004</code> instead.</li>
+</ul>
+</li>
+<li>
+<p><strong>Must a derived class call its base's constructor?</strong>
+Today the base's constructor silently never runs (section 2.2, row 1).</p>
+<ul>
+<li><strong>Recommendation:</strong> yes.
+When the base declares a constructor, the derived class must declare one with <code>: base(args)</code>, or it is an error.
+A silent skip is the kind of hidden rule the owner has ruled out.
+No Caldril source in <code>std/</code> or <code>examples/</code> has a base class, and the one in <code>components/caldril-vm/tests/</code> has a base without a constructor, which the rule leaves alone.</li>
+</ul>
+</li>
+<li>
+<p><strong>Constraint spelling: <code>&lt;T: Shape &amp; Named&gt;</code>, or a <code>where</code> clause?</strong></p>
+<ul>
+<li><strong>Recommendation:</strong> <code>:</code> and <code>&amp;</code>, inline.
+<code>:</code> already means "is a" in a class head.
+Limit constraints to interfaces, at most one class, and <code>object</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Should a switch over a closed type without a <code>default</code> be required to be exhaustive?</strong>
+C2 as proposed is additive: exhaustiveness only lets the checker see that a function ends.</p>
+<ul>
+<li><strong>Recommendation:</strong> adopt the additive form now.
+Decide the requirement separately, after a sweep shows how many existing switches it would refuse.
+It is the better stance in the end: adding an enum member should break every switch that forgot it.</li>
+</ul>
+</li>
+<li>
+<p><strong>Record patterns: <code>{ x, y }</code> and <code>{ x = px }</code>?</strong>
+The second mirrors a record literal's <code>field = value</code>.
+Should record literals gain the matching shorthand, <code>{ x, y }</code> for <code>{ x = x, y = y }</code> (a parse error today, probe <code>v05</code>)?</p>
+<ul>
+<li><strong>Recommendation:</strong> yes to the pattern form; yes to the literal shorthand too, so the two stay mirror images.</li>
+</ul>
+</li>
+<li>
+<p><strong>Should <code>_</code> in a pattern bind nothing?</strong>
+It is an ordinary name today (probe <code>v02</code>).</p>
+<ul>
+<li><strong>Recommendation:</strong> yes, in patterns only, so that no existing program changes.</li>
+</ul>
+</li>
+<li>
+<p><strong>Is module-level mutable state wanted in Caldril at all?</strong>
+Caldril left it out on purpose, and it is the one item here that changes the language's character.
+The proposal limits it hard: inert initializers only, never exported, no capabilities, per isolate.</p>
+<ul>
+<li><strong>Recommendation:</strong> yes, with those limits, last.
+Per-isolate state does not weaken isolation, and code that needs a counter or a cache today has to thread it through every call or hide it in a class instance passed everywhere.
+If the owner would rather keep Caldril free of ambient state, drop C13 and keep C3, which is the part of "module objects" that costs nothing.</li>
+</ul>
+</li>
+<li>
+<p><strong>Confirm the rejections,</strong> in particular accessors (C-R1): a property read never runs code.</p>
+<ul>
+<li><strong>Recommendation:</strong> confirm all of section 3.3.</li>
+</ul>
+</li>
+<li>
+<p><strong>Should items 1 to 7 start before step 2, or wait?</strong></p>
+<ul>
+<li><strong>Recommendation:</strong> start before, on the condition that each is implemented at or above HIR.
+A stream that finds it needs a new MIR instruction stops and waits for step 2.</li>
+</ul>
+</li>
+</ol>
+<hr>
+</section>
+<section id="QQ39WMZVWG" data-kind="section">
+<h2>6. Evidence</h2>
+<p>Everything is under <code>/tmp/claude-1000/-home-robert/3a8ee5c4-2d50-4b81-b7e2-e9d872b2370d/scratchpad/caldril-syntax/</code>.</p>
+<table>
+<thead>
+<tr><th>Path</th><th>Holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>proposal.html</code></td><td>This document</td></tr>
+<tr><td><code>grammar/Caldril.proposed.ebnf</code></td><td><code>Caldril.ebnf</code> with the changes of C1 to C14 applied</td></tr>
+<tr><td><code>grammar/Caldril.proposed.diff</code></td><td>The same, as a unified diff against the clone's grammar (247 lines)</td></tr>
+<tr><td><code>grammar/Caldril.later.ebnf</code>, <code>grammar/Caldril.later.diff</code></td><td>The further changes of C15 to C17</td></tr>
+<tr><td><code>grammar/patch.py</code>, <code>grammar/patch-later.py</code></td><td>The scripts that made them; each replacement asserts that its target occurs exactly once</td></tr>
+<tr><td><code>samples/</code></td><td>Seven programs in the proposed syntax; all parse under the proposed grammar, none under today's</td></tr>
+<tr><td><code>later/h_later.caldril</code></td><td>A program using abstract classes, <code>const</code> array types and labels</td></tr>
+<tr><td><code>probes/</code></td><td>69 programs compiled with today's <code>bin/caldril-compile</code> to establish "Caldril today"</td></tr>
+<tr><td><code>repo-base.txt</code>, <code>repo-proposed.txt</code>, <code>repo-later.txt</code></td><td>Pass or fail for every Caldril source under each grammar; they differ only on the probes</td></tr>
+</tbody>
+</table>
+<p><strong>Probes cited.</strong></p>
+<table>
+<thead>
+<tr><th>Probe</th><th>Shows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>p01</code>, <code>p02</code>, <code>u02</code></td><td>Value capture; a closure's write goes to its own persistent copy</td></tr>
+<tr><td><code>p03</code>, <code>p16</code>, <code>r12</code>, <code>r13</code></td><td>Generic record, alias, struct and enum are parse errors</td></tr>
+<tr><td><code>p04</code>, <code>r14</code></td><td>No constraints; a <code>T</code> cannot be cast to an interface</td></tr>
+<tr><td><code>p05</code>, <code>r05</code>, <code>p06</code>, <code>r15</code></td><td>Method values and generic function values are refused</td></tr>
+<tr><td><code>p07</code>, <code>p08</code>, <code>v02</code></td><td>No nested or <code>foreach</code> patterns; <code>_</code> is an ordinary name</td></tr>
+<tr><td><code>p09</code>, <code>r03</code>, <code>t04</code>, <code>p30</code></td><td>No switch or <code>if</code> chain is ever complete</td></tr>
+<tr><td><code>p29</code>, <code>r01</code>, <code>v01</code></td><td><code>never</code> ends control flow but is not a value; a <code>never</code> function cannot return</td></tr>
+<tr><td><code>r02</code>, <code>r11</code></td><td>An enum does not convert to or from <code>i32</code></td></tr>
+<tr><td><code>p12</code>, <code>t02</code></td><td>No <code>ref</code> lambda parameter; a named function with one works as a value</td></tr>
+<tr><td><code>p13</code>, <code>p15</code>, <code>p26</code>, <code>p28</code></td><td>Interface inheritance, generic bases, virtual generic methods and <code>abstract</code> are refused</td></tr>
+<tr><td><code>p14</code>, <code>p19</code></td><td>No array spread; no <code>??=</code></td></tr>
+<tr><td><code>p18</code>, <code>r04</code></td><td>No function in a block; a lambda cannot recurse</td></tr>
+<tr><td><code>p21</code>, <code>s01</code>, <code>v03</code>, <code>v04</code></td><td>No base call; the base constructor never runs; <code>this</code> is an implicit declaration</td></tr>
+<tr><td><code>q04</code>, <code>q05</code>, <code>q06</code></td><td>A namespace qualifies a type but not a function</td></tr>
+<tr><td><code>p24</code>, <code>p25</code></td><td>No top-level <code>let</code>; no <code>let ref</code></td></tr>
+<tr><td><code>r06</code>, <code>r07</code>, <code>r10</code>, <code>p10</code></td><td>The type-argument envelope's refusals</td></tr>
+<tr><td><code>r18</code>, <code>p11</code>, <code>r20</code>, <code>p17</code></td><td>What Caldril already has: optional fields, record and class spread, union narrowing</td></tr>
+</tbody>
+</table>
+<p><strong>What was not checked.</strong></p>
+<ul>
+<li>No compiler or VM code was written; sizes are estimates from reading.</li>
+<li>The grammar check covers parsing, not the normalizer's projection of the new nodes.</li>
+<li>Caldril programs embedded as strings in the C# test projects were not parsed under the proposed grammar.</li>
+<li>The search for classes with a base covers <code>std/</code>, <code>examples/</code> and <code>components/caldril-vm/tests/</code>, not the Caldril sources inside the C# tests.</li>
+</ul>
+</section>
+</article>

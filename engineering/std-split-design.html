@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Splitting Std into a platform layer and language libraries (proposal)</title>
+<article id="DPNBN6JJWM" data-kind="log">
+<h1>Splitting Std into a platform layer and language libraries (proposal)</h1>
+<p><strong>Status: a proposal for the owner, not decided</strong> (2026-11-29).
+Its renames are made with the mechanical rename tool of step C3, never by hand.</p>
+<section id="H3YM8HWKGC" data-kind="section">
+<h2>Why</h2>
+<p>Caldril now has two languages over one VM, and each has its own standard library: Caldril's <code>Std</code>, written in Caldril, and the TypeScript profile's <code>Caldril.TypeScript.Runtime</code>, written in TypeScript.
+Both rest on the same host-facing features: capabilities, world services, concurrency, I/O and bytes.
+Today those features live inside Caldril's <code>Std</code>, a single module of about 431 KB, together with Caldril's own collections and formatting and a set of JavaScript-compatibility helpers.
+That costs in three ways.</p>
+<ul>
+<li><strong>Start-up.</strong>
+A machine that references <code>Std</code> loads, links and verifies all of it.
+Loading <code>Std</code> contributes to the cost of a fresh invocation.
+Every TypeScript program references <code>Std</code> and uses a sliver of it.
+The browser compiler also loads these bytes.</li>
+<li><strong>Churn.</strong>
+Any change to Caldril's collections changes <code>Std</code>'s digest, and with it the import pin of every TypeScript program and every consumer's lock file.</li>
+<li><strong>Layering.</strong>
+The host contract is bundled with libraries that should be free to evolve with their language.</li>
+</ul>
+</section>
+<section id="FZMS4AF56M" data-kind="section">
+<h2>The layers</h2>
+<ol>
+<li><strong>Prelude</strong> (as today): intrinsic interfaces and the declarations the compilers know.</li>
+<li><strong>Platform:</strong> the host-facing contract, shared by every language.
+<ul>
+<li>Capabilities and grants, world-service clients and the service wire.</li>
+<li>Fibers, tasks, isolates and ports.</li>
+<li>Console, files, time, arguments, bytes and UTF-8.</li>
+<li>The deterministic primitives both languages must share so that they compute and print identically: number text, number parsing, and the bundled f64 math.</li>
+<li>The strictest stability and specification apply here.</li>
+</ul>
+</li>
+<li><strong>Language libraries</strong>, each depending on Platform and the Prelude only:
+<ul>
+<li><strong>Caldril's standard library:</strong> collections, formatting, text, iteration, equality and parsing, in Caldril's idioms (<code>Result</code>, <code>Option</code>);</li>
+<li><strong><code>Caldril.TypeScript.Runtime</code></strong>, which is already written in TypeScript, over the profile's semantics.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="KJTCZPS31S" data-kind="section">
+<h2>Today's <code>Std</code>, file by file, and a proposed home</h2>
+<p>A dependency scan of <code>std/</code> must confirm every row before anything moves: a file can call into another layer, and a cycle decides a different cut.</p>
+<table>
+<thead>
+<tr><th>File (<code>std/</code>)</th><th>Proposed home</th><th>Note</th></tr>
+</thead>
+<tbody>
+<tr><td><code>grants</code>, <code>services</code>, <code>service_wire</code></td><td>Platform</td><td>The capability and service contract</td></tr>
+<tr><td><code>fiber</code>, <code>task</code>, <code>port</code></td><td>Platform</td><td>Concurrency</td></tr>
+<tr><td><code>console</code>, <code>fs</code>, <code>time</code>, <code>args</code></td><td>Platform</td><td>Host I/O</td></tr>
+<tr><td><code>utf8</code></td><td>Platform</td><td>Bytes and text encoding</td></tr>
+<tr><td><code>math</code></td><td>Platform for the deterministic primitives; Caldril's library for any idiomatic surface</td><td>Split by function</td></tr>
+<tr><td><code>parse</code>, <code>format</code></td><td>Platform for number text and parsing primitives; Caldril's library for the rest</td><td>Split by function: both languages must print numbers identically</td></tr>
+<tr><td><code>collections</code>, <code>iteration</code>, <code>equality</code>, <code>text</code>, <code>di</code></td><td>Caldril's library</td><td></td></tr>
+<tr><td><code>source_string</code></td><td><code>Caldril.TypeScript.Runtime</code>, or Platform if what it provides is language-neutral</td><td>The new runtime imports <code>Std.SourceString</code> today</td></tr>
+<tr><td><code>source_array</code>, <code>source_collections</code>, <code>source_dictionary</code>, <code>source_dictionary_operations</code>, <code>source_math</code>, <code>source_number</code>, <code>source_regex</code>, <code>source_undefined</code></td><td>Deleted with the old TypeScript compiler (C1), unless the scan finds a remaining user</td><td>JavaScript-semantics helpers for the older TypeScript frontend</td></tr>
+<tr><td><code>node_fs</code>, <code>node_path</code>, <code>node_url</code></td><td>Deleted with C1</td><td>Node-compatibility helpers</td></tr>
+<tr><td><code>prelude.caldril</code></td><td>Prelude (unchanged)</td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="4MCQB6AXQB" data-kind="section">
+<h2>Types that cross languages</h2>
+<p>A TypeScript program may import a Caldril module, and then it sees Caldril types.
+Today the corpus's TypeScript programs import <code>Std/Std</code> 17 times, 16 of them for Caldril's <code>List</code>.</p>
+<p><strong>The rule proposed:</strong> a type meant to cross languages lives in Platform.
+A program that uses any other Caldril library type references Caldril's library and pays its load only then.
+Which of today's types cross (<code>List</code>, bytes, the service types) is decided with the dependency scan.</p>
+</section>
+<section id="HQMRG5HM2R" data-kind="section">
+<h2>Names</h2>
+<p>The owner intends to rename a good deal, so the names here are placeholders.
+"Platform" is the new layer; "Caldril's library" is today's <code>Std</code> without Platform.
+Either <code>Std</code> stays Caldril's library name and the platform layer gets a new one, or <code>Std</code> becomes the shared platform and Caldril's library is renamed.
+Every rename (module names, namespaces, import paths in Caldril and TypeScript sources, <code>.rproj</code> references, tests, and documentation references) is made by the C3 rename tool from a rename map, and checked by the full verify.</p>
+</section>
+<section id="DCYRD59CKB" data-kind="section">
+<h2>Basic collections as intrinsic interfaces</h2>
+<p>The owner asked why the basic collections are library code rather than intrinsic interfaces, as <code>Array&lt;T&gt;</code> and <code>String</code> are.</p>
+<ul>
+<li><strong>Today:</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are about 450 lines of Caldril in <code>components/caldril-compiler/std/collections.caldril</code>, and the TypeScript runtime has its own <code>Map</code> and <code>Set</code> over IR table helpers.</li>
+<li><strong>The reason they are library code:</strong> equality and hashing rest on built-in exact-type intrinsics (<code>@equals_builtin&lt;T&gt;</code>, with <code>hashOf</code> and <code>equalsOf</code>), with the constraint that intrinsic handlers cannot call bytecode, so a VM-native collection could not call user code to compare keys.</li>
+<li><strong>Why that need not stop it:</strong> <code>==</code> never runs user code in Caldril (LANG-OBJ-010), and the TypeScript profile's <code>Map</code> and <code>Set</code> compare with SameValueZero and object identity, which never run user code either.
+Built-in equality and hashing therefore cover nearly every key.
+Only a class that opts into the library's equality protocol would still need a library collection.</li>
+</ul>
+<p><strong>What making the basic collections intrinsic would give:</strong></p>
+<ul>
+<li>one implementation shared by both languages, with identical hashing and insertion-order iteration;</li>
+<li>native speed (the corpus's Map- and Set-heavy programs are among its slowest);</li>
+<li>a smaller Caldril library and TypeScript runtime;</li>
+<li>an answer to the cross-language type question for collections: a VM <code>Map&lt;K, V&gt;</code> is the same type in Caldril and TypeScript.</li>
+</ul>
+<p><strong>What it would cost:</strong></p>
+<ul>
+<li>more trusted C++, which must come under the loader-hardening coverage (the sanitizer build and the fuzzer);</li>
+<li>work accounting for O(n) native operations, which count as one instruction today.
+The owner's answer is to give intrinsics the VM's budget, as a metered charge: see "Metering intrinsics" below;</li>
+<li>one VM contract for what the languages differ on (NaN and ±0 keys, mutation during iteration), with thin adapters in each library;</li>
+<li>a decision record, since it changes the Prelude, the VM and the spec.</li>
+</ul>
+<p><strong>Proposed:</strong> decide it inside C4, and before deciding, prototype <code>Map</code> as an intrinsic interface and measure corpus run time and start-up against today's library <code>Map</code>.
+If it is adopted, the basic collections live in the Prelude (or Platform), and both language libraries wrap them.</p>
+</section>
+<section id="04AW8PYE20" data-kind="section">
+<h2>Metering intrinsics: charging their work to the VM budget</h2>
+<p>The owner's proposal, 2026-11-29: give intrinsics the VM's budget counters, so that an intrinsic charges the work it does.</p>
+<ul>
+<li><strong>The shape:</strong> each intrinsic declares, in the intrinsic contract, a cost function of its inputs: elements touched, bytes copied, probes made.
+When it runs, the VM charges that many work units against the budget that counts instructions.
+An ordinary instruction stays one unit.</li>
+<li><strong>Declared, not free:</strong> the charge must be identical on native and WebAssembly and on every run, as instruction counts are today (they are part of the native = WASM comparison).
+A cost fixed in the contract, as a function of the inputs, keeps that; an intrinsic choosing its own charge at run time would not.</li>
+<li><strong>It fixes an existing gap.</strong>
+A string search, an array copy, a sort or a number's text counts as one instruction today, however much it does.
+Native intrinsics can do work beyond the instruction count.
+The allocator charges heap use.
+Metering makes <code>caldril-run --max-instructions</code>, the corpus's budget and a host's per-invocation budget true bounds on work.</li>
+<li><strong>Intrinsic collections then need nothing special:</strong> they are more intrinsics with cost functions.</li>
+</ul>
+<p><strong>To settle:</strong></p>
+<ol>
+<li><strong>Exhaustion mid-operation.</strong>
+Either check before dispatch, so that an operation that does not fit leaves the machine at the instruction boundary and the next step dispatches it again, or let it overdraw and carry the debt into later steps.
+Both are deterministic.
+Either way progress must be guaranteed when a slice is smaller than one operation's cost, as a budget of zero takes one boundary today (HOST-STEP-002).</li>
+<li><strong>Units:</strong> what a unit is for each kind of work, specified per intrinsic.</li>
+<li><strong>Collection:</strong> whether garbage collection triggered by an allocation is charged too.</li>
+<li><strong>Specification:</strong> the rules this changes: HOST-STEP-002, VM-DIAG-014 and the intrinsic contract.
+A decision record goes with them.</li>
+</ol>
+<p>It does not depend on the split, so it can land before it: before Phase C, or beside Phase B.</p>
+</section>
+<section id="JN6ME49H8E" data-kind="section">
+<h2>Documentation</h2>
+<ul>
+<li><strong>Living documents are rewritten by the rename tool:</strong> the specification, the TypeScript profile, the guides, READMEs, examples and the consumer note.
+The standard-library chapters (<code>spec/20-standard-library/</code>) are restructured into Platform chapters and a chapter per language library, and <code>Caldril.TypeScript.Runtime</code> gets its own reference beside them.</li>
+<li><strong>Historical documents keep the names of their time:</strong> decision records and per-wave design notes record what was decided as it was named then.
+Rewriting them would falsify the history.</li>
+<li><strong>A rename log keeps history readable:</strong> one checked-in map from old name to new, generated by the tool on every apply, so that any name in a record can be followed to its current one.</li>
+</ul>
+</section>
+<section id="8TG6PX9MMW" data-kind="section">
+<h2>Migration</h2>
+<ul>
+<li><strong>Digests:</strong> every module's digest changes once.
+</li>
+<li><strong>Imports:</strong> the rename tool rewrites <code>Std/…</code> imports in this repository.
+For consumers, the consumer note lists the old and new paths, and the compilers give a diagnostic naming the new home of a moved name for one release.</li>
+<li><strong>Measure:</strong> the fresh-machine cost for a TypeScript program with and without the split, to show the start-up gain.</li>
+</ul>
+</section>
+<section id="BQ970B3CYH" data-kind="section">
+<h2>Gate</h2>
+<p>Phase C's gate applies: identical behaviour on every Caldril and TypeScript program in the repository, on native and WebAssembly, before and after.
+In addition, the start-up measurement above is recorded.</p>
+</section>
+<section id="1Z3TMGV3WC" data-kind="section">
+<h2>Open questions</h2>
+<ol>
+<li>The names (after the rename tool exists).</li>
+<li>Is Platform one module, or a few (for example the contract and services apart from concurrency and I/O), so that a host loads only what it grants?</li>
+<li>Which types cross languages and so live in Platform (<code>List</code>?).</li>
+<li>Where exactly number text and parsing sit, so that both languages share one implementation.</li>
+<li>Whether the <code>node_*</code> modules have a user after C1.</li>
+<li>Whether the basic collections become intrinsic interfaces (above), decided after the <code>Map</code> prototype's measurement, with intrinsics metered first.</li>
+<li>Confirm the documentation policy: living documents renamed, history kept, with a rename log.</li>
+</ol>
+</section>
+</article>

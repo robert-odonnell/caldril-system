@@ -1,0 +1,1 @@
+fn main() -> i32 { let f = fn<T>(x: T) -> T => x; return 0; }

@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Boundary facts for copy-in / copy-out of generated cells</title>
+<article id="97JBZX3BQ1" data-kind="log">
+<h1>Boundary facts for copy-in / copy-out of generated cells</h1>
+<p>Checkout read: <code>capture-study/caldril-proto</code> (paths below are relative to it).
+Toolchain: <code>capture-study/bin-dev</code>.
+Experiments: <code>capture-study/boundary/experiments/</code> (sources, <code>.rmod</code> outputs).
+Nothing outside <code>boundary/</code> was written.
+"Not determined" marks what I did not establish.</p>
+<p>Commands used for every experiment (from <code>boundary/experiments</code>):</p>
+<pre><code>../../bin-dev/caldril-compile compile F -o F.rmod
+../../bin-dev/caldril-run F.rmod --module-path ../../bin-dev/std --allow console [--allow spawn]
+node F.ts                                                  # TypeScript reference
+RILL_BIN=$PWD/../../bin-dev node ../../harness/wasm-run.mjs F.rmod          # WASM
+RILL_ALLOW=console,spawn RILL_BIN=... node wasm-run-allow.mjs F.rmod        # WASM with a spawn grant</code></pre>
+<p><code>wasm-run-allow.mjs</code> is a copy of the harness runner with the <code>allow</code> string taken from <code>RILL_ALLOW</code>.</p>
+<section id="AQDYTF60YE" data-kind="section">
+<h2>Headline facts</h2>
+<ol>
+<li>Today's VM enforces <strong>"no illegal cross-store references"</strong>, not "no writes outside your execution boundary". The write barrier never looks at the executing fiber or its current store.
+A child task can read anything it holds a handle to, and can write scalars into parent-owned objects; only a reference to a shorter-lived store is refused.</li>
+<li>No spec clause states "a task may not write outside its own store". The nearest text is <code>CMP-TS-006(7)</code>, and it speaks only of <em>storing a value created inside the async body</em> (a reference).</li>
+<li>The async machinery itself writes across the boundary: the worker fiber writes <code>Task.value</code> and <code>Task.done</code> into a <code>Task&lt;T&gt;</code> object that the caller's store owns.</li>
+<li>A fiber and a child store are created at <strong>every</strong> call of an async function, at the call.
+The body does not run until the caller yields (first <code>await</code> poll, <code>.get()</code>, join).
+JavaScript runs the body to its first <code>await</code> at the call.</li>
+<li>Promotion targets the root store only, and it copies <strong>every</strong> non-root object reachable from the value, including objects the parent owns.</li>
+<li>Isolates return <code>array&lt;u8&gt;</code> only.
+Mailboxes carry <code>array&lt;u8&gt;</code> (plus mailbox capabilities as metadata) only.
+World services carry contract-typed fields encoded as bytes, and only the host can be the receiver.
+Host natives carry typed values, only to the host, only from the root isolate, never function types.</li>
+<li>The owner's five steps run today in plain <code>.caldril</code> with a mailbox and a send-only capability, for a task and for an isolate, natively and under WASM (experiments M1, M2, M3).
+What plain code cannot do is find the cells inside a closure it was handed, serialise arbitrary typed values, or make the parent apply a message without parent code that receives it.</li>
+</ol>
+<hr>
+</section>
+<section id="8K56EHPF0H" data-kind="section">
+<h2>1. The execution-boundary rule</h2>
+<section id="VERCPGZG9S" data-kind="section">
+<h3>Clauses</h3>
+<table>
+<thead>
+<tr><th>Clause</th><th>Says</th><th>File</th></tr>
+</thead>
+<tbody>
+<tr id="2NM70DEMCP" data-kind="table-row"><td><code>VM-STORE-004(1,2)</code></td><td>A reference from store <code>from</code> to store <code>to</code> is legal only if same store, <code>to</code> is root, or <code>to</code> is a live ancestor. Sibling and parent-to-child are illegal</td><td><code>spec/50-virtual-machine/10-stores.html</code></td></tr>
+<tr id="3SS0F1GSW4" data-kind="table-row"><td><code>VM-STORE-005(1)</code></td><td>The barrier runs "before a reference-typed value is written into a container's field"</td><td>same</td></tr>
+<tr id="E5K640MVXX" data-kind="table-row"><td><code>VM-STORE-005(2)</code></td><td>"The check is skipped for non-reference fields, null values, and generic ABI slots whose exact type witness is a closed scalar". "It applies uniformly to same-fiber and cross-fiber writes -- there is no fiber-specific exemption"</td><td>same</td></tr>
+<tr id="K6EH23XCHG" data-kind="table-row"><td><code>VM-STORE-006</code></td><td>Any read or write through a handle whose store is dead fails as <code>InvalidHandle</code></td><td>same</td></tr>
+<tr id="0RRMET0Z4F" data-kind="table-row"><td><code>VM-STORE-008(1)</code></td><td>A spawned fiber's store is a child of the spawner's current store, "so it can only reference back into its spawner's store chain, never a sibling fiber's"</td><td>same</td></tr>
+<tr id="M38KE2GZVE" data-kind="table-row"><td><code>VM-STORE-009</code></td><td><code>@promote</code> copies into the root store</td><td>same</td></tr>
+<tr id="M6E1006GVF" data-kind="table-row"><td><code>VM-FIBER-006(1)</code></td><td>Spawn gives the fiber "a fresh arena store nested under the spawning fiber's current store"</td><td><code>11-fibers-and-scheduler.html</code></td></tr>
+<tr id="D0MKEN6Z51" data-kind="table-row"><td><code>VM-ISO-001(1,2)</code></td><td>"An isolate does not read or mutate another isolate's heap, stores, frames, or fiber state"; cross-isolate data "uses copied messages or an explicit VM transfer operation"</td><td><code>12-isolates-and-supervision.html</code></td></tr>
+<tr id="CMP-TS-006(7)" data-kind="table-row"><td><code>CMP-TS-006(7)</code></td><td>An async source function "may read module state and the values passed to it, and its completed result crosses back to the caller by promotion. Storing a value created inside the async body into module-level or other longer-lived state is outside the subset and traps <code>CrossStoreRef</code>; a failing async body therefore leaves no partially built values behind in shared state"</td><td><code>CMP-TS-006(7)</code></td></tr>
+<tr id="DY7P9Z1W1R" data-kind="table-row"><td><code>LANG-ASYNC-006(1)</code></td><td>No <code>ref</code>/<code>ref mut</code> parameters on <code>async fn</code>, "because the function's work can outlive the calling frame"</td><td><code>spec/10-language/10-asynchrony-and-concurrency-surface.html</code></td></tr>
+<tr id="67EFCYM6HP" data-kind="table-row"><td><code>VM-CAP-002(4)</code></td><td>"The isolate is the trust boundary. Within one isolate, all admitted bytecode is equally trusted"</td><td><code>14-capabilities-and-world-services.html</code></td></tr>
+</tbody>
+</table>
+<p>A search of <code>spec/</code> and <code>engineering/decisions/</code> for "execution boundary", "copy-in", "copy-out", "write-back", "value-result", "inout" found nothing.</p>
+</section>
+<section id="P0P8GBQ3BT" data-kind="section">
+<h3>Code</h3>
+<ul>
+<li><code>checkWriteBarrier</code>, <code>vm/src/runtime/vm/vm_exec_helpers.cpp:161-204</code>.
+Returns true at once when <code>!fieldIsRef || valueRef == 0</code> (line 167).
+Otherwise compares <code>getOwnerStore(container)</code> with <code>getOwnerStore(value)</code> through <code>StoreRegistry::canReference</code> (<code>memory/store.cpp:68</code>).
+It takes no fiber and no current store.</li>
+<li>Callers: <code>ST_FIELD</code> (<code>opcodes/memory_ops.h:89-131</code>), wide and 64-bit field stores (<code>opcodes/wide_ops.h</code>), interface boxing (<code>opcodes/object_ops.h:170</code>), aggregates (<code>opcodes/aggregate_ops.h:96</code>), array stores (<code>intrinsics/array_intrinsics.h:104,223</code>), indirect stores (<code>memory/address_access.h:310</code>).</li>
+<li>Reads: the only check is that the owning store is alive (<code>memory/gc_heap.cpp:110</code>, <code>VM-STORE-006</code>).</li>
+</ul>
+</section>
+<section id="J1HSJ2BSTE" data-kind="section">
+<h3>Answers</h3>
+<ul>
+<li><strong>(a) May a child fiber read a parent-store object?</strong>
+Yes.
+Nothing checks who reads.
+Experiment E4.</li>
+<li><strong>(b) May it write a scalar field of a parent-store object?</strong>
+Yes, the VM allows it.
+No clause forbids it.
+Experiments E1 (<code>.caldril</code>, <code>.ts</code>) and manual a3.</li>
+<li><strong>(c) Reference writes.</strong>
+A reference to an object in the child's store traps <code>CrossStoreRef</code> (E2 <code>.caldril</code>, E2 <code>.ts</code>, manual a2).
+A reference to a parent-owned or root-owned object is allowed (E3).
+A reference the child promoted first is allowed (E5, E6).</li>
+</ul>
+</section>
+<section id="FP7FH9J1HV" data-kind="section">
+<h3>Experiments</h3>
+<table>
+<thead>
+<tr><th>File</th><th>What</th><th>Output</th></tr>
+</thead>
+<tbody>
+<tr><td><code>e1-scalar-field.caldril</code></td><td>async child does <code>b.n = b.n + 41</code> on the parent's <code>Box</code></td><td><code>42</code></td></tr>
+<tr><td><code>e1-scalar-field.ts</code></td><td>same in TypeScript</td><td><code>42</code></td></tr>
+<tr><td><code>e2-ref-field.caldril</code></td><td>child does <code>b.other = new Box()</code></td><td><code>trap CrossStoreRef: illegal cross-store reference</code></td></tr>
+<tr><td><code>e2-ref-field.ts</code></td><td>child does <code>b.s = b.s + \</code>x${k}``</td><td><code>trap CrossStoreRef</code></td></tr>
+<tr><td><code>e3-ref-field-parent-value.caldril</code></td><td>child stores a parent-owned object and a string literal into the parent's object</td><td><code>5</code>, <code>7</code></td></tr>
+<tr><td><code>e4-read-parent.caldril</code></td><td>child reads scalar and reference fields; parent changes <code>b.n</code> after the call</td><td><code>102</code> (child read the later value)</td></tr>
+<tr><td><code>e5-promote-then-store.caldril</code></td><td>child does <code>b.other = @promote&lt;Box&gt;(c)</code></td><td><code>9</code></td></tr>
+<tr><td><code>e6-promote-nonroot-parent.caldril</code></td><td>same, parent object in a non-root store</td><td><code>9</code></td></tr>
+</tbody>
+</table>
+<hr>
+</section>
+</section>
+<section id="K4380FJ5DR" data-kind="section">
+<h2>2. What a boundary is</h2>
+<table>
+<thead>
+<tr><th>Construct</th><th>Creates</th><th>Current store inside</th><th>Parent store</th><th>Dies</th><th>Reachable from TypeScript</th></tr>
+</thead>
+<tbody>
+<tr><td>Call of an <code>async</code> function</td><td>fiber + store, at the call</td><td>the fiber's own store</td><td>the caller's current store at the call</td><td>when the fiber finishes, faults or is cancelled (<code>vm_fibers.cpp:241-254</code>, called from <code>recordFiberStop</code> <code>:556-650</code>), whether or not anyone joined</td><td>Yes: <code>async function</code>, top-level <code>await</code></td></tr>
+<tr><td><code>Std.Fib.spawn</code> / <code>spawnWithCancel</code> (<code>@fiber_spawn</code>, <code>@fiber_spawn_with_cancel</code>)</td><td>same</td><td>same</td><td>same</td><td>same</td><td>Not determined (no TypeScript surface found)</td></tr>
+<tr><td><code>with (expr) [as name] { }</code></td><td>store only, same fiber: <code>ENTER_STORE</code> / <code>EXIT_STORE</code> (<code>MirCompiler.cs:5471-5500</code>, <code>VM-STORE-007</code>)</td><td>new store</td><td>previous current store</td><td>at block exit, including unwind</td><td><code>NodeKind.WithStatement</code> is in the elaborator's admitted kinds; whether it elaborates to this is not determined</td></tr>
+<tr><td><code>Std.Iso.spawnWith</code> (<code>ISOLATE_SPAWN</code>)</td><td>isolate: own heap, store registry, scheduler, authority table</td><td>the child's root store</td><td>none</td><td>isolate exit</td><td>Not determined (none found)</td></tr>
+<tr><td>Host native call</td><td>no store; runs on the host, root isolate only (<code>VM-NATIVE-004</code>)</td><td>–</td><td>–</td><td>–</td><td>Yes (native interfaces)</td></tr>
+</tbody>
+</table>
+<p>Async call, in detail:</p>
+<ul>
+<li><code>AsyncHirRewriter.cs:10-45</code> turns every <code>async</code> source function into a wrapper whose body is <code>return AsyncStart(worker)</code>, plus a worker function holding the original body.</li>
+<li><code>LowerAsyncStart</code>, <code>MirCompiler.cs:3190-3302</code>, runs in the wrapper, on the <strong>caller's</strong> fiber.
+It allocates the <code>Task&lt;T&gt;</code> object, builds the worker's closure environment, makes the closure, emits <code>FiberSpawn</code> unconditionally, and stores the fiber id in <code>Task.fiberId</code>.
+So the task object and the environment are in the caller's current store.</li>
+<li><code>FiberSpawnHandler</code>, <code>vm/src/runtime/vm/intrinsics/fiber_intrinsics.h:130-190</code>: creates the store (<code>:164</code>, <code>createStore(c.fiber.currentStore)</code>), sets it current, and appends the fiber to the tail of the run queue (<code>:184</code>).
+It does not switch to it.</li>
+<li><code>await</code> (<code>LowerAwaitedTask</code>, <code>MirCompiler.cs:3325-3455</code>): loop { read <code>done</code>; if false <code>FiberYield</code> } then <code>FiberJoin(fiberId)</code> then read <code>value</code>.
+<code>Task.get()</code> (<code>std/task.caldril:16-19</code>) joins then reads.</li>
+<li>Start is lazy in effect: E4 prints <code>102</code>, T1 prints <code>0 103</code> where Node prints <code>3 100</code>.
+<code>LANG-ASYNC-004(1)</code> says the call "always immediately starts its work"; what starts at the call is the fiber's existence, not its first instruction.</li>
+</ul>
+<hr>
+</section>
+<section id="SMVRRZX059" data-kind="section">
+<h2>3. How values cross into a child today</h2>
+<section id="K7V83G9FZJ" data-kind="section">
+<h3>Async worker</h3>
+<p>Nothing is copied.
+The worker is a closure; its environment captures the wrapper's parameters (<code>CapturedValue.SourceSymbol</code>) and the task (<code>CapturedValue.AsyncTask</code>), validated by <code>TryValidateWorkerCaptures</code> (<code>MirCompiler.cs:879-910</code>), filled by <code>TryAppendCaptureFields</code> at <code>:3221-3243</code>.
+Handles are shared: the child holds the parent's own closure object, hence the parent's own cells.
+The environment object is in the caller's store, so a worker that first runs after that store died traps <code>InvalidHandle</code> reading its own environment (T3).</p>
+</section>
+<section id="B91M4JDBE0" data-kind="section">
+<h3>Isolate spawn: <code>bootstrap_transfer.cpp</code></h3>
+<ul>
+<li>API (<code>vm/src/runtime/vm/isolate/bootstrap_transfer.h:30-45</code>): <code>encodeIsolateBootstrap(memory, program, const AuthorityTable&amp;, closureHandle, argumentsHandle, ByteVec&amp;, error)</code> and <code>decodeIsolateBootstrap(memory, program, AuthorityTable&amp;, const ByteVec&amp;, DecodedIsolateBootstrap&amp;, error)</code>.
+Only callers: <code>opcodes/call_ops.h:277</code> (the <code>ISOLATE_SPAWN</code> opcode) and <code>isolate/isolate.cpp:488</code> (child hydration).
+No intrinsic exposes either to Caldril code.</li>
+<li>Envelope: magic <code>ISB1</code>, version 3 (<code>bootstrap_transfer.cpp:19-20</code>, <code>VM-ISO-002(9)</code>), flags 0, root node index, argument bytes, node count, nodes.
+A node is String, Array or Object (<code>:22-26</code>) with its raw runtime <code>typeId</code>.
+A slot is Scalar, Reference (node index) or Capability (<code>:28-32</code>).</li>
+<li>Aliases and cycles: <code>internReference</code> memoises handle to node index (<code>:426-443</code>).
+Decode allocates all nodes, then fills them (<code>:618-655</code>).</li>
+<li>Class objects are generic: <code>objectReferenceMask</code> (<code>:126-204</code>) reads the loader's class layout (<code>fieldIsRef</code>), value layouts, and the built-in box, interface-box and result shapes.
+Scalar slots are copied as bits.</li>
+<li>Capability slots: <code>isCapabilitySlot</code> (<code>:56-66</code>) reads <code>VmClassLayout::fieldIsCapability</code>; the encoder resolves the value in the spawner's table and requires <code>delegate</code> (<code>encodeCapability</code>, <code>:392-409</code>); the decoder mints a child-local binding (<code>populate</code>, <code>authority.mint</code>).</li>
+<li>Cannot copy: host objects (<code>:137-138</code>), anything with an unknown layout, a dead-store handle.</li>
+<li>Destination: always <code>kRootStoreId</code> of the memory manager passed in (<code>:621-646</code>).</li>
+</ul>
+<p>Could it serve one isolate, two stores?
+The graph walk and node format are not tied to two isolates.
+These parts are: the root must be a closure taking two arguments (<code>:333-349</code>, re-checked on decode); the <code>array&lt;u8&gt;</code> argument is part of the format; the destination store is hard-coded root; capabilities are resolved and re-minted, which inside one isolate would return the same binding (mint deduplicates on target and rights, <code>authority_table.cpp:13-21</code>) but would strip <code>receive</code> and <code>close</code> (<code>kDelegableRights</code>, <code>:45-46</code>); type ids are raw runtime ids, so both sides must have loaded the same program.
+It also serialises through bytes where promotion copies directly.</p>
+<p>Experiment I1 (<code>i1-isolate-cell.caldril</code>): the entry closure captures <code>let mut n</code>; the child adds 41 and returns it; the parent prints its own <code>n</code>. Output <code>42</code> then <code>1</code>, with and without <code>RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1</code>, natively and under WASM.
+Copy-in exists for isolates today, cells included; nothing comes back.</p>
+<hr>
+</section>
+</section>
+<section id="4N4ED3NYXZ" data-kind="section">
+<h2>4. How values cross out of a child today</h2>
+<section id="66CS1HG92S" data-kind="section">
+<h3>(a) Task result</h3>
+<ol>
+<li><code>return v</code> in a worker: <code>EmitAsyncReturn</code>, <code>MirCompiler.cs:2309-2340</code>.
+It packs the value, calls <code>PromoteAsyncResult</code> (<code>:2342-2371</code>), which emits the <code>@promote</code> intrinsic with an exact type witness, then writes the result into <code>Task.value</code> through the captured task handle.</li>
+<li><code>PromoteHandler</code>, <code>vm/src/runtime/vm/intrinsics/promotion_intrinsics.h:8-45</code>.
+<code>i64</code>/<code>f64</code> pass through.
+Otherwise <code>promoteValueToRoot</code> (<code>memory/promotion.h:28</code>).</li>
+<li><code>RootPromoter</code>, <code>memory/promotion.cpp</code>:
+<ul>
+<li>witness check: <code>validateReferenceType</code> (<code>:115-203</code>), class compatibility by base chain (<code>:260-274</code>);</li>
+<li>memo <code>unordered_map&lt;int32_t,int32_t&gt;</code> per call (<code>:54</code>, <code>:300-303</code>), so sharing and cycles hold within one promotion and are <strong>not</strong> preserved across two separate <code>@promote</code> calls;</li>
+<li>target store is the literal <code>kRootStoreId</code> at every allocation (<code>:326</code>, <code>:362-366</code>, <code>:427-430</code>).
+There is no parameter for another store;</li>
+<li>a root-owned object is reused (<code>:321</code>, <code>:339</code>, <code>:416</code>).
+Every other object is copied, whichever store owns it.
+A value that refers to an object the (non-root) parent owns comes back referring to a copy of it;</li>
+<li>class fields by layout (<code>promoteClassLayout</code>, <code>:584-617</code>).
+There is no capability-specific code in this file: a capability field is not a reference field, so its bits are copied, which is correct inside one isolate.</li>
+</ul>
+</li>
+<li>Completion flag: the worker pushes a <code>CompleteAsyncTask</code> cleanup at entry (<code>MirCompiler.cs:1548-1554</code>), which writes <code>done = true</code> (<code>:2406-2423</code>).
+F1 shows it runs on the exceptional path too: the parent left its poll loop and reached the join.</li>
+<li><code>FiberJoinHandler</code> (<code>fiber_intrinsics.h:285-330</code>) returns the fiber's <code>i32</code> result (a sentinel 0) for a finished fiber, immediately on a second join (F2 prints <code>7 2</code>).</li>
+<li><code>await</code> then reads <code>Task.value</code>, a root-store handle or a scalar.</li>
+</ol>
+<p>Both <code>Task.value</code> and <code>Task.done</code> are writes by the child fiber into an object in the caller's store.
+They pass the barrier because one is a root reference and the other a scalar.</p>
+</section>
+<section id="Z5FE1F19EZ" data-kind="section">
+<h3>(b) Errors and traps</h3>
+<ul>
+<li>Unhandled exception in the child: the fiber is <code>Faulted</code> (<code>VM-FIBER-004(1)</code>), its store is torn down, joiners trap.
+<code>LANG-ASYNC-008(1)</code>: not rethrown as a catchable exception.
+F1: Node prints <code>7 yes</code>; Caldril prints <code>trap InvalidIntrinsic: join failed: fiber faulted (AssertFail)</code> despite the parent's <code>try/catch</code>.</li>
+<li>Hard trap in the child: ends the whole run (<code>VM-FIBER-004(2)</code>), as in a2.</li>
+</ul>
+</section>
+<section id="V2EYPNQM79" data-kind="section">
+<h3>(c) Isolates</h3>
+<ul>
+<li>Join result: <code>array&lt;u8&gt;</code>, allocated in the joiner's current store (<code>isolate_intrinsics.h:343</code>, <code>VM-ISO-006(2)</code>, <code>STD-CONC-007</code>).
+Repeated joins see the same bytes.
+A trapped child propagates its trap (<code>:336-341</code>).
+A cancelled child yields empty bytes (<code>VM-ISO-007(4)</code>).</li>
+<li>Mailboxes: bytes plus capability attachments (section 9).</li>
+<li>Supervision messages are not program-addressable (<code>VM-ISO-008</code>).</li>
+<li>There is no typed value transfer back.
+The bootstrap envelope goes parent to child only.</li>
+</ul>
+<hr>
+</section>
+</section>
+<section id="KHTS2N7135" data-kind="section">
+<h2>5. Reuse for a cell write-back (promotion and transfer routes)</h2>
+<section id="XRAJ9HG7G0" data-kind="section">
+<h3>Tasks, by promotion</h3>
+<p>Expressible today: the child promotes a value and stores it into the parent's cell (E5, E6 in plain <code>.caldril</code>).
+Because the promoted value is root-owned, the parent's cell may hold it whatever store the cell is in (<code>VM-STORE-004</code>).
+No "promote into ancestor store" exists or is needed for legality; the cost is that the value becomes root-owned.</p>
+<p>Missing or unsettled:</p>
+<table>
+<thead>
+<tr><th>Question</th><th>Fact</th></tr>
+</thead>
+<tbody>
+<tr><td>Who knows the parent-to-child cell correspondence</td><td>Nobody. The callee receives a closure whose environment type it does not know. The compiler knows a closure's cells only where the closure is created</td></tr>
+<tr><td>Which side stores</td><td>The child, if it holds the parent cell's handle (that is today's sharing, and a write outside its boundary). The parent, only if the values are carried back in something the parent reads after the join. <code>Task&lt;T&gt;</code> has three fields (<code>std/task.caldril:6-8</code>) and no room for them</td></tr>
+<tr><td>Store of the promoted value</td><td>Root, always</td></tr>
+<tr><td>Identity</td><td>Promotion copies non-root objects the value refers to, including parent-owned ones. Two cells promoted by two calls lose sharing between them</td></tr>
+<tr><td>Parent cell or store already dead</td><td>A store into it traps <code>InvalidHandle</code> (<code>VM-STORE-006</code>). T3 shows the earlier failure: the worker cannot even read its own environment</td></tr>
+<tr><td>Task never awaited</td><td>The child still runs when the scheduler reaches it. Its writes land (or trap) with no one waiting. T3: <code>0</code>, then <code>trap InvalidHandle</code></td></tr>
+<tr><td>Awaited twice</td><td>Harmless for a write-back done by the child before it finishes. A write-back done by the awaiter would run twice unless guarded</td></tr>
+<tr><td>Child faults or traps</td><td>A write-back at normal return is skipped. One placed in a cleanup like <code>CompleteAsyncTask</code> would run for exceptions; a hard trap ends the run</td></tr>
+<tr><td>VM-managed hook</td><td>The place is <code>recordFiberStop</code>, <code>FiberStop::Finished</code>, before <code>teardownFiberStore</code> (<code>vm_fibers.cpp:576-585</code>). After teardown the child's store is dead and its cells unreadable</td></tr>
+</tbody>
+</table>
+</section>
+<section id="J5P5KKRBJ5" data-kind="section">
+<h3>Isolates, by transfer</h3>
+<p>The envelope encoder is the right copier for copy-in and already performs it.
+For copy-out there is no reverse path: join returns bytes, the decoder insists on a closure root and writes into the root store, and neither function is reachable from Caldril code.
+Reusing the format for a "result graph" would need a second root kind, a VM-side call at child exit and at parent join, and a rule for where the parent side allocates.
+Type ids match because both isolates run one <code>LoadedProgram</code> (<code>call_ops.h</code>, <code>config.program = &amp;ctx.program</code>).</p>
+<hr>
+</section>
+</section>
+<section id="X739K88GS2" data-kind="section">
+<h2>6. Discovering cells at the boundary</h2>
+<p>What exists per class:</p>
+<ul>
+<li><code>RmodModuleLayoutKind { Struct=0, HeapObject=1, Enum=2 }</code> and <code>isRecord</code> (<code>vm/src/runtime/vm/module_image.h:806-833</code>).
+On the wire the kind byte has a fourth value, <code>3</code> = heap object + record (<code>module_format.cpp:1407-1420</code>).
+That is the precedent for a per-class flag: a new kind value.</li>
+<li>Per field: <code>RmodModuleFieldLayout { offset, size, alignment, isReference, isCapability, typeIndex }</code>.
+Wire slot kind <code>0</code> value, <code>1</code> traced reference, <code>2</code> capability (<code>module_format.cpp:1431-1441</code>, <code>RMOD-SECTIONS-002</code>, <code>spec/60-contracts-and-host-profiles/02-rmod.html:110-121</code>).</li>
+<li>C# mirror: <code>ModuleFieldLayout</code>, <code>ModuleLayoutKind</code>, <code>ModuleTypeLayout</code> (<code>compiler/src/csharp/Caldril.Rmod.Assembler/Modules/ModuleRuntimeMetadata.cs:14-41</code>).</li>
+<li>Loaded form: <code>VmModule::VmClassLayout { fieldIsRef, fieldIsCapability }</code> (<code>module_image.h:170-184</code>).</li>
+<li>A generated cell is emitted as an ordinary heap-object layout "built by the same routine as a closure environment ... with no CLOSURES entry" (<code>cells-results.md</code>).
+Nothing marks it.</li>
+</ul>
+<p>How the capability slot kind gets boundary behaviour today:</p>
+<ol>
+<li>Compiler: the emitter sets <code>IsCapability</code> from the field's type role; the serialiser writes <code>2</code> and refuses a field that is both (<code>RmodV6Serializer.cs:2259-2264</code>); the decoder reads it back (<code>RmodV6ModuleDecoder.cs:1713-1714</code>).</li>
+<li>Loader: reads the byte (<code>module_format.cpp:1432-1441</code>), projects it to <code>fieldIsCapability</code> with size and offset checks (<code>module_image.cpp:2356-2368</code>), includes it in the layout identity string (<code>module_image.cpp:1028</code>), and inherits it into derived layouts (<code>:5929-5931</code>).</li>
+<li>GC: never traced (<code>VM-VAL-006(2)</code>).</li>
+<li>Verifier: <code>cap</code> registers cannot be constants, arithmetic, compared, or moved to other kinds except generic-ABI or transport slots (<code>VM-VER-011</code>).</li>
+<li>Isolate transfer: re-minted (section 3).</li>
+<li>Promotion: <strong>no special treatment at all</strong>.</li>
+</ol>
+<p>So "a slot kind with boundary-specific behaviour" has exactly one existing consumer, the bootstrap encoder and decoder.</p>
+<p>Adding a "capture cell" class mark would touch: the RMOD CLASSES schema (<code>02-rmod.html</code>, and the version or in-place rule), <code>RmodV6Serializer.cs</code>, <code>RmodV6ModuleDecoder.cs</code>, <code>ModuleRuntimeMetadata.cs</code>, <code>ModuleVerifier.cs</code>, <code>TypeContractFingerprintBuilder.cs</code> (it reads <code>IsCapability</code>; whether a layout kind enters the fingerprint is not determined), the emitter (<code>RmodV6Emitter.cs</code>, where cell layouts are built), the VM reader (<code>module_format.cpp</code>), the loader projection and layout identity (<code>module_image.cpp</code>), <code>VmClassLayout</code>, and whichever of promotion, transfer and a new boundary copier act on it; specs <code>VM-LAYOUT</code>, <code>VM-LOAD</code>, <code>VM-STORES</code>, <code>VM-ISOLATES</code>, <code>CMP-EMIT</code>.
+The bytecode verifier would need a change only if cells got dedicated register rules.</p>
+<p>Without a VM mark, the compiler has one alternative: it knows the captured cells where each closure is created, so it could generate per-environment code (a copy routine and an apply routine).
+How a callee would invoke that on a closure of unknown environment type is not determined.</p>
+<hr>
+</section>
+<section id="DD3P3NVTTG" data-kind="section">
+<h2>7. JavaScript-observable differences</h2>
+<p>Scheduling facts: fibers are cooperative, FIFO (<code>VM-FIBER-001(2)</code>).
+A spawned fiber goes to the tail of the queue.
+The parent keeps running until it yields.
+While the parent awaits it sits in the poll loop and runs none of its own code.
+So the parent runs between the child's creation and the child's first instruction, and the parent runs between a child's start and completion only if the child was not awaited at once (the parent yields somewhere else first, T4).</p>
+<p>TypeScript surface checked by compiling: un-awaited calls and tasks held in variables compile; <code>Promise&lt;T&gt;</code> as an async return type compiles (<code>CMP-TS-013</code>: "<code>Promise&lt;T&gt;</code> names <code>Task&lt;T&gt;</code>"); <code>Promise.all</code> is refused (<code>RILL0403 Unknown type 'Promise'</code>, T5); <code>.then</code> is refused (<code>cells-results.md</code>, w12); async lambdas are refused (w11); <code>try/catch</code> around <code>await</code> compiles but cannot catch a child failure (F1).</p>
+<p>Results today, cells on, true sharing:</p>
+<table>
+<thead>
+<tr><th>Shape</th><th>File</th><th>Node</th><th>Caldril today</th><th>Write-back at completion would give</th></tr>
+</thead>
+<tbody>
+<tr><td><code>await f(cb)</code> at once, scalar</td><td>manual a3</td><td><code>3 2</code></td><td><code>3 2</code></td><td>same as Node</td></tr>
+<tr><td><code>await f(cb)</code> at once, child-built string</td><td>manual a2</td><td><code>axy</code></td><td><code>trap CrossStoreRef</code></td><td><code>axy</code> if the value is promoted or decoded on the parent side</td></tr>
+<tr><td>Call, parent writes, then await</td><td><code>t1-…</code></td><td><code>3 100</code></td><td><code>0 103</code></td><td>depends on when copy-in happens; see below</td></tr>
+<tr><td>Two children, same variable, interleaved by awaits</td><td><code>t2-…</code></td><td><code>1002010020</code></td><td><code>1002010020</code></td><td>differs: each child sees only its own copy; last writer wins</td></tr>
+<tr><td>Task never awaited</td><td><code>t3-…</code></td><td><code>5</code></td><td><code>0</code>, then <code>trap InvalidHandle</code></td><td>no update applied; whether it traps depends on what the child still reads</td></tr>
+<tr><td>Parent reads while child is suspended</td><td><code>t4-…</code></td><td><code>1 11</code></td><td><code>1 11</code></td><td>differs: <code>0 11</code></td></tr>
+<tr><td><code>Promise.all</code></td><td><code>t5-…</code></td><td><code>3 2</code></td><td>refused</td><td>not expressible</td></tr>
+<tr><td>Parent calls the closure while a child holds it</td><td><code>t6-…</code></td><td><code>101 1102</code></td><td><code>100 1102</code></td><td>differs: the child's final value overwrites the parent's own write</td></tr>
+<tr><td>Child stores the closure in a parent object; parent calls it later</td><td><code>t7-…</code></td><td><code>11</code></td><td><code>11</code></td><td>same only if the stored closure is the parent's original. A copy made for the child would be stored instead, and it would be in the child's store (reference refused)</td></tr>
+<tr><td>Child fails after writing</td><td><code>f1-…</code></td><td><code>7 yes</code></td><td>trap</td><td>not applicable until failures are catchable</td></tr>
+<tr><td>Awaited twice</td><td><code>f2-…</code></td><td><code>7 2</code></td><td><code>7 2</code></td><td>same, if applied once</td></tr>
+</tbody>
+</table>
+<p>T1 and T6 already differ from Node today because of lazy start, independent of cells.
+With copy-in the moment of the copy becomes observable: copied in the wrapper (at the call, on the parent's fiber, into the parent's store) or in the worker prologue (at the child's first run, into the child's store).</p>
+<p>Indistinguishable from JavaScript under write-back at completion: a task awaited immediately by the parent that created the closure, where the closure is called only by that child, the child does not retain it, and no other task holds it.
+That is a3, a2, a4.</p>
+<hr>
+</section>
+<section id="92FAF3ADPP" data-kind="section">
+<h2>8. Existing discussion of copy-out, <code>ref mut</code> and async</h2>
+<ul>
+<li>No clause or decision record discusses copy-in/copy-out, value-result parameters or write-back.</li>
+<li><code>LANG-ASYNC-006(1)</code> gives its reason: the work "can outlive the calling frame that a reference parameter would borrow from". That is the lifetime half of this design, and T3 is the same failure for a captured environment.</li>
+<li><code>CMP-TS-006(7)</code> gives a second reason for confining an async body: "a failing async body therefore leaves no partially built values behind in shared state". A write-back applied only at successful completion keeps that property; scalar writes through shared cells today do not (F1 would leave <code>7</code>).</li>
+<li><code>STD-COLL</code> (<code>spec/20-standard-library/06-collections.html:128</code>): after promotion or isolate transfer a <code>Map</code>/<code>Set</code> with identity keys must <code>rehash()</code>.
+Any copy-based crossing inherits this.</li>
+<li><code>spec/40-compiler/14-mir-analysis-and-refusals.md:76</code>, analysis A007: "a store-owned value provably escapes without promotion", naming <code>@promote</code> "as the legal escape".</li>
+<li><code>phase-2-capture-study/README.md</code> section 5 item 2: promotion already splits a binding.</li>
+</ul>
+<hr>
+</section>
+<section id="9B7P5WMD57" data-kind="section">
+<h2>9. Messaging and capabilities between boundaries</h2>
+<section id="SWG9ZFNRHC" data-kind="section">
+<h3>9.1 Inventory</h3>
+<table>
+<thead>
+<tr><th>Mechanism</th><th>Between</th><th>Receiver can be Caldril code</th><th>Carries</th><th>Typed</th><th>Blocking</th></tr>
+</thead>
+<tbody>
+<tr><td>World-service request (<code>@service_request</code>)</td><td>isolate fiber to host service</td><td><strong>No</strong>, host only</td><td>request and response bytes laid out by a contract</td><td>Yes, by contract</td><td>caller's fiber parks until one terminal outcome</td></tr>
+<tr><td>Host native (<code>CALL_NATIVE</code>)</td><td>root isolate to host</td><td><strong>No</strong>, host only</td><td>scalars, strings, arrays, records, classes, unions, tuples, host objects; no function types</td><td>Yes, by witness</td><td>synchronous</td></tr>
+<tr><td>Mailbox (<code>Cap&lt;Mailbox&gt;</code>, <code>Std.Port</code>)</td><td>any fiber to a mailbox of any isolate, including its own</td><td>Yes</td><td><code>array&lt;u8&gt;</code> + mailbox capabilities as metadata</td><td>No</td><td>send never parks; receive parks the fiber; try-receive polls</td></tr>
+<tr><td>Isolate bootstrap</td><td>parent to child at spawn</td><td>VM-internal</td><td>object graph + capabilities</td><td>by layout</td><td>spawner parks until ready</td></tr>
+<tr><td>Isolate join</td><td>child to joiner</td><td>VM-internal</td><td><code>array&lt;u8&gt;</code></td><td>No</td><td>joiner parks</td></tr>
+<tr><td>Fiber join</td><td>fiber to joiner</td><td>VM-internal</td><td>one <code>i32</code></td><td>–</td><td>joiner parks</td></tr>
+<tr><td><code>Task&lt;T&gt;</code></td><td>worker fiber to awaiter</td><td>compiler-generated</td><td>one promoted <code>T</code></td><td>Yes</td><td>poll + join</td></tr>
+<tr><td><code>Token&lt;T&gt;</code> + <code>Std.Container</code></td><td>within one isolate</td><td>Yes</td><td>ordinary calls</td><td>Yes</td><td>none; not a boundary mechanism</td></tr>
+</tbody>
+</table>
+<p>There is no per-fiber or per-task mailbox, channel or queue.
+Mailboxes belong to isolates.</p>
+</section>
+<section id="A284SG3T1K" data-kind="section">
+<h3>9.2 The typed mechanism the host services ABI runs on</h3>
+<ul>
+<li>Language surface: four intrinsics, <code>@grant_rights</code>, <code>@grant_lookup</code>, <code>@service_bind</code>, <code>@service_request(service: Cap&lt;WorldService&gt;, op: i32, request: array&lt;u8&gt;, deadlineMs: i32) -&gt; result</code> (<code>std/prelude.caldril:560,849,857,865</code>).
+Generated clients in <code>std/services.caldril</code> (for example <code>ConsoleService.write</code>, lines 13-60) encode fields with <code>Std.ServiceWire</code> and call <code>@service_request</code>.</li>
+<li>Typing: a contract in <code>compiler/contracts/services/&lt;service&gt;.json</code> lists operations, rights, request and response fields.
+Field types: <code>i32</code>, <code>i64</code>, <code>f32</code>, <code>f64</code>, <code>string</code>, <code>bytes</code>, declared records, <code>list&lt;T&gt;</code>, nesting at most four deep, no recursion (<code>CONTRACT-SERVICE-004(2,3,12,13,14)</code>).
+<code>caldril-servicegen</code> generates the Caldril client, C++ views and .NET bindings (<code>CONTRACT-SERVICE-004(6)</code>).
+The compiler "knows nothing about services at all" (Context).
+So "typed" means generated byte codecs, built offline from JSON, not marshalling of arbitrary Caldril types.
+Classes with identity, closures, cyclic graphs and unions are outside it.</li>
+<li>Receiver: <code>class WorldService</code> (<code>vm/src/runtime/vm/services/world_service.h:103-120</code>), a C++ interface registered by the host through <code>rill_service_register_contract</code> (<code>CONTRACT-HOST-005</code>), one per kind, before the run.
+Kinds 1-15 reserved, 16-255 host-defined (<code>vm/src/runtime/vm/grants.h</code>).
+No intrinsic registers a service or receives a request.
+<strong>Caldril code cannot serve a service.</strong></li>
+<li>Authority: <code>Cap&lt;WorldService&gt;</code> names a service kind plus rights from <code>{delegate, invoke, read, write}</code> (<code>grants.h</code>, <code>kServiceRightsSpace</code>).
+"Service scopes ... are outside this contract: a binding carries a service kind and rights only" (<code>05-world-service-protocols.html</code>, Scope).
+A child isolate gets one through its spawn manifest (<code>VM-CAP-003</code>) or by capturing a binding with <code>delegate</code> (<code>CONTRACT-SERVICE-005(2)</code>).
+A child task shares its isolate's table.</li>
+<li>Call discipline: admission checks binding, service present, operation, right; charges the in-flight request budget and a slot in the service's bounded queue (<code>CONTRACT-SERVICE-003</code>, <code>VM-CAP-006</code>).
+The fiber parks; exactly one terminal outcome (<code>CONTRACT-SERVICE-002</code>).
+The VM owns correlation (<code>CONTRACT-SERVICE-001</code>).</li>
+<li>Host natives (<code>spec/10-language/13-native-interfaces.html</code>): sealed, "only the host implements a native interface" (<code>LANG-NATIVE-002(1)</code>); <code>create&lt;T&gt;()</code> asks the host for an instance (<code>LANG-NATIVE-003</code>); root isolate only (<code>LANG-NATIVE-006(2)</code>, <code>VM-NATIVE-004</code>); "a function type or a generic type parameter may not appear in a native's signature" (<code>LANG-NATIVE-007(2)</code>).</li>
+<li>WASM step profile: services complete through <code>rill_request_complete</code>; a step reports <code>RILL_DRIVE_BLOCKED</code> while host work is outstanding (<code>HOST-STEP-004(2)</code>).</li>
+</ul>
+<p>Consequence for the five-step design: on this mechanism the child can <em>send</em> a typed update, but it arrives at the host.
+To reach the parent's Caldril code the host would have to hold it and the parent would have to ask for it with a request of its own.
+That makes the host a broker: a host-defined "binding update" service with <code>post</code> and <code>take</code> operations needs no VM change and no opcode, but it must be implemented in every host (native, .NET, browser), its capability names the service kind and not a binding, and updates leave the machine and come back.
+I did not build one.</p>
+</section>
+<section id="ATRHGZH5D2" data-kind="section">
+<h3>9.3 Capabilities</h3>
+<ul>
+<li>Language: <code>Cap&lt;S&gt;</code>, role <code>Capability</code> (<code>LANG-TYPE-010</code>).
+Opaque: no conversion, no equality, no nullable form.
+May be stored in locals, fields and array elements and captured by closures (<code>LANG-TYPE-010(4)</code>).</li>
+<li>VM: one <code>int32</code>, <code>index:20 | generation:12</code>, resolved in the executing isolate's authority table (<code>VM-VAL-006(1)</code>, <code>vm/src/runtime/vm/isolate/authority_table.h</code>).
+An entry is a target and rights; the target is "a mailbox route or a service kind" and nothing else (<code>VM-CAP-002(1)</code>).</li>
+<li>Mint: only VM operations.
+<code>@mailbox_create</code> (all four rights), <code>@mailbox_attenuate</code> (subset, same table, <code>VM-PORT-008</code>), <code>@grant_lookup</code>, <code>@service_bind</code>, hydration at spawn, message attachments on receipt.</li>
+<li>Grant to a child isolate: capture in the entry closure (needs <code>delegate</code>; re-minted without <code>receive</code> and <code>close</code>, <code>VM-ISO-002(5-7)</code>), spawn manifest for services, or <code>@mailbox_send_with</code>.
+Grant to a child task: pass the value; it is the same table.</li>
+<li>Checked at each use: <code>resolveMailbox</code> (<code>isolate_intrinsics.h:49-61</code>) traps <code>InvalidCapability</code> for a value that names no entry or lacks the right.</li>
+<li>Revocation: none for a binding.
+"Entries live as long as the isolate" (<code>authority_table.h:6-10</code>; <code>mint</code> only appends, <code>authority_table.cpp:22-31</code>; at most 2^20-1 entries).
+Closing the mailbox is the only revocation: bindings stay and sends return <code>false</code> (<code>VM-PORT-006(4)</code>, M4).</li>
+<li>What it can name: not a binding.
+The nearest is one mailbox per binding, with a send-only attenuated capability as the update right.
+Plain Caldril and std can mint that today (M1).
+Every such mailbox costs a permanent authority entry and queue-capacity budget until closed.</li>
+<li>Scope of protection: between isolates, real.
+Inside one isolate, <code>VM-CAP-002(4)</code> says capabilities "guard against accidental reinterpretation; they do not establish provenance". For tasks an update capability is a discipline, not a protection boundary.</li>
+<li>Tokens: <code>Token&lt;T&gt;</code> (<code>std/prelude.caldril:898-901</code>) has <code>id: i32</code> and <code>name: string</code> read by <code>@token_id</code> and <code>@token_name</code>; token definitions are module metadata (<code>TokenDefinition</code>, <code>ModuleRuntimeMetadata.cs:6-8</code>); <code>Std.Container</code> uses the id as a dependency-injection key (<code>std/di.caldril</code>).
+I found no operation that mints a token at run time, and a token carries no rights and is not re-minted on transfer.
+It identifies a service type; it does not fit a per-binding, per-activation identity.
+Whether tokens cross isolate transfer is not determined.</li>
+</ul>
+</section>
+<section id="A5GV2TRFYA" data-kind="section">
+<h3>9.4 Mailboxes in detail</h3>
+<ul>
+<li>Create: any code, <code>Port.create(capacity)</code>, capacity 1..65536, charged to the isolate's queue-capacity budget (<code>VM-PORT-007</code>).
+Owner is the creating isolate.</li>
+<li>Send: <code>Port.send(cap, bytes) -&gt; bool</code>.
+Never parks.
+<code>false</code> when closed, owner gone, or full (<code>VM-PORT-004</code>).
+Payload is copied (<code>VM-PORT-002</code>).</li>
+<li>Receive: <code>Port.receive</code> parks the fiber (<code>isolate_intrinsics.h:169-193</code>); <code>Port.tryReceive</code> returns null when empty (<code>:147-167</code>).
+Both need <code>receive</code> and an owned open mailbox.
+The received array is allocated in the <strong>receiving fiber's current store</strong> (<code>:88</code>).</li>
+<li>Same-isolate use works: try-receive drains inbound first, "a send to this isolate can occur earlier in the same fiber turn" (<code>:153-155</code>).
+M1 and M2.</li>
+<li>Order: one queue per mailbox; per-sender order follows from that.
+Cross-isolate arrival order is not promised where the program has not established it (<code>HOST-STEP-003(5)</code>).</li>
+<li>Scheduler: a fiber blocked on a live port keeps the scheduler alive (<code>VM-FIBER-002(2)</code>); delivery wakes it (<code>VM-FIBER-001(2)</code>).</li>
+<li>Receiver or sender gone: owner exit unpublishes its routes (<code>VM-PORT-006(5)</code>); queued messages are dropped at close (<code>VM-PORT-006(3)</code>).
+A sender's death changes nothing for messages already accepted.</li>
+<li>Serialisation available to Caldril code: <code>Std.ServiceWire</code> (<code>std/service_wire.caldril</code>: i32, i64, f32, f64, bytes, string), <code>@string_to_bytes_utf8</code>, <code>@string_from_bytes_utf8</code>.
+No object-graph serialiser is reachable; the bootstrap encoder is not exposed.</li>
+<li>When the parent processes a message: only when parent code calls receive or try-receive.
+Nothing delivers at <code>await</code>, join or yield.
+The compiler owns the <code>await</code> lowering (<code>MirCompiler.cs:3325-3455</code>), so it can emit a drain after <code>FiberJoin</code>, or in the poll loop beside <code>FiberYield</code>, without a VM change.</li>
+</ul>
+</section>
+<section id="0KQFXFX3XH" data-kind="section">
+<h3>9.5 WASM and the CMake comment</h3>
+<ul>
+<li><code>vm/CMakeLists.txt:32-38</code>: the single-threaded build "gives up isolates (ISO-EXEC-001)".</li>
+<li>Code: with <code>RILL_VM_SINGLE_THREADED</code>, <code>makeThreadExecutionContexts</code> returns a provider that refuses ("this runtime was built without threads", <code>isolate/execution_context.cpp:89-96</code>).
+A separate provider, <code>MachineDrivenExecutionContexts</code>, answers <code>Deferred</code> (<code>:100-110</code>).</li>
+<li>Spec: <code>HOST-STEP-003</code> (a deferred isolate is advanced inside the machine's own drive and keeps "shared-nothing heaps, copied messages, traps, and isolate results"), <code>HOST-STEP-005(5,6)</code> (a machine driven by <code>rill_machine_run</code> cannot defer; a host that names no provider gets one that refuses where there are no threads).</li>
+<li>Reconciliation: the single-threaded build gives up <em>threads for</em> isolates.
+Under the step drive isolates run time-sliced.
+The comment describes the run-to-completion drive and is stale for the step profile.
+<code>ISO-EXEC-001</code> appears nowhere else in the checkout.</li>
+<li>Experiment: M3 and I1 under WASM with a spawn grant print <code>20</code> and <code>42</code>/<code>1</code>, the native output.</li>
+</ul>
+</section>
+<section id="85SKGBJ94Z" data-kind="section">
+<h3>9.6 Experiments</h3>
+<table>
+<thead>
+<tr><th>File</th><th>What</th><th>Native</th><th>WASM</th></tr>
+</thead>
+<tbody>
+<tr><td><code>m1-task-update-loop.caldril</code></td><td>Parent cell <code>x.n = 10</code>; parent creates a mailbox and a send-only capability; child task copies the value into its own cell, sets 20, sends <code>[bindingId][value]</code>; parent joins, drains, validates length and id, stores, closes</td><td><code>10 10 20 1</code></td><td>same</td></tr>
+<tr><td><code>m2-task-string-nonroot-parent.caldril</code></td><td>The a2 shape: child builds a string, sends its UTF-8 bytes; a non-root parent decodes and stores it</td><td><code>axy</code></td><td><code>axy</code></td></tr>
+<tr><td><code>m3-isolate-update-loop.caldril</code></td><td>Same loop across an isolate; value and capability captured by the entry closure</td><td><code>20</code></td><td><code>20</code></td></tr>
+<tr><td><code>m4-revoked-and-full.caldril</code></td><td>Capacity 1: second send returns false. After close: send returns false, no trap</td><td><code>1</code>, <code>0</code></td><td>same</td></tr>
+</tbody>
+</table>
+<p>M1's second line is the point about timing: after the join the parent's cell still holds 10 until the parent's own code drains the mailbox.</p>
+</section>
+<section id="PEGG7AE38P" data-kind="section">
+<h3>9.7 The five steps, judged</h3>
+<p><strong>Tasks (one isolate).</strong></p>
+<table>
+<thead>
+<tr><th>Step</th><th>Existing piece</th><th>Gap</th></tr>
+</thead>
+<tbody>
+<tr><td>1 Copy-in to a child-local cell</td><td>Ordinary allocation in the worker, which runs in the child's store</td><td>The callee must find the cells inside a closure it was handed and build a twin closure over fresh cells. No mechanism (section 6)</td></tr>
+<tr><td>2 Grant update authority</td><td><code>Port.create</code> + <code>Port.attenuate(…, send)</code></td><td>Names a mailbox, not a binding. One mailbox per binding leaks an authority entry each; one mailbox per parent puts the binding id in the payload, where it is not capability-checked. Inside one isolate neither is a security boundary (<code>VM-CAP-002(4)</code>)</td></tr>
+<tr><td>3 Child mutates its cell</td><td>Ordinary code</td><td>–</td></tr>
+<tr><td>4 Child sends</td><td><code>Port.send</code> with bytes; or a typed service request if the host brokers</td><td>Encoding: scalars and strings exist; class instances, arrays, unions need generated codecs; closures and object identity cannot travel. Send can return false (full) and cannot park</td></tr>
+<tr><td>5 Parent validates and applies</td><td><code>Port.tryReceive</code>, decode, store; decoded values are the parent's own, so the store is legal (M2)</td><td>Parent code must run it. The compiler can emit it in the <code>await</code> lowering. A parent that never awaits never applies. Type validation is whatever the generated decoder checks</td></tr>
+</tbody>
+</table>
+<p>Smallest missing piece: cell discovery through an opaque closure.
+Second: a value codec per cell type (or acceptance that only scalars and strings are supported and the rest is refused at compile time).
+Neither is an opcode.
+Everything else can be compiler-generated code plus a small std class.</p>
+<p>Visibility compared with JavaScript, if the parent drains at <code>await</code>:</p>
+<ul>
+<li>(a) <code>await f(cb)</code> at once: same as JavaScript at the statement after the <code>await</code>.</li>
+<li>(b) Un-awaited or late-awaited: the parent sees nothing until it awaits that task (JavaScript: at once, T1/T4).
+If it never awaits, never; messages sit in the mailbox until it is closed or the isolate exits.
+Draining in every <code>await</code> poll loop would apply updates from any child whenever the parent awaits anything, which makes T4 agree.</li>
+<li>(c) Several updates from one child: sent per write, they arrive in order but can fill the queue; sent once at completion, intermediate values are never visible and a failing child publishes nothing.</li>
+<li>(d) Two children: each works on its own copy and cannot see the other's updates (T2 differs); the parent ends with whichever update it applied last.</li>
+</ul>
+<p>Dead binding or store: the mailbox belongs to the isolate, not to a store, so a child that outlives the parent's frame can still send without trapping; nobody receives; the queue slot and the authority entry stay until close or isolate exit.
+If the parent closed the mailbox when its frame ended, the send returns false (M4).
+The applying side holds the cell handle, so it cannot apply to a dead cell without first running in a dead frame, which it cannot.</p>
+<p><strong>Isolates.</strong></p>
+<p>Steps 1 and 2 exist in the VM today: the bootstrap transfer copies captured cells into the child's root store and re-mints a captured send capability without <code>receive</code>/<code>close</code> (I1, M3).
+Here the capability is a real protection boundary.
+Step 4 is <code>Port.send</code>, or the <code>array&lt;u8&gt;</code> join result.
+Step 5 is parent code after <code>Iso.join</code> or in a receive loop.
+The gap is the same codec, plus the fact that the child's copies are made by the VM with no record of which parent cell each came from: the compiler must capture a binding id beside each cell, or the entry closure must be generated to send named fields.
+Isolates are not reachable from TypeScript today as far as I found, so this is design reach, not a current need.</p>
+<hr>
+</section>
+</section>
+<section id="Q6E9P8PS6C" data-kind="section">
+<h2>What a copy-in / copy-out design can reuse, and what it must add</h2>
+<section id="QNN3YM4Q5P" data-kind="section">
+<h3>Tasks</h3>
+<p>Option A, typed host-service messaging (the owner's primary candidate).</p>
+<ul>
+<li>Reuse: contract-typed fields and generated codecs, VM correlation, bounded admission, budgets, the same behaviour under WASM.</li>
+<li>Blocker: the receiver is always the host.
+A parent task cannot serve a request.
+It works only with a host-implemented broker service that both sides call, in every host.</li>
+<li>Add: that service and its contract; a parent-side <code>take</code> at <code>await</code>; cell discovery; the capability can only say "may use the broker".</li>
+</ul>
+<p>Option B, mailbox + send-only capability (works today, M1/M2).</p>
+<ul>
+<li>Reuse: <code>Port.create/attenuate/send/tryReceive/close</code>, <code>ServiceWire</code>, UTF-8 intrinsics, receive-side allocation in the parent's store, the compiler-owned <code>await</code> lowering as the apply point.</li>
+<li>Add: cell discovery through closures; per-type codecs or a restriction to scalars and strings; a policy for mailbox lifetime (authority entries are never reclaimed); a rule for full queues.</li>
+<li>Cannot do without a VM change: carry closures or preserve object identity; make the capability name a binding; apply without parent code running.</li>
+</ul>
+<p>Option C, task-result promotion.</p>
+<ul>
+<li>Reuse: <code>@promote</code> with exact witnesses, memoised sharing, the worker's completion cleanup, <code>await</code> reading the task after the join.
+Handles every promotable type including class graphs.</li>
+<li>Add: somewhere to carry the values (a generated side object beside <code>Task&lt;T&gt;</code>), the awaiter-side apply with an applied-once guard, cell discovery.
+Values become root-owned; parent-owned objects reachable from a value are duplicated; closures over cells are split.</li>
+<li>If the VM does it instead (<code>COPY_OUT</code> in <code>recordFiberStop</code>): it additionally needs the cell mark of section 6 and a parent-cell table on the fiber.</li>
+</ul>
+<p>Common to all three: the child's reads never see the parent's or a sibling's later writes, so T2, T4 (unless drained at every poll) and T6 differ from JavaScript, and T1 depends on when the copy is taken.</p>
+</section>
+<section id="GAXA8948VC" data-kind="section">
+<h3>Isolates</h3>
+<ul>
+<li>Reuse for copy-in: the bootstrap transfer as it stands, including capability re-mint.</li>
+<li>Reuse for copy-out: mailbox or join bytes (M3).
+The transfer envelope is not usable in reverse without VM work (root kind, destination store, an entry point).</li>
+<li>Add: a codec, and binding ids captured beside the cells.</li>
+</ul>
+</section>
+</section>
+</article>

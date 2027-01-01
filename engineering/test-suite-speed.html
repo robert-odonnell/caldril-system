@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Test suite speed (2026-11-28)</title>
+<article id="N6GN24Z8A9" data-kind="log">
+<h1>Test suite speed (2026-11-28)</h1>
+<p><code>Caldril.Compiler.Tests</code> (2333 tests) was the slowest step of every merge verification, and <code>Caldril.TypeScript.Frontend.Tests</code> (1479 tests) the second slowest.
+This note records where their time went, what was changed and what it bought.
+Only test infrastructure changed (<code>components/caldril-compiler/tests/**</code> and the two test projects): no test was removed, renamed or loosened, and no compiler, VM or runtime source was touched.</p>
+<section id="DW5SXK58X3" data-kind="section">
+<h2>Handover verification</h2>
+<p><code>rl run verify.affected</code> runs the tests of a change (Verification by impact, below); a handover repeats nothing.
+<code>rl run verify.fast</code> is a curated check of a whole toolchain in <code>bin/</code>, for a fresh checkout or an integration.
+In a fresh checkout build once with <code>vm.build</code>, <code>compiler.build</code>, <code>package.build</code> and <code>wasm.build</code>, in that order.
+Packaging replaces <code>bin/</code>, so rebuild WASM after packaging.
+Handover timing starts with current builds.</p>
+<p><a href="../scripts/verify/fast.json">The fast selection</a> lists each case and the reason it earns its place.
+Each .NET filter should select one passing case.
+The runner checks the count reported by each test project.
+The TypeScript group limits the corpus fixture to a single visible processor so it runs only the requested projects.
+The browser fixture checks the WASM build and native/WASM stdout parity in one run.
+Each group reports its wall time and failures leave the overall command unsuccessful.</p>
+<p>Aim for about one minute on this server.
+Up to three minutes is acceptable when each added minute covers a mechanism the first minute misses.
+Measure the whole command after changing the list and record what the additional time covers.
+The full compiler suites, remaining corpus projects, native and browser cases, and exhaustive parity run in the full gates.</p>
+<section id="PZ4N1XAEG3" data-kind="section">
+<h3>Current-build measurement on 2026-11-29</h3>
+<p>On this server the seven executable groups passed in 22.56 s combined.
+The three corpus projects and the runtime case share one test host.
+Times include launching each command.</p>
+<table>
+<thead>
+<tr><th>Group</th><th align="right">Wall time</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril compiler</td><td align="right">3.07 s</td></tr>
+<tr><td>TypeScript compiler, runtime and three corpus programs</td><td align="right">5.92 s</td></tr>
+<tr><td>RMOD assembler and verifier</td><td align="right">1.86 s</td></tr>
+<tr><td>Native VM smoke</td><td align="right">0.31 s</td></tr>
+<tr><td>WASM browser and byte parity</td><td align="right">1.63 s</td></tr>
+<tr><td>Index</td><td align="right">1.48 s</td></tr>
+<tr><td>Rename</td><td align="right">8.29 s</td></tr>
+</tbody>
+</table>
+<p>The sandbox refused PowerShell startup.
+Registry validation (0.68 s), docs (0.35 s), conformance (0.35 s) and IDs (0.37 s) all returned failures.
+The command took 24.76 s including the launcher.
+A successful total and the cost of those four checks still need measurement in the integrator's normal server environment.</p>
+</section>
+</section>
+<section id="QKJE2S4WFX" data-kind="section">
+<h2>Weekly verification and phase gates</h2>
+<p>Run <code>rl run verify.weekly</code> for the weekly full verification.
+It clones the local repository's committed <code>main</code> into a new temporary directory, records its HEAD, and runs <code>rl run repo.verify --with-wasm</code> followed by <code>rl run verify.affected -- --all</code> there.
+Each command has a result even if an earlier one fails.
+The script removes the clone and keeps a UTC-dated log with every command's output under <code>/work/caldril/verify-reports/</code>.
+At a phase gate use the same two commands in a fresh clone of the candidate being gated.</p>
+<p>Proposed server crontab entry for Sunday at 03:00 UTC (server timezone UTC).
+Install only after the owner and integrator agree on the time.
+The cron account needs the normal build toolchain on its PATH and write access to the report directory.</p>
+<pre><code data-lang="cron">0 3 * * 0 cd /work/caldril/caldril-system &amp;&amp; PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin" rl run verify.weekly</code></pre>
+</section>
+<section id="M2A3A61DSY" data-kind="section">
+<h2>Verification by impact</h2>
+<p><code>rl run verify.affected</code> builds and tests what the diff from <code>origin/main</code> reaches.
+It compares the merge base to the working tree, including untracked, non-ignored files and both endpoints of moves.
+A component is compared file by file with the commit caldril-system pinned at that merge base, so its changes count before the new pin is committed.
+Add <code>--list</code> to inspect the selection, and <code>--base &lt;ref&gt;</code> for another base.
+To inspect a past merge, use <code>--merge &lt;commit&gt;</code> for its first-parent diff.</p>
+<p>The <a href="../scripts/verify-impact.json">impact map</a> uses the first matching path rule.
+Additional rules cover shared inputs such as source citations read by conformance.
+Directory patterns ending in <code>/**</code> cover all descendants, including dotfiles.
+Groups describe shared consumers.
+Each check also selects its build prerequisites.
+Every unmatched path selects all checks and the selector test names tracked paths missing a rule.</p>
+<p>The checks the map lists as <code>weekly</code> are left to the weekly run and printed as <code>LATER</code>, except for a file that no other test covers.
+Within the two large test projects the command runs the test classes the change edits, the thirty that changed most often in the same commits as the edited sources, and the everyday programs of the corpora.
+A change to a file that every test uses runs the whole everyday tier, and so does <code>--everyday</code>.
+Suites run one at a time, because each already uses half the processors.</p>
+<p>Packaging precedes the WASM build because packaging replaces <code>bin/</code>.
+Native portable tests and the checked-in loader seeds run under <code>vm.test</code>.
+When the native VM suite is selected, the WASM build also runs its portable suite with <code>--test</code>.
+Parity compares captured native stdout to WASM for each program, including linked modules.
+Test projects without a dedicated registry command use their project-specific <code>dotnet test --no-build</code> invocation.</p>
+<section id="AC3NCT3V5F" data-kind="section">
+<h3>What a test run does by itself</h3>
+<p>Every test project of the compiler starts through <a href="../components/caldril-compiler/tests/TestGate.cs">TestGate.cs</a>, however the run was started.</p>
+<ul>
+<li>A test with the trait <code>Tier=Weekly</code> is a sweep, and an ordinary run skips it: the corpora but for a few programs, the upstream baselines, and the cross-project matrix but for its slice.
+<code>RILL_TEST_TIER=weekly</code> runs only those and <code>RILL_TEST_TIER=all</code> runs both; a filter with <code>all</code> runs one program of a corpus.</li>
+<li>A pass is recorded under <code>~/.cache/caldril/test-passes</code> with a digest of what the run executed: the sources each assembly was compiled from, as its PDB records them, the data the tests read, and the VM's tools.
+No path or commit counts, so another worktree with the same inputs skips the test.
+<code>RILL_TEST_FORCE=1</code> runs it again.
+A test that failed, was skipped or did not finish is not recorded.</li>
+<li>A run of more than 1,000 tests holds the machine-wide lock on heavy work, <code>~/.cache/caldril/heavy.lock</code>, which VM and package builds take too (<code>rl_heavy</code> in <code>scripts/lib/common.sh</code>).
+A second one waits and names the holder.
+The system releases the lock when the holder ends, however it ends.</li>
+<li>A run uses half the processors; <code>RILL_TEST_THREADS</code> overrides it.</li>
+<li>Test programs run on the VM's Release tools (CMP-CONFORM-004(1)).</li>
+<li>A corpus program that is recorded as exhausting a budget runs under a small one, to show only that it is still running there.</li>
+</ul>
+</section>
+</section>
+<section id="XATHCC8HF3" data-kind="section">
+<h2>Result</h2>
+<p>Median wall time of three runs each, the unchanged build (581e87a7) and the changed one run alternately on the same machine in the same half hour (11 processors, load average 5 to 19 from other work):</p>
+<table>
+<thead>
+<tr><th>Suite</th><th>Before</th><th>After</th><th>Tests</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Compiler.Tests</code></td><td>225.0 s</td><td>41.0 s</td><td>2333/2333 both</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>92.6 s</td><td>31.3 s</td><td>1479/1479 both</td></tr>
+</tbody>
+</table>
+<p>Median CPU time (user and system, the test host and the VM processes it starts) fell from 615 s to 202 s and from 299 s to 204 s. CPU time is the steadier measure here: the machine was shared, and the same build's wall time varied by a factor of two with the load.</p>
+</section>
+<section id="NEF66NMAF2" data-kind="section">
+<h2>How it was measured</h2>
+<ul>
+<li><code>dotnet test &lt;suite&gt;.dll --logger trx</code> under <code>/usr/bin/time</code>, with <code>CALDRIL_RUN_PATH</code> naming the Debug VM and, for the TypeScript suite, <code>RILL_TS_STD_DIR=bin/wasm/std</code>.
+The toolchain was built with <code>vm.build</code>, <code>compiler.build</code>, <code>package.build</code> and <code>wasm.build</code>, in that order.</li>
+<li>The unchanged build's test binaries were kept in <code>bin/Baseline/</code> beside <code>bin/Debug/</code>, so that both builds could be run in turn under the same load.</li>
+<li>Per-test times, time by class and the number of tests running at each moment come from the TRX files.
+CPU samples come from <code>dotnet-trace</code> on single classes.</li>
+<li><code>uptime</code> was recorded before and after every run.
+Other agents were building and testing on the machine throughout; the load average ranged from 5 to over 100 during the day.</li>
+</ul>
+</section>
+<section id="BR9MBBT8ZM" data-kind="section">
+<h2>Profile before the change</h2>
+<section id="F3A50N0DB1" data-kind="section">
+<h3>Caldril.Compiler.Tests</h3>
+<p>The first profiled run took 341.6 s (load average 13 to 17).</p>
+<ul>
+<li><strong>Parallelism was already good.</strong> xUnit ran one class per thread on 11 threads.
+Eleven tests were running for 263 s of the 339 s, and ten or more for 82% of the run; the mean was 9.65.
+For 36 s only one or two tests were running, nearly all of it the tail of the legacy execution test class: 76 tests in one class, 312 s end to end.</li>
+<li><strong>The time was work, and most of it was the same work.</strong>
+The tests ran for 3269 s in total.
+511 tests took 2 s or more and accounted for 2947 s of that; nearly all of them compiled the standard library from source before compiling their own program.
+Three helpers and <code>SeparateCompilation</code> in <code>CompilerExecutionTests</code>, a helper in <code>HostAbiConformanceTests</code> and eight test methods did so, each into the test's own temporary directory.
+One Std build takes 0.5 to 0.9 s alone and 5 to 8 s with eleven running at once.</li>
+<li><strong>Process launches.</strong>
+The suite starts the native VM (<code>caldril-run</code>, Debug build) 659 times, not counting the other VM tools (<code>rill_host_conformance</code>, <code>caldril-debug</code>, <code>caldril-trace</code>).
+A launch of a trivial module costs about 85 ms of CPU, so about a minute of CPU in all.
+No test hit its 10 s limit.</li>
+<li><strong>The serial collection.</strong>
+<code>Resource budgets</code> (six classes, 40 tests) runs alone because it measures process-wide allocation.
+It took 11 to 18 s, and takes 4 s without its Std builds.</li>
+<li><strong>Inside one compilation</strong> (CPU samples of legacy union tests and <code>StringClauseConformanceTests</code>, 56 tests, after the change): the driver took 157 ms a test, of which reading and verifying the <code>Std.rmod</code> reference was 58 ms (37%) and compiling the prelude 50 ms (32%).
+Both are the compiler's own work on every compilation.</li>
+</ul>
+<p>Selected class timings (sum of the class's tests, which run one after another):</p>
+<table>
+<thead>
+<tr><th>Class</th><th>Tests</th><th>Sum (s)</th><th>Mean (s)</th></tr>
+</thead>
+<tbody>
+<tr><td>the legacy execution test class</td><td>76</td><td>311.6</td><td>4.1</td></tr>
+<tr><td><code>StaticConstantTests</code></td><td>24</td><td>180.2</td><td>7.5</td></tr>
+<tr><td><code>ChildHeapQuotaTests</code></td><td>16</td><td>110.5</td><td>6.9</td></tr>
+<tr><td><code>ImportHashTests</code></td><td>11</td><td>82.2</td><td>7.5</td></tr>
+<tr><td><code>RillAdapterSyntaxTests</code></td><td>12</td><td>78.0</td><td>6.5</td></tr>
+<tr><td><code>ConcurrencyClauseConformanceTests</code></td><td>21</td><td>76.5</td><td>3.6</td></tr>
+<tr><td><code>SourceDiagnosticClauseConformanceTests</code></td><td>23</td><td>66.5</td><td>2.9</td></tr>
+<tr><td><code>DependencyInjectionClauseConformanceTests</code></td><td>8</td><td>64.0</td><td>8.0</td></tr>
+<tr><td><code>ErrorCodeLanguageTests</code></td><td>28</td><td>58.6</td><td>2.1</td></tr>
+<tr><td><code>TimeClauseConformanceTests</code></td><td>11</td><td>57.7</td><td>5.2</td></tr>
+<tr><td><code>StringClauseConformanceTests</code></td><td>40</td><td>56.1</td><td>1.4</td></tr>
+<tr><td><code>CodePointAndTrapRaiseClauseConformanceTests</code></td><td>20</td><td>56.0</td><td>2.8</td></tr>
+<tr><td><code>SharedBindingTests</code></td><td>13</td><td>55.7</td><td>4.3</td></tr>
+<tr><td><code>CollectionClauseConformanceTests</code></td><td>9</td><td>55.6</td><td>6.2</td></tr>
+</tbody>
+</table>
+<p>Selected test timings from <code>Caldril.Compiler.Tests.Driver</code> with each test’s original rank.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Seconds</th><th>Test</th></tr>
+</thead>
+<tbody>
+<tr><td>2</td><td>15.1</td><td><code>PortableContractTypeTests.AChangedUnionOrChoiceInAProviderFailsTheStaleImportersLoad</code></td></tr>
+<tr><td>3</td><td>13.3</td><td><code>ImportHashTests.RecompiledTransitiveBodyRefusesStaleImporter</code></td></tr>
+<tr><td>4</td><td>12.4</td><td><code>ImportHashTests.ChangedProviderRefusesUnchangedImporter("leaf", "middle")</code></td></tr>
+<tr><td>5</td><td>12.4</td><td><code>PortableContractTypeTests.ImportersSeeTheExportedUnionsChoicesAndAliases</code></td></tr>
+<tr><td>8</td><td>11.2</td><td><code>StaticConstantTests.StaticConstantsRetainStructAndCallableValues</code></td></tr>
+<tr><td>9</td><td>11.2</td><td><code>SharedBindingTests.AnArrayAppendFromACalleeMovesTheElement</code></td></tr>
+<tr><td>11</td><td>11.1</td><td><code>SourceDiagnosticClauseConformanceTests.AsyncReturnsAreCheckedAgainstTheLogicalResultType</code> (one case)</td></tr>
+<tr><td>14</td><td>11.0</td><td><code>ChildHeapQuotaTests.ConcurrentChildrenUnderTheDefaultQuotaAllComplete(7)</code></td></tr>
+<tr><td>16</td><td>10.8</td><td><code>DependencyInjectionClauseConformanceTests.OverlappingResolvesRunOneYieldingFactoryAndShareItsInstance(False)</code></td></tr>
+<tr><td>18</td><td>10.7</td><td><code>DependencyInjectionClauseConformanceTests.SameFiberCyclesThrowDependencyCycle(False)</code></td></tr>
+<tr><td>21</td><td>10.6</td><td><code>StaticConstantTests.RillRefusesInvalidForms</code> (one case)</td></tr>
+<tr><td>23</td><td>10.5</td><td><code>StaticConstantTests.ExportedConstantsSurviveSeparateCompilation("caldril", "caldril")</code></td></tr>
+<tr><td>25</td><td>10.4</td><td><code>SourceDiagnosticClauseConformanceTests.ContainerResolutionRequiresATokenOfTheRequestedServiceType("null")</code></td></tr>
+<tr><td>26</td><td>10.4</td><td><code>RillAdapterSyntaxTests.RillNullableArraysUnwrapWithTheirElementStorageMetadata</code></td></tr>
+<tr><td>27</td><td>10.3</td><td><code>RillUnionScalarTests.StringOrF64AcceptsExactScalarTests</code></td></tr>
+<tr><td>28</td><td>10.3</td><td><code>DependencyInjectionClauseConformanceTests.OverlappingResolvesRunOneYieldingFactoryAndShareItsInstance(True)</code></td></tr>
+<tr><td>29</td><td>10.2</td><td><code>StaticConstantTests.ClassCachesKeepIdentityAndAreIndependentAcrossClassesAndIsolates</code></td></tr>
+<tr><td>30</td><td>10.2</td><td><code>ImportHashTests.ChangedProviderRefusesUnchangedImporter("Std", "app")</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="KKV6HTAZA9" data-kind="section">
+<h3>Caldril.TypeScript.Frontend.Tests</h3>
+<p>The first profiled run took 152.0 s (load average 12 to 13).
+The tests ran for 1167 s in total, 7.9 at a time on average; eleven were running for 87 s of the 147 s.</p>
+<ul>
+<li><strong>Std was built once but read every time.</strong>
+<code>Toolchain.StandardLibraryAsync</code> read and checked <code>Std.rmod</code> for each compilation.
+An instrumented run counted 1482 reads taking 600 s of the 1173 s the tests ran for, against 46 s in 1057 single-source compilations and 108 s in 602 VM runs.
+<code>UpstreamInvalidSyntaxTests</code> (52 s) was almost all reads.</li>
+<li><strong>The corpus was the longest class.</strong>
+<code>ProgramCorpusTests</code> runs 91 cases one after another: 111 s, and still 84 s of a 103 s run once Std was read once.</li>
+<li><strong>Process launches.</strong>
+696 launches of <code>caldril-run</code>.
+No test hit its 10 s limit, and no corpus program its 60 s limit.</li>
+<li><strong>Collections.</strong>
+Debug compilations on eleven threads allocate heavily, and the workstation collector stops every thread for each collection.
+The evidence for the server collector is the paired full-suite runs (14 to 37% less wall time at the same CPU).
+An earlier CPU sample of <code>FlowBaselineTests</code> alone, one test on one thread, is not evidence: the collector settings made no measurable difference there.
+(Corrected at merge.)</li>
+</ul>
+<table>
+<thead>
+<tr><th>Class</th><th>Tests</th><th>Sum (s)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ProgramCorpusTests</code></td><td>91</td><td>110.7</td></tr>
+<tr><td><code>RuntimeLibraryTests</code></td><td>92</td><td>62.3</td></tr>
+<tr><td><code>Binding.FlowBaselineTests</code></td><td>1</td><td>53.8</td></tr>
+<tr><td><code>UpstreamInvalidSyntaxTests</code></td><td>1</td><td>52.1</td></tr>
+<tr><td><code>Checking.ErrorBaselineTests</code></td><td>1</td><td>48.2</td></tr>
+<tr><td><code>Checking.TypeBaselineTests</code></td><td>1</td><td>41.3</td></tr>
+<tr><td><code>StructuralTypesTests</code></td><td>53</td><td>31.8</td></tr>
+<tr><td><code>GrammarGapsTests</code></td><td>52</td><td>27.3</td></tr>
+<tr><td><code>ProjectExportTests</code></td><td>17</td><td>26.2</td></tr>
+<tr><td><code>MapAndSetTests</code></td><td>38</td><td>26.1</td></tr>
+</tbody>
+</table>
+<p>Of the 1479 tests, 1142 took between 0.1 and 1 s (630 s in all): a small compilation and a VM run each, behind a Std read.</p>
+</section>
+</section>
+<section id="7E8D0MNDTV" data-kind="section">
+<h2>Changes</h2>
+<ol>
+<li><strong>Std is compiled once per run in <code>Caldril.Compiler.Tests</code></strong> (961d168e).
+<code>SharedStandardLibrary</code> compiles <code>TestData/stdlib.rproj</code> with the driver under test in a thread-safe lazy task and writes <code>Std.rmod</code>, <code>Prelude.rmod</code> and <code>Std.rdbg</code> into each test's own directory.
+Each test keeps its own copy because the VM finds the modules beside the program and the import-hash tests overwrite them.
+A Std build is deterministic: two builds of this checkout gave the same bytes for all three files.
+The resource-budget tests compiled Std outside their measured region, so what they assert on is the same (52 to 70 MB allocated before and after, budget 128 MB).</li>
+<li><strong><code>StandardLibraryFrontendTests</code> type-checks Std once</strong> for the eight tests that only read its contract (same commit).
+<code>StandardLibraryProjectTypeChecksAsOneModule</code> still checks the project itself.</li>
+<li><strong>Std is read once per run in <code>Caldril.TypeScript.Frontend.Tests</code></strong> (fba6f554).
+<code>Toolchain</code> keeps one <code>LinkedModule</code> for Std, as it already did for the runtime library and the Caldril fixtures.
+A <code>LinkedModule</code> is immutable.</li>
+<li><strong>The corpus runs ahead of its cases</strong> (same commit).
+<code>ProgramCorpusTests</code> takes each program's outcome from a class fixture.
+A case that asks for its program starts it, and the programs after it in name order, until <code>RunAhead</code> are in flight: a third of the processors, at most four, and one below six processors, which is the old behaviour.
+Each program is compiled and run once, no run reads another's result, and each case holds only its own program to its expected output.
+The fixture awaits what is still running when the class ends, so a filtered run leaves nothing behind.
+The class and its case names are unchanged.</li>
+<li><strong>Both suites run on the server collector</strong> (e9cca78a): <code>&lt;ServerGarbageCollection&gt;true&lt;/ServerGarbageCollection&gt;</code> in the two test projects.</li>
+</ol>
+<p>What each step bought, on the runs made while working (single runs, load in brackets):</p>
+<table>
+<thead>
+<tr><th>Step</th><th><code>Caldril.Compiler.Tests</code></th><th><code>Caldril.TypeScript.Frontend.Tests</code></th></tr>
+</thead>
+<tbody>
+<tr><td>Unchanged</td><td>225.0 s median, 615 s CPU</td><td>92.6 s median, 299 s CPU</td></tr>
+<tr><td>Std once</td><td>236.8 s (11 to 41), 104.2 s (13), 84.1 s (10 to 17); 300, 309 and 267 s CPU</td><td>103.2 s (7 to 22); 239 s CPU</td></tr>
+<tr><td>Corpus ahead</td><td></td><td>45.8 s (10 to 11), 45.8 s (10), 40.7 s (15 to 19); 201 to 217 s CPU</td></tr>
+<tr><td>Server collector</td><td>65.7 s (13 to 16), 72.2 s (14 to 17); 295 and 280 s CPU</td><td>36.7 s (10 to 16), 29.2 s (13 to 15); 211 and 191 s CPU</td></tr>
+<tr><td>All, in the final comparison</td><td>41.0 s median, 202 s CPU</td><td>31.3 s median, 204 s CPU</td></tr>
+</tbody>
+</table>
+<p>The server collector was compared on one build with <code>DOTNET_gcServer</code> unset and set, in pairs: it took 14 to 37% off the wall time at the same CPU time, for about 100 MB more resident memory in the Caldril suite (367 to 394 MB against 475 to 514 MB) and none in the TypeScript suite (about 1 GB either way).
+Under heavier load (23 to 26) the changed build took 77.7 s and 45.6 s.</p>
+</section>
+<section id="EC4PAKVR3E" data-kind="section">
+<h2>The final comparison</h2>
+<p>Each line is one run of the whole suite; the builds alternate.
+Load is the one-minute average before and after the run.</p>
+<table>
+<thead>
+<tr><th>Run</th><th>Wall (s)</th><th>CPU (s)</th><th>Load</th><th>Passed</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril, before, 1</td><td>222.8</td><td>603</td><td>12.1 to 5.9</td><td>2333</td></tr>
+<tr><td>Caldril, after, 1</td><td>36.5</td><td>202</td><td>5.9 to 7.6</td><td>2333</td></tr>
+<tr><td>Caldril, before, 2</td><td>280.3</td><td>753</td><td>7.6 to 4.9</td><td>2333</td></tr>
+<tr><td>Caldril, after, 2</td><td>43.8</td><td>269</td><td>4.9 to 7.5</td><td>2333</td></tr>
+<tr><td>Caldril, before, 3</td><td>225.0</td><td>615</td><td>7.5 to 14.2</td><td>2333</td></tr>
+<tr><td>Caldril, after, 3</td><td>41.0</td><td>202</td><td>14.2 to 14.7</td><td>2333</td></tr>
+<tr><td>TypeScript, before, 1</td><td>92.6</td><td>299</td><td>14.7 to 9.5</td><td>1479</td></tr>
+<tr><td>TypeScript, after, 1</td><td>28.5</td><td>185</td><td>9.5 to 11.3</td><td>1479</td></tr>
+<tr><td>TypeScript, before, 2</td><td>70.2</td><td>287</td><td>11.3 to 7.2</td><td>1479</td></tr>
+<tr><td>TypeScript, after, 2</td><td>31.3</td><td>204</td><td>7.2 to 8.5</td><td>1479</td></tr>
+<tr><td>TypeScript, before, 3</td><td>136.1</td><td>346</td><td>8.5 to 15.4</td><td>1479</td></tr>
+<tr><td>TypeScript, after, 3</td><td>47.4</td><td>266</td><td>15.4 to 19.3</td><td>1479</td></tr>
+</tbody>
+</table>
+<p>Three earlier runs of the unchanged build, made one after another before any change and under heavier load (12 to 60), took 341.6, 598.2 and 337.2 s for the Caldril suite and 152.0, 188.9 and 134.2 s for the TypeScript suite.
+They are at or above the top of the range the project had seen (170 to 390 s and 60 to 120 s), and are not used for the medians above because the changed build was not run beside them.</p>
+<p>A last pair on a quieter machine (load 3 to 8): 217.5 s against 31.9 s for the Caldril suite (715 against 220 s CPU), and 73.8 s against 33.7 s for the TypeScript suite (281 against 237 s CPU).
+The quietest run of the changed build (load 2 to 5, through <code>dotnet test &lt;project&gt; --no-build</code>) took 26.4 s and 24.5 s.</p>
+<p>After the change, in the first of the final runs: the Caldril suite's tests ran for 279 s in total over 32.5 s, eleven at a time for 21 s of it, and its longest class (the legacy execution test class) took 22.7 s; the TypeScript suite's ran for 207 s over 26.1 s, and its longest classes were the corpus (23.4 s), <code>FlowBaselineTests</code> (16.1 s) and <code>TypeBaselineTests</code> (13.1 s).</p>
+</section>
+<section id="1Y73TWSYJ5" data-kind="section">
+<h2>Verification</h2>
+<ul>
+<li>2333/2333 and 1479/1479 in every run of the changed build, in the default order.</li>
+<li>Order: both suites passed under xUnit's seeds 20261128 and 77 with theories pre-enumerated (<code>./Caldril.Compiler.Tests :77 -preEnumerateTheories</code>), which shuffles the classes and the cases within them.</li>
+<li>Each <code>Resource budgets</code> class passed when run alone, where the shared Std build starts inside it.</li>
+<li>The TypeScript suite passed with <code>RILL_TS_STD_DIR=bin/wasm/std</code> and with the Std it builds itself.</li>
+<li>The whole solution, run as <code>eng/test-linux.sh</code> runs it (<code>dotnet test Caldril.Compiler.slnx --configuration Debug --no-build</code>), passed: 58, 361, 1479 and 2333 tests in 93 s with the four projects running at once (load 11 to 28).</li>
+<li><code>rl run conformance.check</code> and <code>rl run docs.check</code> pass; the conformance tables name test classes and methods, and none changed.</li>
+</ul>
+</section>
+<section id="ZA3YA2ZVF9" data-kind="section">
+<h2>What was not done, and what is left</h2>
+<ul>
+<li><strong>Splitting the large classes</strong> (the legacy execution test class, 76 tests; <code>CompilerExecutionTests</code>, 106).
+The generated conformance tables in <code>spec/</code> cite tests as <code>Class.Method</code>, so a split changes spec files, which were out of scope here.
+After the change the longest class takes 23 s of a 33 s run, so a split would gain little.</li>
+<li><strong>Caching the decoded Std reference in the Caldril driver's tests.</strong>
+The driver takes an <code>IReferenceContractReader</code>; a caching one would save about 58 ms a compilation, perhaps a fifth of the suite's remaining CPU time.
+It was not done: the tests would no longer run the reader the toolchain runs, for every compilation, and decoded contracts would be shared between concurrent compilations, which the compiler has not had to tolerate.</li>
+<li><strong>The compiler itself.</strong>
+Every compilation parses, binds and types the prelude, and reads and verifies each reference in full.
+Together these are two thirds of a small compilation's time.
+A change there would speed up every suite and <code>caldril-compile</code>; it belongs to the compiler, not to the tests.</li>
+<li><strong>VM start-up.</strong>
+The Debug <code>caldril-run</code> takes about 85 ms to run a trivial module, against 18 ms for the Release build, and the two suites start it about 1350 times.
+The pinned VM is the Debug build (CMP-CONFORM-004).</li>
+<li><strong>The upstream baseline tests</strong> (<code>FlowBaselineTests</code>, <code>TypeBaselineTests</code>, <code>ErrorBaselineTests</code>, <code>LibBindingTests</code>) are single tests that loop over the upstream cases on one thread.
+They are now among the longest classes of the TypeScript suite.
+Running the loop on several threads needs the comparison classes to merge their counts and examples in case order.</li>
+<li><strong><code>Caldril.Rmod.FragmentTests</code></strong> was not in scope.
+One test, <code>InstantiationBudgetTests.ThirtyThousandRequestsVerifyInLinearWork</code>, takes 21 s of its 23 s alone and over a minute when the solution's projects run together.</li>
+<li><strong>No <code>xunit.runner.json</code> was added.</strong>
+The defaults (one thread per processor, one collection per class) already filled the machine.</li>
+</ul>
+</section>
+<section id="GDTRT0BFH9" data-kind="section">
+<h2>Redundant tests noticed and kept</h2>
+<p>No test was found that another fully covers.
+Two overlaps, left as they are:</p>
+<ul>
+<li>That Std type-checks is asserted by <code>StandardLibraryProjectTypeChecksAsOneModule</code> and, through their shared helper, by the eight other <code>StandardLibraryFrontendTests</code>; that it compiles was asserted by every test that linked it, and is now asserted once per run.</li>
+<li><code>StandardLibraryProjectTypeChecksAsOneModule</code> and <code>ConcreteTaskAndConcurrencyHandlesHaveExactlyTheDeclaredFieldShapes</code> both check the fields of <code>Task</code>.</li>
+</ul>
+<p>This was not a search for redundancy; only the tests the profile led to were read.</p>
+</section>
+<section id="G65E1QA8GK" data-kind="section">
+<h2>Temporary directories (wave 15)</h2>
+<p>A run of a test suite must leave nothing in the temporary directory, whether its tests pass or fail.
+About 3,000 directories had gathered in <code>/tmp</code> (which is memory-backed on the build machine) before they were cleared by hand.</p>
+<section id="81M37CQ4E6" data-kind="section">
+<h3>Who owns what</h3>
+<ul>
+<li><strong><code>Caldril.TypeScript.Frontend.Tests</code></strong>: everything is under one root for the run, <code>&lt;temp&gt;/ts-frontend-&lt;process id&gt;-&lt;random&gt;</code>, owned by <code>TestDirectories</code> (<code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/TestDirectories.cs</code>).
+<ul>
+<li><code>TestDirectories.Shared(name)</code> is a directory the whole run shares: <code>std</code> (the Std the suite builds when <code>RILL_TS_STD_DIR</code> is not set), <code>runtime</code> (the runtime library), <code>fixtures</code> (the Caldril fixtures), <code>projects</code> (the library projects of <code>TypeScriptProjects</code>) and <code>runs</code> (the modules <code>Toolchain</code> runs).
+Later tests read them, so nothing removes them before the run ends.</li>
+<li><code>TestDirectories.Create(purpose)</code> is one test's own directory.
+The test holds it with <code>using</code>, so it is removed when the test returns or throws.</li>
+<li>The root is removed by the assembly fixture <code>TestDirectoryCleanup</code> after the last test, and by a process-exit handler if the run stops before that.</li>
+<li><strong><code>RILL_TS_KEEP_TEMP=1</code></strong> keeps everything, to look at what a failing test wrote: no test's directory and no root is removed.
+The root is the newest <code>ts-frontend-*</code>.</li>
+<li>A new test must not call <code>Path.GetTempPath</code> or <code>Directory.CreateTempSubdirectory</code> itself: it takes a directory from <code>TestDirectories</code>.</li>
+</ul>
+</li>
+<li><strong><code>Caldril.Compiler.Tests</code></strong>: each test owns its directory through a disposable (<code>CompilerExecutionTests.TemporaryDirectory</code>, <code>SeparateCompilation</code> and the private <code>TemporaryDirectory</code> classes) or a <code>try</code>/<code>finally</code>.
+Nothing is shared on disk: the shared Std is held in memory and written into each test's directory.</li>
+<li><strong><code>Caldril.Hosting.Tests</code></strong>: <code>RillMachineBudgetTests</code> owns each compiled program's directory through a disposable, removed after the machine that loaded it.</li>
+</ul>
+</section>
+<section id="YRHE7RJDMB" data-kind="section">
+<h3>What leaked, and why</h3>
+<table>
+<thead>
+<tr><th>Source</th><th>Left behind</th><th>Cause</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Toolchain</code>, <code>TypeScriptProjects</code>, <code>RillFixtures</code></td><td>five directories a run (<code>ts-frontend-tests-</code>, <code>-runs-</code>, <code>-runtime-</code>, <code>-fixtures-</code>, <code>-projects-&lt;process id&gt;</code>; 121 entries, 1.1 MB), four with <code>RILL_TS_STD_DIR</code></td><td>shared for the run in static fields, with no owner to remove them</td></tr>
+<tr><td><code>RillMachineBudgetTests.CompileAsync</code></td><td>a <code>caldril-hosting-budget-*</code> directory for each of its three cases</td><td>never removed</td></tr>
+<tr><td>the .NET SDK (10.0.404)</td><td>one empty directory with a six-character name for each <code>dotnet build</code> or <code>dotnet test &lt;project&gt;</code>, two for <code>dotnet --info</code></td><td>the <code>dotnet</code> command makes it with <code>mkdtemp</code> at start-up (<code>Microsoft.DotNet.InternalAbstractions</code>) and does not remove it; <code>DOTNET_CLI_TELEMETRY_OPTOUT</code> does not stop it</td></tr>
+<tr><td>a run that is killed</td><td>the directories of the tests then running (<code>caldril-compiler-e2e-*</code>, empty when the kill came during the shared Std build)</td><td>a killed process removes nothing</td></tr>
+</tbody>
+</table>
+<p>The first two are fixed.
+The third is not ours to fix, and was the largest: 4,925 of the 8,817 entries in <code>/tmp</code> when this was written.
+<code>dotnet test &lt;suite&gt;.dll</code> and <code>dotnet msbuild</code> do not leave one.
+A script that must leave nothing can run its <code>dotnet</code> commands with <code>TMPDIR</code> set to a directory it removes afterwards.
+Two sources were found and left: <code>Caldril.Launcher.Tests</code> leaves an <code>rl-tests-history-*.json</code> file for each test that takes the default history path (the launcher is moving to its own repository), and a killed run still leaves what its tests were writing.</p>
+<p>The per-test directories of the TypeScript suite were already removed in <code>finally</code> blocks; they moved under the root so that a kept run is in one place and a stopped run is removed whole.</p>
+<p>The root's name has a random part as well as the process id.
+Runs in separate process namespaces (the sandboxed streams on the build machine) share <code>/tmp</code> and can have the same process id; under the old names two such runs wrote the same <code>ts-frontend-tests-&lt;id&gt;</code> directory, each with its own Std.</p>
+</section>
+<section id="EGMV0VTZVJ" data-kind="section">
+<h3>Verification</h3>
+<p>Each suite was run with <code>TMPDIR</code> set to an empty directory of its own, so that other work on the machine could not add to the count (<code>dotnet test &lt;project&gt; --no-build</code>; the one entry left in every run is the SDK's):</p>
+<table>
+<thead>
+<tr><th>Run</th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code>, all passing</td><td>6 entries</td><td>1</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code>, three tests made to fail (a wrong expected output, and an exception thrown while a linked program's directory was in use)</td><td></td><td>1</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code>, the failing tests with <code>RILL_TS_KEEP_TEMP=1</code></td><td></td><td>the root, with each test's directory in it</td></tr>
+<tr><td><code>Caldril.Compiler.Tests</code>, all passing</td><td>1</td><td>1</td></tr>
+<tr><td><code>Caldril.Compiler.Tests</code>, five cases made to fail after writing a file</td><td></td><td>1</td></tr>
+<tr><td><code>Caldril.Hosting.Tests</code></td><td>1 and three <code>caldril-hosting-budget-*</code></td><td>1</td></tr>
+<tr><td><code>Caldril.Rmod.FragmentTests</code>, <code>Caldril.Index.Tests</code></td><td>1</td><td>1</td></tr>
+</tbody>
+</table>
+<p>Wall time is unchanged within the machine's noise, which was large: the load average was 9 to 84 from other work on 11 processors.
+The two builds of the TypeScript suite, run in turn as <code>dotnet test &lt;suite&gt;.dll</code> (load 17 to 38): 120.8 s and 160.3 s before, 137.1 s and 107.5 s after.
+As <code>dotnet test &lt;project&gt; --no-build</code>: 98.6 s before (load 32 to 28), and 74.3 s (9 to 19) and 105.0 s (36) after.
+Removing the root is one recursive delete of about 120 entries on a memory-backed file system.
+<code>Caldril.Compiler.Tests</code> is unchanged code: 39.5 s (load 24 to 18) and 73.6 s (49 to 38).</p>
+<p>Under the heaviest load (58 to 84) one run of the TypeScript suite failed one case: the corpus program <code>big-decimal</code> did not finish within its 60 s limit.
+It passed in every other run, and that run too left only the SDK's directory.</p>
+</section>
+</section>
+<section id="STKENQN9E5" data-kind="section">
+<h2>Deterministic measures (wave 16)</h2>
+<p>The merge verification runs the suites at once, beside two or three other agents building and testing on the same 11 processors (load average 60 to 140).
+Every wave a few tests failed there and passed when run again alone.
+Each cost a rerun, and a test that fails under load hides a real failure in the same place.</p>
+<section id="TFB5H9YSGA" data-kind="section">
+<h3>The rule</h3>
+<ul>
+<li><strong>A test asserts a deterministic measure</strong>: what a program printed and how it exited, a count of VM instructions, the bytes the measuring thread allocated, a structural property of the output.
+Never an elapsed time, and never a quantity another thread, another process or the collector can change.</li>
+<li><strong>A wall clock is only a hang backstop.</strong>
+Each of the two suites has one, <code>HangBackstop</code> (thirty minutes in <code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/HangBackstop.cs</code>, ten in <code>components/caldril-compiler/tests/Caldril.Compiler.Tests/Driver/HangBackstop.cs</code>).
+It is there so that a process that never exits fails its test instead of stopping the run.
+A new test that starts a process waits with it and with nothing shorter, and no test may depend on its value.
+A limit in seconds is a statement about the machine, not about the program.</li>
+<li><strong>A count of VM instructions</strong> comes from <code>Toolchain.RunImageAsync(..., instructionLimit:)</code>, which runs the module under the VM's <code>caldril-trace</code> tool (built with <code>rl run vm.build --target caldril-trace</code>, or by a whole <code>vm.build</code>) and counts its lines.
+A test of growth compares counts at several sizes, as <code>AnIndexLoopOverAsciiIsLinear</code> does.</li>
+<li><strong>An allocation budget</strong> uses <code>OneThreadCompilation.Compile</code> (<code>Caldril.Compiler.Tests</code>): the compilation runs from start to finish on the calling thread, and the measure is <code>GC.GetAllocatedBytesForCurrentThread</code>.
+<code>GC.GetTotalAllocatedBytes</code> is the process's counter and is not used.</li>
+</ul>
+</section>
+<section id="ZRHW8QZ8Q3" data-kind="section">
+<h3>What depended on the clock or the load, and what changed</h3>
+<table>
+<thead>
+<tr><th>Test</th><th>What it depended on</th><th>Now</th></tr>
+</thead>
+<tbody>
+<tr><td>Each test of <code>Caldril.Compiler.Tests</code> that runs a VM tool</td><td><code>CompilerExecutionTests.RunToolAsync</code> killed the tool after 10 s. The oracle test takes 5 s on a quiet machine (load average 11), nearly all of it the Debug VM running its one program, so a machine a few times as busy failed it</td><td>the tool is killed only at the hang backstop</td></tr>
+<tr><td>the other process waits of <code>Caldril.Compiler.Tests</code>: <code>HostAbiConformanceTests</code> (10 s), <code>RunnerClauseConformanceTests</code> (10 s), <code>DiagnosticHostClauseConformanceTests</code> (15 s), <code>DebugToolDebuggerClauseConformanceTests</code> (15 s), <code>DebugToolDebuggerTests</code> (30 s for the prompt, 15 s for each adapter message, 10 s to connect the pipe)</td><td>the same kind of limit, on smaller programs; none was seen to fail</td><td>the hang backstop</td></tr>
+<tr><td><code>CompilerResourceLimitTests.ReviewSourceProofIsAShortDiagnostic</code>, <code>FingerprintBudgetTests.ExpandedLiteralTextHasABoundedDiagnostic</code>, <code>InterfaceExpansionBudgetTests.SharedInterfaceGraphsHaveBoundedElaboration</code> (a budget of 128 MB each), <code>EmissionResourceLimitTests</code> (printed only)</td><td><code>GC.GetTotalAllocatedBytes(true)</code> before and after an awaited compilation: the process's counter, across threads. In two merge verifications one reading was 15.5 GB for a compilation of a tenth of a second</td><td><code>OneThreadCompilation.Compile</code>: the compiling thread's own allocation. The two measures agree when nothing interferes: 55.6 to 70.4 MB for the seven compilations that print their reading, against 52.9 to 66.3 MB from the process's counter</td></tr>
+<tr><td><code>ProgramCorpusTests.ProgramPrintsItsExpectedOutput</code> (<code>big-decimal</code>, 28 s on a busy machine)</td><td>each program was killed after 60 s and recorded as a <code>timeout</code></td><td>killed only at the hang backstop; a <code>timeout</code> line now means a hang</td></tr>
+<tr><td>every test of <code>Caldril.TypeScript.Frontend.Tests</code> that runs a module through <code>Toolchain</code></td><td>the run was killed after 10 s, unless the test passed a cancellation token, which removed the limit altogether (<code>CodePointStringTests</code>, <code>AsyncScalingTests</code>; <code>NumberTextDifferentialTests</code> passed one of 120 s). <code>MapAndSetTests.IdentityKeysSurviveATaskAndLargeTablesRebuild</code>, under the 10 s limit, took 7.9 s in a passing run at load 35</td><td>every run is held to the hang backstop, with or without a token</td></tr>
+<tr><td><code>Checking.ErrorBaselineTests</code>, <code>Checking.TypeBaselineTests</code></td><td>a case whose check took 10 s was skipped, and in the type baseline a check that took 5 s was abandoned and the case walked unchecked, so the load could change what was measured against the floor</td><td>the default case limit is the hang backstop; <code>RILL_TS_ERRORS_TIMEOUT</code> and <code>RILL_TS_TYPES_TIMEOUT</code> still set a shorter one by hand</td></tr>
+<tr><td><code>CodePointStringTests.AnIndexLoopOverAsciiIsLinear</code></td><td>nothing, since 56018bdf: it compares instruction counts (8,739, 16,795 and 32,907 for 16, 32 and 64 positions, the same alone and under load). It fails where the <code>caldril-trace</code> tool was not built</td><td>unchanged; a missing <code>caldril-trace</code> now says so and names the build command</td></tr>
+</tbody>
+</table>
+<p>The conformance clause CMP-CONFORM-004(3) named the 10 s bound of the driver-facing harness; it now names the backstop and says that no test may assert on it.</p>
+</section>
+<section id="1H4V5BH0JX" data-kind="section">
+<h3>What was not changed</h3>
+<ul>
+<li><strong><code>Caldril.Rmod.FragmentTests</code></strong>: <code>VmRunner</code> keeps its 10 s default, which CMP-CONFORM-004(3) specifies and <code>VmRunnerTests.FragmentRunnerUsesTheSpecifiedTenSecondDefaultBound</code> holds it to.
+Its modules run in milliseconds, so the margin is a hundred times, not three; it is the same kind of limit all the same, and changing it is a change to the clause.</li>
+<li><strong><code>TimeClauseConformanceTests</code></strong> and the other tests of <code>Std.Time</code> read the clock because the clock is what they test.
+Their bounds are one-sided (time does not go back, a ticker is due no earlier than asked), so a slow machine cannot fail them.</li>
+<li><strong>A deterministic limit on a runaway program.</strong>
+The backstop turns an endless loop into a ten-minute wait.
+The VM can already be driven by a budget of instructions (<code>rill_machine_step</code>), but <code>caldril-run</code> has no option for one; with it, a program that runs away would fail at the same instruction on every machine.
+That is a change to the VM's command line, not to the tests.</li>
+<li><strong>Why the process counter read 15.5 GB</strong> was not found.
+It did not happen again in three loaded runs of the unchanged suite, in 800 readings taken in the suite's serial collection under load, or in a program that only allocates on eleven threads and then one.
+What is established is that the counter is not the compilation's, and the tests no longer read it.</li>
+</ul>
+</section>
+<section id="SE2XP0MQMA" data-kind="section">
+<h3>Verification</h3>
+<p>The load was made on purpose: busy loops (<code>while :; do :; done</code>, 44 to 88 of them on the 11 processors) beside the tests, on top of the other streams' builds and test runs.
+The load averages are the one-minute figures around each run.</p>
+<p>Failing the unchanged tests (4bcb5b2d):</p>
+<table>
+<thead>
+<tr><th>Test</th><th>Alone</th><th>Under load</th></tr>
+</thead>
+<tbody>
+<tr><td><code>SourceStringMethodsMatchNodeUtf16Oracle</code></td><td>passes in 5 s (load 11)</td><td>66 busy loops: <code>Tool 'caldril-run' did not exit within 10 seconds</code>. In three runs of the whole suite beside 44 busy loops (load 63 to 82) it failed one (2333/2334)</td></tr>
+<tr><td><code>ProgramPrintsItsExpectedOutput("big-decimal")</code></td><td>passes in 28 s (load 69)</td><td>88 busy loops: <code>timeout: no exit within 60 s, after 30 lines</code></td></tr>
+<tr><td><code>AnIndexLoopOverAsciiIsLinear</code></td><td>passes, 8,739, 16,795 and 32,907 instructions</td><td>88 busy loops: passes in 41 s with the same three counts</td></tr>
+<tr><td><code>ReviewSourceProofIsAShortDiagnostic</code></td><td>passes</td><td>passed in the same three runs of the suite; the 15.5 GB reading was not reproduced (above)</td></tr>
+</tbody>
+</table>
+<p>The changed tests, run repeatedly, four test processes at a time beside 44 busy loops:</p>
+<table>
+<thead>
+<tr><th>Tests</th><th>Runs</th><th>Load</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Compiler.Tests</code>: <code>ReviewSourceProofIsAShortDiagnostic</code> (3 cases), <code>SourceStringMethodsMatchNodeUtf16Oracle</code>, <code>FingerprintBudgetTests</code> (3), <code>InterfaceExpansionBudgetTests</code> (2), <code>EmissionResourceLimitTests</code> (4)</td><td>20, of 53 to 86 s each</td><td>73 to 145</td><td>20 of 20 passed, 13 cases each</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code>: <code>ProgramPrintsItsExpectedOutput("big-decimal")</code>, <code>AnIndexLoopOverAsciiIsLinear</code>, <code>NumberTextDifferentialTests</code>, <code>AsyncScalingTests</code> (3)</td><td>20, of 151 to 219 s each</td><td>67 to 111</td><td>20 of 20 passed, 6 cases each</td></tr>
+</tbody>
+</table>
+<p>Every one of the second group's runs took longer than the old 60 s limit.
+The repeated runs were made with the backstop at five minutes (the first group) and ten (the second), before it was set to ten and thirty; no run came near either.</p>
+<p>The whole suites, beside 44 busy loops: <code>Caldril.Compiler.Tests</code> 2334/2334 in 185.9 s (load 11 to 54), and twice more before that (154.1 and 159.5 s, load 70 to 78); <code>Caldril.TypeScript.Frontend.Tests</code> 1700/1700 in 456.7 s (load 54 to 75).</p>
+<p>Wall time without the busy loops, one run each way and then again, the other streams still working (the unchanged build's test binaries were kept beside the changed ones):</p>
+<table>
+<thead>
+<tr><th>Suite</th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Compiler.Tests</code>, 2334/2334 in every run</td><td>55.5 s (load 57 to 40), 39.3 s (16 to 11)</td><td>40.4 s (57 to 34), 58.6 s (10 to 12)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code>, 1700/1700 in every run</td><td>154.7 s (40 to 32), 99.9 s (11 to 10)</td><td>69.9 s (34 to 16), 100.1 s (12 to 8), 76.6 s (7 to 8)</td></tr>
+</tbody>
+</table>
+<p>The change is to what the tests wait for, not to the work they do, and the times are within the machine's noise, which is as large as before.
+<code>rl run docs.check</code> and <code>rl run conformance.check</code> pass.</p>
+</section>
+<section id="4THCRW9NWJ" data-kind="section">
+<h3>The corpus's heaviest program</h3>
+<p>After this branch was cut, <code>chess-perft</code> began to compile (ts-phase3 a7b62fdd).
+The integrator measured it alone at load 59: 39 s on the Release VM and 325 s on the Debug VM, which the suite uses.
+That is why the TypeScript suite's backstop is thirty minutes and not ten, and it is the limit of what a wall clock can do: a backstop loose enough for a five-minute program on a busy machine lets a runaway program run for thirty.
+Only a count of instructions stops a runaway program early and identically everywhere, and the only counter today is the <code>caldril-trace</code> tool, which prints a line for each instruction and takes minutes for a program <code>caldril-run</code> runs in seconds.
+Both programs were compiled with the toolchain packaged at a7b62fdd and printed their expected output:</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Instructions</th><th>Release <code>caldril-trace</code>, to count them</th><th>Debug <code>caldril-run</code> (load 32 to 46)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>big-decimal</code></td><td>76,949,060</td><td>5 min 50 s</td><td>100 s, 31 s of it in user mode</td></tr>
+<tr><td><code>chess-perft</code></td><td>183,135,845</td><td>16 min 5 s</td><td>176 s, 81 s of it in user mode</td></tr>
+</tbody>
+</table>
+<p>The Debug VM runs about 2.3 million instructions for each second of user time.
+A limit of a thousand million instructions would be five times <code>chess-perft</code> and thirteen times <code>big-decimal</code>, and would stop a runaway program after about seven minutes of processor time, at the same instruction on every machine.
+Two things would settle it: an instruction limit in the VM's command line, or a smaller <code>chess-perft</code> (the corpus's programs were meant to run in well under a second on Node).</p>
+</section>
+</section>
+<section id="GHSJ8JPN6G" data-kind="section">
+<h2>Instruction budgets (wave 18)</h2>
+<p><code>caldril-run --report-instructions</code> counts the VM's instruction boundaries without formatting a trace.
+The TypeScript corpus on <code>87d1e961</code> compiled 148 of 150 projects.
+All 148 produced their reference output under the budget.
+The other two stopped in lowering before a VM could run.
+The ten largest counts from <code>RILL_TS_PROGRAMS_DUMP</code> were:</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">Instructions</th></tr>
+</thead>
+<tbody>
+<tr><td>chess-perft</td><td align="right">183,135,845</td></tr>
+<tr><td>csp-solver</td><td align="right">92,667,326</td></tr>
+<tr><td>big-decimal</td><td align="right">76,949,060</td></tr>
+<tr><td>std-tone-analysis</td><td align="right">60,833,777</td></tr>
+<tr><td>persistent-map</td><td align="right">51,873,459</td></tr>
+<tr><td>sudoku</td><td align="right">32,322,390</td></tr>
+<tr><td>btree-index</td><td align="right">23,196,460</td></tr>
+<tr><td>clock-cache</td><td align="right">20,054,448</td></tr>
+<tr><td>segment-monoids</td><td align="right">16,294,954</td></tr>
+<tr><td>crdt-replicas</td><td align="right">15,968,392</td></tr>
+</tbody>
+</table>
+<p>The corpus and ordinary TypeScript toolchain runs allow 1,000,000,000 instructions, 5.46 times the maximum.
+The ASCII indexing test keeps its tighter 100,000-instruction limit and measures its linear growth through the same counter.
+A corpus run that exhausts the budget gets a <code>budget:</code> entry.
+The thirty-minute process-tree hang backstop still covers a process stuck outside the interpreter.</p>
+<p>The compiler driver harness applies the same budget to ordinary <code>caldril-run</code> runs.
+Its busy-loop cancellation proof uses the native thread-per-isolate profile so that the parent interrupts a child inside the interpreter.
+Tracing, disassembly, debugging and the other tools keep their own execution modes.
+The driver harness retains its ten-minute hang backstop.</p>
+<p>Both counted hosts use HOST-STEP-002.
+Including scheduler polls in the count once made a file-writing fixture vary with the native file worker's response time.
+The meter charges the instruction that issues a request once.
+The worker's later completion can resume it without another charge.
+Repeated native runs and the browser now agree at 235,160.</p>
+<p>For a repeat measurement, run <code>ProgramCorpusTests</code> with <code>RILL_TS_PROGRAMS_DUMP=&lt;directory&gt;</code> and read the <code>instructions:</code> line from each executed program's dump.
+For parity, the full TypeScript suite kept 874 modules with <code>RILL_TS_KEEP_DIR</code> and the WASM bundle's Std.
+All 874 matched on stdout, exit status and instruction count.
+All 122 nonzero exits also matched on stderr.
+Rerunning all 874 with ordinary native <code>caldril-run</code> reproduced the counted native stdout, status and diagnostics.</p>
+</section>
+<section id="2X2W3A37G4" data-kind="section">
+<h2>Historical measurements before the compiler cutover (H1, 2026-11-29)</h2>
+<p><code>rl run compiler.differential</code> (step H1 of <a href="caldril-compiler-c2-design.html">the C2 design</a>; rules <code>CMP-CONFORM-010</code> and <code>CMP-CONFORM-012</code>) has two costs: recording a tree, which runs the suites, and replaying the cases.
+The design estimated 5 to 10 minutes for about 750 cases, excluding builds.
+Measured on this server (11 processors), with the load average shown, after <code>vm.build</code>, <code>compiler.build</code>, <code>package.build</code> and <code>wasm.build</code>:</p>
+<table>
+<thead>
+<tr><th>What</th><th align="right">Wall time</th><th align="right">Load</th></tr>
+</thead>
+<tbody>
+<tr><td>Recording: an incremental observed build, then <code>Caldril.Compiler.Tests</code> (42 s), <code>Caldril.TypeScript.Frontend.Tests</code> (3 m 24 s), <code>Caldril.Hosting.Tests</code> (6 s) and one <code>Caldril.Rename.Tests</code> fixture test (12 s)</td><td align="right">388 s; again 373 s</td><td align="right">15 to 25</td></tr>
+<tr><td>The same recording under heavy load, with the whole rename class (2 m 39 s) instead of one test</td><td align="right">1377 s</td><td align="right">26 to 60</td></tr>
+<tr><td>Replay, cold (no cached baseline modules): 940 cases, every pair that can run before M1 (B against L bytes, B-native against L-native, B-native against B-WebAssembly, L-native against L-WebAssembly), 1038 native and 986 WebAssembly runs, 10 workers</td><td align="right">74.6 s</td><td align="right">15 to 21</td></tr>
+<tr><td>Replay, the default native pairs with the baseline cached (B against L, and B against B)</td><td align="right">20 to 29 s</td><td align="right">15 to 25</td></tr>
+</tbody>
+</table>
+<p>The inventory is 940 cases: 873 recorded (860 from <code>Caldril.Compiler.Tests</code>, 7 from the TypeScript suite, 3 from the hosting suite, 3 from the rename fixture) and 67 file cases.
+By class: 488 compared, 394 compile-only, 33 in-suite-only, 22 native-only and 3 nondeterministic.
+The recording's 2630 serialization notes are all accounted for.</p>
+<p>Replay is fast because a world's compiler runs in a compile host (<code>components/caldril-compiler/tests/Differential/CompileHost</code>) that loads that world's <code>caldril-compile.dll</code> once and runs <code>CompileToolApplication</code> per case, instead of starting caldril-compile for each of 940 cases (about 2 s of processor time each, mostly JIT).
+A recording is reused for its tree, and baseline modules are cached by case input and baseline sha, so a stream's handover run costs the native replay alone; the recording is the dominant cost when the tree changes.</p>
+<section id="3CCZRX301C" data-kind="section">
+<h3>On WebAssembly, and repeated (H2, 2026-11-30)</h3>
+<p>Measured with the recording of <code>main</code> at <code>18cde626</code> and the baseline cached, 10 workers, after step H2 (939 cases):</p>
+<table>
+<thead>
+<tr><th>What</th><th align="right">Wall time</th><th align="right">Load</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--wasm</code>: B against L bytes, B-native against L-native, B-native against B-WebAssembly, L-native against L-WebAssembly; 1036 native and 994 WebAssembly runs</td><td align="right">61 s</td><td align="right">35 to 41</td></tr>
+<tr><td><code>--wasm --repeat 3</code>: the same, every run made three times (3104 native, 2980 WebAssembly)</td><td align="right">206 s</td><td align="right">33 to 41</td></tr>
+<tr><td><code>--wasm --repeat 10</code> over the 244 cases that read a clock or spawn isolates or fibers, with every example and VM proof (4074 native, 3624 WebAssembly)</td><td align="right">344 s</td><td align="right">30 to 40</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+</article>

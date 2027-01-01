@@ -1,0 +1,3 @@
+interface Shape { fn area() -> i32; }
+fn total<T>(x: T) -> i32 { return (x as Shape).area(); }
+fn main() -> i32 { return 0; }

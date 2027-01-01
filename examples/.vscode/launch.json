@@ -1,0 +1,36 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "caldril",
+            "request": "launch",
+            "name": "Debug familytree",
+            "program": "${workspaceFolder}/familytree.rproj",
+            "allow": [
+                "console"
+            ]
+        },
+        {
+            "type": "caldril",
+            "request": "launch",
+            "name": "Debug semver",
+            "program": "${workspaceFolder}/semver.rproj",
+            "allow": [
+                "console",
+                "fs"
+            ]
+        },
+        {
+            "type": "caldril",
+            "request": "launch",
+            // Compile dispatch/Carriers.rproj first (Caldril: Compile Project).
+            "name": "Debug dispatch",
+            "program": "${workspaceFolder}/dispatch.rproj",
+            "allow": [
+                "console",
+                "spawn",
+                "clock"
+            ]
+        }
+    ]
+}

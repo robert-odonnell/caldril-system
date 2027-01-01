@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Caldril roadmap</title>
+<article id="VM1ZHXDSZ7" data-kind="log">
+<h1>Caldril roadmap</h1>
+<p>Start here to review completed milestones, open work and decisions for caldril-system.
+The project inventory comes from the 2026-12-03 review at <code>6d850749</code>.
+The compiler cutover and the VM, TypeScript and format milestones below were updated on 2026-12-04.</p>
+<p><a href="#DHJ4V6XV2W">Current priorities</a> · <a href="#Y038W3V6Q4">Completed milestones</a> · <a href="#0VAEX8Q7HS">Workstreams</a> · <a href="#HKF435AAAF">Owner decisions</a></p>
+<p>Keep completed items visible and cite the landing commit where available.
+Workstream rows are open unless marked <strong>Done</strong>, <strong>Parked</strong> or <strong>Deferred</strong>.
+A decision number links an item to a question in the numbered owner list.
+Sizes are rough estimates: S is up to a day, M a few days and L a week or more.
+The specification explains the decisions.</p>
+<section id="DHJ4V6XV2W" data-kind="section">
+<h2>Current priorities</h2>
+<p>The VM and TypeScript drive development.
+Keep the Caldril compiler and standard library working as the shared backend evolves.</p>
+<ol>
+<li><strong>C2-8 — Done</strong> (<code>a927c063</code>).
+The VM checks the backing array's element class on reference writes and the receiver class at virtual calls.</li>
+<li><strong>N-1 — Done</strong> (<code>57bcb879</code>).
+A TypeScript application can await an async function exported by a separately compiled library.</li>
+<li><strong>V-1 — Design delivered.
+V-2 — Partially done.</strong>
+The compiler, native VM and browser ship RMOD v7.
+The numeric and array opcodes cover floating-point constants and remainder, indexed arrays and unsigned arithmetic.
+Type tests and casts now take an explicit target type.
+<a href="register-allocation-analysis.html#V-2">Measured dispatch reductions</a>.
+See <a href="#6M85BFJS9N">workstream 4</a> for the remaining work.</li>
+<li><strong>V-3 — Ordinary call windows delivered.</strong>
+Direct, imported, closure, interface and virtual calls can name their argument base and result register.
+The remaining fixed generic-template calls are tracked below.</li>
+</ol>
+</section>
+<section id="Y038W3V6Q4" data-kind="section">
+<h2>Completed milestones</h2>
+<ul>
+<li><strong>Phase A and B are finished.</strong>
+Gate B was never formally closed and A2 (the performance baseline) never ran: see decisions 1 and 2.</li>
+<li><strong>The host surface is complete.</strong>
+<code>Caldril.Hosting</code> with all nine budgets (9b4b3a1e); the accounting verb, digest query and fixed trap text (e676fde0, ABI 2.2); prepared programs (ABI 3.0); structured trap stacks (ABI 3.1); the threat model (e62b5206).</li>
+<li><strong>C0 metering is built</strong>, work-based (97b0d026), with fixed shares for host-started contexts (13468122, ABI 3.2).
+Its design questions are settled.</li>
+<li><strong>The intrinsic table (D4)</strong> generates every copy from <code>caldril-contracts/intrinsics.json</code> (e83d2a49).</li>
+<li><strong>C2 compiler cutover is done</strong> (<code>37e1f54a</code>).
+Caldril and TypeScript now use the shared backend.
+The legacy MIR and emitter projects have been removed.
+Individual milestones are listed in workstream 1.</li>
+<li><strong>Phase D's questions 5–11 are answered</strong>.
+The language features themselves are tracked in workstream 7.</li>
+<li><strong>Hostile-input bounds for the TypeScript compiler</strong> (W9 first half) are done (3e22b7e4); the W3 fuzz campaign exists.</li>
+<li><strong>The September spec review's 25 findings are all closed;</strong> the conformance tables are generated and current.</li>
+</ul>
+</section>
+<section id="0VAEX8Q7HS" data-kind="section">
+<h2>Workstreams</h2>
+<section id="VYHXQVKN9J" data-kind="section">
+<h3>1. C2 compiler cutover and follow-ups</h3>
+<p>The <a href="caldril-compiler-c2-design.html">C2 design</a> records the language and TypeScript acceptance criteria.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Milestone</th><th>Status</th></tr>
+</thead>
+<tbody>
+<tr id="C2-1" data-kind="table-row"><td>C2-1</td><td>F10 async, including task results and captured values</td><td><strong>Done</strong></td></tr>
+<tr id="C2-2" data-kind="table-row"><td>C2-2</td><td>F11 isolate, capability, native and token lowering</td><td><strong>Done</strong></td></tr>
+<tr id="C2-3" data-kind="table-row"><td>C2-3</td><td>F12 exports, linked layouts and foreign fields</td><td><strong>Done</strong></td></tr>
+<tr id="C2-4" data-kind="table-row"><td>C2-4</td><td>S1 and S2, building Std and Prelude with the new compiler</td><td><strong>Done</strong></td></tr>
+<tr id="C2-5" data-kind="table-row"><td>C2-5</td><td>X1, a shared extension host for Caldril and TypeScript</td><td><strong>Done</strong></td></tr>
+<tr id="C2-6" data-kind="table-row"><td>C2-6</td><td>G1, switch the compiler and its packaged libraries to the shared backend</td><td><strong>Done</strong></td></tr>
+<tr id="C2-7" data-kind="table-row"><td>C2-7</td><td>G2, retire the legacy compiler back end and its comparison infrastructure</td><td><strong>Done</strong></td></tr>
+<tr id="C2-8" data-kind="table-row"><td>C2-8</td><td>Runtime checks on class-element array writes and virtual receivers</td><td><strong>Done</strong> in <code>a927c063</code>.</td></tr>
+<tr id="C2-9" data-kind="table-row"><td>C2-9</td><td>Ten-minute timeout per compile in the old compiler comparison harness</td><td><strong>Done</strong> in <code>4b25802a</code>. The harness was retired in <code>0c51f084</code>.</td></tr>
+</tbody>
+</table>
+<p>Implementation landed in <code>f71983cb</code> and <code>0c51f084</code>, contract tests in <code>a5a66987</code>, and the cutover in <code>37e1f54a</code>.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Open follow-up</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="C2-10" data-kind="table-row"><td>C2-10</td><td>After C2: one export path for Caldril and TypeScript, unified layout and tuple rules; IR nominal conformance replacing <code>PinnedInterfaceImplementation</code></td><td>M–L</td><td>C2-7</td></tr>
+<tr id="C2-11" data-kind="table-row"><td>C2-11</td><td>After C2: unify the Caldril and TypeScript async models</td><td>L</td><td>C2-7 · decide 9</td></tr>
+</tbody>
+</table>
+</section>
+<section id="6VRAWSAD1B" data-kind="section">
+<h3>2. Platform hardening (threat model)</h3>
+<p>Source: <a href="threat-model.html">threat-model.html</a> (whose rank table is stale: W1, W2, W8 and most of W3 and W9 are done), <a href="vm-loader-hardening.html">vm-loader-hardening.html</a>.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="H-1" data-kind="table-row"><td>H-1</td><td><strong>W5</strong> intrinsic operand kinds checked at load (VM-VER-009 checks arity only)</td><td>M</td><td>—</td></tr>
+<tr id="H-2" data-kind="table-row"><td>H-2</td><td><strong>W4</strong> differential between the C++ and C# verifiers over the fuzz mutants; add a test for the <code>enter_finally</code> resume target</td><td>M</td><td>—</td></tr>
+<tr id="H-3" data-kind="table-row"><td>H-3</td><td><strong>W6</strong> module size cap in the Host ABI, and work accounting in the reader</td><td>S–M</td><td>decide 6</td></tr>
+<tr id="H-4" data-kind="table-row"><td>H-4</td><td><strong>Exception audit</strong>: guest-reachable C++ throws in <code>natives.cpp</code>, <code>spawn_manifest.cpp</code>, <code>bootstrap_transfer.cpp</code> and <code>bad_alloc</code> must trap; <code>IsolateRegistry::shutdown()</code> can reach <code>std::terminate</code> (recorded 59d67f00, unfixed)</td><td>M</td><td>—</td></tr>
+<tr id="H-5" data-kind="table-row"><td>H-5</td><td><strong>W3 coverage:</strong> 32 opcodes never reached (f32, most i64, <code>CALL_NATIVE</code>); only entry modules mutated; minimisation not bounded by the campaign limit</td><td>S–M</td><td>—</td></tr>
+<tr id="H-6" data-kind="table-row"><td>H-6</td><td>Extend <code>compiler.fuzz</code> to the TypeScript frontend (W9 second half)</td><td>S</td><td>—</td></tr>
+<tr id="H-7" data-kind="table-row"><td>H-7</td><td><strong>UTF-8 by construction</strong> for guest strings: caller inventory, then <code>StringFromUtf8</code>, STD-STR-008(2), VM-LAYOUT-003(1)</td><td>M</td><td>decide 7</td></tr>
+<tr id="H-8" data-kind="table-row"><td>H-8</td><td>Browser trap reports still allocate (may show an empty report)</td><td>S</td><td>—</td></tr>
+<tr id="H-9" data-kind="table-row"><td>H-9</td><td><strong>Deferred.</strong> Review on cx-nsa fix round 4 (b06d1ca9, 6380753a, 695a2cb4, b2be0435)</td><td>S</td><td>decide 12</td></tr>
+<tr id="H-10" data-kind="table-row"><td>H-10</td><td>Confirm with a test that Std.Map growth and generic native array zero-fill are charged under work-based C0</td><td>S</td><td>—</td></tr>
+<tr id="H-11" data-kind="table-row"><td>H-11</td><td><strong>C0 F7:</strong> collection triggered by allocation count, not bytes; the heap budget can trip with little live</td><td>S–M</td><td>decide 8</td></tr>
+<tr id="H-12" data-kind="table-row"><td>H-12</td><td>Finite default budgets for the C ABI, <code>caldril-run</code> and the browser host (needs its own decision record)</td><td>S–M</td><td>decide 10</td></tr>
+<tr id="H-13" data-kind="table-row"><td>H-13</td><td>Refresh the threat model's rank table and gating statement to match the above</td><td>S</td><td>—</td></tr>
+</tbody>
+</table>
+</section>
+<section id="99W147K3XP" data-kind="section">
+<h3>3. Performance</h3>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="H9PN95BCNX" data-kind="table-row"><td>P-1</td><td><strong>A2 baseline:</strong> run (or drop) the harness on <code>backup/2026-12-03/pa-perf</code> (44af20f3, unverified)</td><td>S–M</td><td>decide 2</td></tr>
+<tr id="867KVYJWHJ" data-kind="table-row"><td>P-3</td><td>Prepare-time initialization built and run on Windows/MSVC and AArch64</td><td>S</td><td>—</td></tr>
+<tr id="P-4" data-kind="table-row"><td>P-4</td><td>Predecoded interpreter operands: measure (prepared-program-design §9 decision 3)</td><td>M</td><td>P-1 helps</td></tr>
+<tr id="P-5" data-kind="table-row"><td>P-5</td><td>Open measurements from the VM assessment §6: call-window wall-clock profile; NaN and depth probes under wasmtime and ARM; VM coverage only the Caldril tests reach; FUNCTIONS section split</td><td>S–M each</td><td>—</td></tr>
+<tr id="P-6" data-kind="table-row"><td>P-6</td><td><strong>W0:</strong> the VM as standalone wasm under wasmtime from .NET, as containment</td><td>M</td><td>decide 11</td></tr>
+<tr id="3YCJYM7M1Y" data-kind="table-row"><td>P-7</td><td>Replay record and boundary transcript (deterministic host clock)</td><td>M</td><td>—</td></tr>
+</tbody>
+</table>
+</section>
+<section id="6M85BFJS9N" data-kind="section">
+<h3>4. v7 module format</h3>
+<p>See <a href="register-allocation-analysis.html">register allocation analysis</a> §7.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="V-1" data-kind="table-row"><td>V-1</td><td><strong>Design delivered.</strong> The RMOD v7 design covers lossless TYPES graph, one EXPORTS schema, GENERIC_DISPATCH folded in, U1, native/intrinsic contract table (D11), signatures and entry pin (W7), MODULE_INIT only with inertness checked at load, DECLARATIONS printed from the graph, package views as a verified section, loader split into passes, the explicit call frame</td><td>L</td><td>decide 5</td></tr>
+<tr id="0FSCNF9Y1W" data-kind="table-row"><td>V-2</td><td><strong>Partially done.</strong> Shipped the canonical v7 envelope, <code>F64_CONST</code>, <code>F64_REM</code>, i32/f64 array get and set, f64 array length, unsigned i32/i64 operations and conversions, <code>F64_TO_I32_WRAP</code>, and <code>TYPE_TEST</code>/<code>CAST</code>/<code>CAST_NONNULL</code> with an explicit type operand. The remaining opcode addition is <code>RAISE</code>. Retire: <code>NEW_OBJ</code> (into <code>NEW_OBJ_TID</code>), <code>RETHROW</code>, possibly <code>ENTER_FINALLY</code>/<code>END_FINALLY</code>, EXPORT_CONFORMANCE schema 1, the package-view JSON sidecar. Keep frozen (D10): stores, address and struct family, f32 arithmetic, <code>CONST_TOKEN</code></td><td>L</td><td>V-1, C2-6</td></tr>
+<tr id="BXVMVX5BN3" data-kind="table-row"><td>V-3</td><td><strong>Ordinary call families delivered.</strong> Explicit direct, import, closure, virtual and interface call windows are in use. Generic-template direct-call patches still use the fixed form. <a href="register-allocation-analysis.html#V-3">Direct-call measurements</a> · <a href="register-allocation-analysis.html#6KFKQ7XP7J">Indirect-call measurements</a></td><td>L</td><td>V-1, C2-6</td></tr>
+<tr id="V-4" data-kind="table-row"><td>V-4</td><td>Structural conformance at load (D9), retiring the whole-program conformance closure</td><td>L</td><td>V-1</td></tr>
+<tr id="V-5" data-kind="table-row"><td>V-5</td><td><code>ArrayView(E)</code> type kind (no frontend-only pass-through is sound, since a slice keeps its backing element type and a store does not check an element's class; design in <a href="typescript-carriers-design.html">typescript-carriers-design.html</a>)</td><td>M–L</td><td>V-1</td></tr>
+<tr id="V-6" data-kind="table-row"><td>V-6</td><td>Typed byte buffers and i8/i16/u16 storage widths (assessment §3.2)</td><td>M</td><td>V-1, or sooner if a product needs it</td></tr>
+<tr id="V-7" data-kind="table-row"><td>V-7</td><td>Signatures, entry pin and native-contract digests (W7); D11's native-contract table, with a TypeScript route to declare native interfaces (the route could come sooner)</td><td>L</td><td>V-1</td></tr>
+<tr id="V-8" data-kind="table-row"><td>V-8</td><td>Retire the Prelude module (T4), intrinsics by name; decide the per-output <code>Prelude.rmod</code> sidecar</td><td>M</td><td>V-1 · decide 13</td></tr>
+<tr id="V-9" data-kind="table-row"><td>V-9</td><td>Intrinsic table leftovers: generate <code>StringMethods.All</code>, the Math map and the whole Prelude; disassembler names; catalogue table in the contract chapter; retire <code>IntrinsicLifecycle.json</code> and the spec's hand counts</td><td>S–M each</td><td>—</td></tr>
+<tr id="V-10" data-kind="table-row"><td>V-10</td><td><strong>Done.</strong> Retired <code>GcCollect</code>; VM tests set the collection threshold</td><td>S</td><td>—</td></tr>
+<tr id="V-11" data-kind="table-row"><td>V-11</td><td>The 12 corpus-unused intrinsics no compiler emits</td><td>S</td><td>decide 14</td></tr>
+<tr id="V-12" data-kind="table-row"><td>V-12</td><td>Caldril constraint descriptor: versioned contract record for <code>&lt;T: A &amp; B&gt;</code></td><td>S</td><td>V-1</td></tr>
+</tbody>
+</table>
+</section>
+<section id="5R92GW3ANX" data-kind="section">
+<h3>5. Named-type tables</h3>
+<p>Design: <a href="named-type-information-design.html">named-type-information-design.html</a>; M0–M4 were done, and then the table was removed: a library's declarations describe its types once, and the compilers share numbered type rules (CMP-OWNERSHIP-002).
+N-2 to N-4 are dropped with it.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="N-1" data-kind="table-row"><td>N-1</td><td><strong>Done</strong> in <code>57bcb879</code>. Shared TypeScript task classes and foreign-class widening. Of the 362 former task refusals, 360 now match the single-project outcome. Two mapped-type cases remain under M5.</td><td>M</td><td>—</td></tr>
+<tr id="N-2" data-kind="table-row"><td>N-2</td><td><strong>M5</strong> remaining row kinds; block 6 checked at the importer</td><td>M</td><td>N-1</td></tr>
+<tr id="N-3" data-kind="table-row"><td>N-3</td><td><strong>M6, M7</strong> NAMED_TYPES in the v7 graph, VM-LOAD-020, U1</td><td>M</td><td>V-1</td></tr>
+<tr id="N-4" data-kind="table-row"><td>N-4</td><td><strong>M8</strong> Caldril writes named-type tables</td><td>M</td><td>C2-7</td></tr>
+</tbody>
+</table>
+</section>
+<section id="78ATV5FC7G" data-kind="section">
+<h3>6. TypeScript profile</h3>
+<p>Detail: <a href="typescript-gaps-2026-11.html">typescript-gaps-2026-11.html</a> (about 70 rows still Build or Owner decision) and the profile, <a href="typescript-evolution/phase-3/03-profile.html">03-profile.html</a>.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="T-1" data-kind="table-row"><td>T-1</td><td><strong>Local classes and class expressions:</strong> module-level forms first, then one class per declaration (decided 2026-11-29)</td><td>M</td><td>—</td></tr>
+<tr id="T-2" data-kind="table-row"><td>T-2</td><td>Per-isolate constructor registry so <code>instanceof</code> answers for an unexported library constructor (decided)</td><td>S–M</td><td>—</td></tr>
+<tr id="T-3" data-kind="table-row"><td>T-3</td><td>Block 5 second half: union method values and calls, joins, exact narrowings, nested generic values, promises in shapes, spread and callback conversions</td><td>L</td><td>—</td></tr>
+<tr id="T-4" data-kind="table-row"><td>T-4</td><td>Block 7 callable values: optional and rest parameters, instantiation expressions, <code>super.m</code> binding, static overloads, generic classes as constructors</td><td>M–L</td><td>—</td></tr>
+<tr id="T-5" data-kind="table-row"><td>T-5</td><td>Library families: stderr / <code>console.error</code>, variadic console formatting, <code>Promise.all</code> over tuples, <code>allSettled</code>, JSON</td><td>M each</td><td>decide 15</td></tr>
+<tr id="T-6" data-kind="table-row"><td>T-6</td><td>Iterators and generators: <code>function*</code>, user iterators, <code>for await</code></td><td>L</td><td>decide 15</td></tr>
+<tr id="T-7" data-kind="table-row"><td>T-7</td><td>Block 6 published generic contracts (schema-derived Parts arguments)</td><td>L</td><td>N-2 · decide 15</td></tr>
+<tr id="T-8" data-kind="table-row"><td>T-8</td><td>Block 9 foreign interop, Caldril↔TypeScript imports</td><td>L</td><td>C2-7</td></tr>
+<tr id="T-9" data-kind="table-row"><td>T-9</td><td>Small diagnostic bugs: <code>D.#n</code> message; numeric-named interface members; imported constructor value as a construct type of its imported base; leftover sweep cruft (stored-constructor <code>instanceof</code> in a library, function values over a wider union parameter)</td><td>S each</td><td>—</td></tr>
+<tr id="T-10" data-kind="table-row"><td>T-10</td><td><code>Uint8Array</code> / <code>TextDecoder</code> surface for a lossy UTF-8 decode</td><td>S–M</td><td>—</td></tr>
+<tr id="T-11" data-kind="table-row"><td>T-11</td><td>Promote spec chapters CMP-SHARED-BINDINGS (40/22) and VM-RELOCATING-STORES (50/18) out of DRAFT; check CMP-SHARE-003(5) against owner items 63 and 66</td><td>S</td><td>decide 16</td></tr>
+<tr id="T-12" data-kind="table-row"><td>T-12</td><td>Parked: 65,534 unfinished-task ceiling (item 48); the rest of the Caldril↔TS shared contract (item 42); <code>.rproj</code> editor tooling (item 58); RDPG context parameters and guarded repetition</td><td>—</td><td>decide 15</td></tr>
+</tbody>
+</table>
+</section>
+<section id="9PA0T6GDP9" data-kind="section">
+<h3>7. Caldril language (Phase D)</h3>
+<p>Source: <a href="caldril-language-proposal-2026-11/proposal.html">caldril-language-proposal-2026-11/proposal.html</a>.
+The owner's order (2026-11-30): depth first, each feature once its C2 families are in.</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="D-0" data-kind="table-row"><td>D-0</td><td><strong>Spec repair first:</strong> fix the nine grammar–spec disagreements (LANG-DECL-001(3) omits <code>const</code> and native interfaces; <code>::</code> is an unused token; …) and write the switch-completion rule</td><td>S</td><td>—</td></tr>
+<tr id="D-1" data-kind="table-row"><td>D-1</td><td><code>base.m()</code> calls (second half of C7)</td><td>S</td><td>—</td></tr>
+<tr id="D-2" data-kind="table-row"><td>D-2</td><td>Abstract classes (C15) and interface inheritance (C14)</td><td>S–M</td><td>—</td></tr>
+<tr id="D-3" data-kind="table-row"><td>D-3</td><td>Generic constraints <code>&lt;T: A &amp; B&gt;</code> (C8)</td><td>M–L</td><td>V-12</td></tr>
+<tr id="D-4" data-kind="table-row"><td>D-4</td><td>Generic base classes (C10)</td><td>M</td><td>C2 families</td></tr>
+<tr id="D-5" data-kind="table-row"><td>D-5</td><td>Virtual generic methods (C11)</td><td>S–M</td><td>C2 families</td></tr>
+<tr id="D-6" data-kind="table-row"><td>D-6</td><td>Generic records and aliases (C9)</td><td>M</td><td>D-3</td></tr>
+<tr id="D-7" data-kind="table-row"><td>D-7</td><td><code>never</code>, complete switches, <code>case is</code> (C2 of the proposal), after a test-source sweep</td><td>S–M</td><td>D-0</td></tr>
+<tr id="D-8" data-kind="table-row"><td>D-8</td><td>Namespaces as qualifiers (C3)</td><td>S</td><td>—</td></tr>
+<tr id="D-9" data-kind="table-row"><td>D-9</td><td>Patterns, record shorthand, <code>_</code> discard (C4)</td><td>S–M</td><td>—</td></tr>
+<tr id="D-10" data-kind="table-row"><td>D-10</td><td>Array spread and <code>??=</code> (C5)</td><td>S</td><td>—</td></tr>
+<tr id="D-11" data-kind="table-row"><td>D-11</td><td>Function values (C6)</td><td>M</td><td>—</td></tr>
+<tr id="D-12" data-kind="table-row"><td>D-12</td><td>Wider type-argument envelope (C12)</td><td>M–L</td><td>C2 families</td></tr>
+<tr id="D-13" data-kind="table-row"><td>D-13</td><td>Later: labels, readonly views, generic structs (C16–C18)</td><td>S–M each</td><td>—</td></tr>
+</tbody>
+</table>
+</section>
+<section id="AHE98QSX04" data-kind="section">
+<h3>8. Std split (C4)</h3>
+<p>Proposal: <a href="std-split-design.html">std-split-design.html</a>; nothing is decided (decide 17).
+</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="S-1" data-kind="table-row"><td>S-1</td><td>Split Std into a Platform layer and language libraries</td><td>L</td><td>decide 17</td></tr>
+<tr id="S-2" data-kind="table-row"><td>S-2</td><td>Delete <code>std/node_fs</code>, <code>node_path</code>, <code>node_url</code>, <code>source_regex</code> and <code>node-host-wasm.test.mjs</code> (no compiler user)</td><td>S–M</td><td>decide 17</td></tr>
+<tr id="S-3" data-kind="table-row"><td>S-3</td><td>Grant refusal at load (intrinsic-table §6.3, T1 second half)</td><td>S</td><td>S-1</td></tr>
+</tbody>
+</table>
+</section>
+<section id="W5JK7SV1VN" data-kind="section">
+<h3>9. Conformance and spec hygiene</h3>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="Q-1" data-kind="table-row"><td>Q-1</td><td>Generator: stop listing rules whose every clause is Reference or Editorial as uncited (see the current conformance ledger)</td><td>S</td><td>decide 18</td></tr>
+<tr id="Q-2" data-kind="table-row"><td>Q-2</td><td>Chapter metadata that disagrees with evidence: 30/05 and 50/17 declare VERIFIED but compute PARTIAL (VM-NATIVE-001(6) uncited); check the remaining chapter-level discrepancies against the current ledger; 60/08 could be promoted</td><td>S</td><td>decide 18</td></tr>
+<tr id="Q-3" data-kind="table-row"><td>Q-3</td><td>Cite or review the clauses added since September with no test: CONTRACT-HOST-006(5), -008(10)–(14), -009(4), -010(5), -011(4)–(6); HOST-ABI-020; HOST-STEP-001/-003/-005/-006; INTRINSIC-007(1),(4); VM-LOAD-013; RMOD-GENERATOR-001; VM-ISO-008(1); CMP-OWNERSHIP-001(1),(3),(5); RDPG-CONFORM-009; CONTRACT-DISCIPLINE-001</td><td>M</td><td>—</td></tr>
+<tr id="Q-4" data-kind="table-row"><td>Q-4</td><td>Absence proofs: a test that checks <code>caldril_host.h</code>'s declarations against an allowlist (CONTRACT-HOST-008(7), VM-MACH-005(1))</td><td>S–M</td><td>—</td></tr>
+<tr id="Q-5" data-kind="table-row"><td>Q-5</td><td>Retired-id baseline citations for INTRINSIC-005(1), CONTRACT-DISCIPLINE-004(1)/(2), now cheap through <code>caldril-contracts/intrinsics.json</code></td><td>S</td><td>—</td></tr>
+<tr id="Q-6" data-kind="table-row"><td>Q-6</td><td>Add clause numbers to the 23 rule-only <code>// spec:</code> citations</td><td>S</td><td>—</td></tr>
+<tr id="Q-7" data-kind="table-row"><td>Q-7</td><td>Clauses no behavioural test can show (VM-GEN-002(3), VM-TRAP-003(2), VM-EXEC-013(2)) and the seven reachable only through fault-injection seams</td><td>S–M</td><td>decide 19</td></tr>
+<tr id="Q-8" data-kind="table-row"><td>Q-8</td><td>Decision records whose status line is stale: set 0003, 0004, 0005, 0022, 0024, 0025, 0086, 0087 to Settled/Implemented; mark 0016, 0023, 0030 Superseded</td><td>S</td><td>decide 20</td></tr>
+</tbody>
+</table>
+</section>
+<section id="6MGCMP92TT" data-kind="section">
+<h3>10. Repository and documentation hygiene</h3>
+<table>
+<thead>
+<tr><th>Id</th><th>Item</th><th>Size</th><th>Depends on</th></tr>
+</thead>
+<tbody>
+<tr id="X-1" data-kind="table-row"><td>X-1</td><td><strong>Restore the scheduled runs</strong> lost in the server rebuild: the weekly <code>rl run verify.weekly</code> line (Sundays 03:00) and the daily run (<code>verify.fast</code> and the current TypeScript program corpus), whose <code>caldril-daily.sh</code> no longer exists either</td><td>S</td><td>—</td></tr>
+<tr id="X-7" data-kind="table-row"><td>X-7</td><td>Licence review of the Apache-2.0 checker translation before a public release</td><td>S</td><td>decide 24</td></tr>
+<tr id="X-8" data-kind="table-row"><td>X-8</td><td>rdpg packaging and public release (rdpg roadmap phases 6–7)</td><td>L</td><td>decide 25</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="HKF435AAAF" data-kind="section">
+<h2>Owner decisions</h2>
+<ol>
+<li><strong>Gate B:</strong> Which baseline should define the performance limits?</li>
+<li><strong>A2:</strong> run the <code>pa-perf</code> harness at a quiet time, or drop it?
+(P-1; it informs V-1 and V-3.)</li>
+<li><strong>Settled.</strong>
+Gate C uses the current Caldril language behavior, the TypeScript profile and native/WebAssembly results (<code>049b9cb2</code>).</li>
+<li><strong>X1 complete.</strong>
+The extension host is shared.
+Further export-path unification is tracked separately in C2-10.</li>
+<li><strong>v7 design:</strong> The v7 module format carries forward the explicit call frame.
+The design keeps stores and mapped references frozen under D10.
+The <a href="#6M85BFJS9N">v7 module format workstream</a> lists the shipped instructions.
+The remaining opcode and host-contract items are open.</li>
+<li><strong>W6:</strong> what module size cap, as a Host ABI minor; does the reader carry work accounting?
+(H-3)</li>
+<li><strong>UTF-8:</strong> does a guest-built malformed string give an error result or a trap?
+(H-7)</li>
+<li><strong>F7:</strong> trigger collection by bytes as well as count, for small-heap policies?
+(H-11)</li>
+<li><strong>Async:</strong> unify the Caldril and TypeScript async models after C2?
+(C2-11)</li>
+<li><strong>Default budgets:</strong> finite defaults for the C ABI, <code>caldril-run</code> and the browser host?
+(H-12)</li>
+<li><strong>W0:</strong> still wanted, given the worker-process choice (D13)?
+(P-6)</li>
+<li><strong>Deferred.</strong>
+The owner has paused security reviews pending Daybreak Blue enrollment.
+(H-9)</li>
+<li><strong>Prelude sidecar:</strong> drop the per-output <code>Prelude.rmod</code>?
+(V-8)</li>
+<li><strong>Unused intrinsics:</strong> retire the 12 that no compiler emits now, or at v7?
+(V-11)</li>
+<li><strong>TypeScript order:</strong> after M4 and M5, the order of block 6, ArrayView, local classes, the constructor registry, iterators and generators, and the library families; which stay parked?
+(T-5–T-7, T-12)</li>
+<li><strong>DRAFT chapters:</strong> approve CMP-SHARED-BINDINGS and VM-RELOCATING-STORES?
+(T-11)</li>
+<li><strong>Std split:</strong> go ahead at all now that prepared programs removed most start-up cost?
+If so: names, one Platform module or several, which types cross languages, where number text lives, intrinsic collections, documentation policy, and may the <code>node_*</code> modules go now?
+(S-1, S-2)</li>
+<li><strong>Conformance generator and metadata:</strong> exclude Reference/Editorial-only rules; promote 60/08; demote or cite 30/05 and 50/17?
+(Q-1, Q-2)</li>
+<li><strong>Fault-injection seams</strong> in shipping code, or permanent review obligations with a chapter marker?
+(Q-7)</li>
+<li><strong>Stale decision records:</strong> may their status lines be corrected as listed?
+(Q-8)</li>
+<li><strong>Workflow files:</strong> deleted; Caldril has no hosted CI.</li>
+<li><strong>Historical evidence:</strong> delete it (relying on git history), archive it as a bundle, or keep it protected?
+(X-5)</li>
+<li><strong>Licence review</strong> before the next release package?
+(X-7)</li>
+<li><strong>rdpg release:</strong> still a goal?
+(X-8)</li>
+</ol>
+</section>
+</article>

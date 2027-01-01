@@ -1,0 +1,7 @@
+record Circle(r: f64);
+record Rect(w: f64, h: f64);
+fn area(s: Circle | Rect) -> f64 {
+  if (s is Circle) { return s.r; }
+  else if (s is Rect) { return s.w; }
+}
+fn main() -> i32 { return 0; }

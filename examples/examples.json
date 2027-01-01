@@ -1,0 +1,47 @@
+{
+  "description": "eng/test-examples.ps1 builds each case's optional libraries in order and then its input at level 4. A project names its libraries itself, so its case builds every module in bin. Paths are relative to examples/. Every top-level *.ts and every *.rproj must be listed. The runner supplies stdin (\\n is the platform line ending) and checks exit 0, empty stderr and every expectedOutput string in stdout.",
+  "sources": [
+    { "name": "familytree-source", "input": "familytree.ts", "stdin": "", "expectedOutput": "generations: 4" },
+    {
+      "name": "semver-source",
+      "input": "semver.ts",
+      "stdin": "preview core major\nbump core minor\nreload\nquit\n",
+      "expectedOutput": "Reloaded semver.json  /  7 apps  /  3 blocked"
+    },
+    {
+      "name": "dispatch-source",
+      "input": "dispatch.ts",
+      "libraries": ["dispatch/Carriers.rproj"],
+      "stdin": "demo\nquit\n",
+      "expectedOutput": [
+        "Best offer  Bike  $8.20",
+        "Best offer  Van  $13.90",
+        "Bike can carry at most 5 kg.",
+        "2/3 couriers quoted",
+        "Best offer  Van  $14.40"
+      ]
+    }
+  ],
+  "projects": [
+    { "name": "familytree-project", "input": "familytree.rproj", "stdin": "", "expectedOutput": "generations: 4" },
+    {
+      "name": "semver-project",
+      "input": "semver.rproj",
+      "stdin": "preview core major\nbump core minor\nreload\nquit\n",
+      "expectedOutput": "Reloaded semver.json  /  7 apps  /  3 blocked"
+    },
+    {
+      "name": "dispatch-project",
+      "input": "dispatch.rproj",
+      "libraries": ["dispatch/Carriers.rproj"],
+      "stdin": "demo\nquit\n",
+      "expectedOutput": [
+        "Best offer  Bike  $8.20",
+        "Best offer  Van  $13.90",
+        "Bike can carry at most 5 kg.",
+        "2/3 couriers quoted",
+        "Best offer  Van  $14.40"
+      ]
+    }
+  ]
+}

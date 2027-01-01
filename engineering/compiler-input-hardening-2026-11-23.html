@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Bound untrusted compiler inputs (2026-11-23)</title>
+<article id="0VDMY9KGFQ" data-kind="log">
+<h1>Bound untrusted compiler inputs (2026-11-23)</h1>
+<p>Addresses review C1, C2, C3 and C5.
+Scope: C# compiler and module reader/verifier; no C++ VM changes.
+Source files and RMOD bytes are untrusted.</p>
+<section id="AM6R6K58VC" data-kind="section">
+<h2>Limits and implementation</h2>
+<ul>
+<li>Completed legacy TypeScript raw trees: 128 levels, including left-deep binary, member, call and template chains.
+Count child heights as each node closes, before recursive elaboration.
+Existing parser recursion protection remains.</li>
+<li>Recursive compiler passes (elaboration, binding, HIR, type checking, MIR, emission, formatting, reference projection and verification) check the .NET execution stack.
+The driver/pipeline convert insufficient stack to one short diagnostic; ModuleReader converts it to InvalidDataException and the public verifier returns an error.
+This is a backstop for graphs/dependencies that do not follow syntax depth.
+No larger-stack thread or crash-trace handling is required to refuse these inputs.</li>
+<li>Expanded structural types: 4096 nodes per type, 128 levels, 1,000,000 type analysis steps per type-system builder.
+Include tuple object-shape elements, functions, arrays, constructed types, unions and aliases.
+Retain the existing cyclic-alias semantics.
+Per-type cached costs prevent expansion while checking the budget; changing an alias invalidates cached costs.</li>
+<li>RMOD type DAGs: bottom-up cost/depth per type index in the existing topological traversal, before materialization.
+Limit expanded aggregate type work to 1,000,000 nodes, each type to 4096 nodes / 128 levels.
+Expanded referenced text is bounded to 65,536 characters per type and 4,000,000 in aggregate.
+This also bounds repeated long nominal names before building structural keys.</li>
+<li>The verifier preflights programmatically constructed type graphs with memoized costs, too.
+Structural hashing uses weak identity caches; fingerprint encoding memoizes identities per writer, with 1,000,000 visits / 16,000,000 characters as a further work bound.
+These limits retain existing encodings and ordering.</li>
+<li>Project source lists reject canonical duplicate paths, paths outside the project, and pinned standard-library sources.
+Physical paths resolve symlinks one component at a time in filesystem order: a link's raw target is expanded in place, so <code>..</code> after a link takes the parent of the link's resolved target (<code>source.ts -&gt; escape/../payload.ts</code> with <code>escape</code> an outside directory link is refused), absolute targets restart at their root, and both separators split a target.
+At most 64 links per path.
+Virtual filesystem paths are normalized lexically.
+Manifest spellings are portable (backslash is a separator; drive and UNC spellings are refused); NFC-equivalent spellings are duplicates.
+Case is compared as the host does: Windows refuses case variants as duplicates; on Linux <code>a.ts</code>/<code>a.TS</code> collide as a source namespace, while <code>parts/Gear.ts</code>/<code>Parts/gear.ts</code> are two files.
+Case only selects among files inside the project, so it cannot escape containment; refusing case variants on every host would be a portability rule, not a security fix (open).
+The driver also refuses the pinned prelude, including with <code>--no-stdlib</code>.
+Trusted packaging must stage explicitly selected source inputs inside its project directory.</li>
+<li>Declaration graphs (inheritance, dispatch, layout, aliases) are traversed without host recursion where their depth does not follow syntax depth.
+Alias resolution keeps its recursive order for realistic graphs; a pre-pass computes each alias's dependency height and resolves every alias whose height is a positive multiple of 32 first, bottom-up, so the recursion never descends more than 32 aliases.
+Graphs shallower than 32 have no checkpoints and resolve in exactly the original order.
+A 64-level recursion budget remains as a safety net.</li>
+</ul>
+<section id="AFGCWF5P0Q" data-kind="section">
+<h3>Limits are safety nets, not a cross-host guarantee</h3>
+<p>The owner decided that Caldril does not guarantee where a resource limit trips across hosts: limits on execution resources are host-profile values (caldril-system <code>spec/60-contracts-and-host-profiles/03-opcode-contract.html</code>, OPCODE-005), not part of the language contract.
+A pathological input may compile on one host or stack size and be refused on another.
+What every host guarantees is that such an input ends in a result, a success or a short diagnostic, never a crash, hang or trace.
+Realistic inputs must compile everywhere.
+<code>DeclarationGraphBudgetTests</code> checks exactly that on 512 KiB and 8 MiB stacks: reverse-declared class, legacy TypeScript class and alias chains of depth 64 (array aliases 40, below the type-nesting limit of 128) compile on both; depth 1000 ends in a result on both (a 1000-deep legacy TypeScript class chain compiles on 8 MiB and is refused with the stack-budget diagnostic on 512 KiB).</p>
+<p>The limits leave ample room for both real corpora while rejecting the review's small expansion bombs in seconds.
+They are implementation resource limits, not new RMOD wire encodings.
+They complement the service's process deadline and memory/CPU isolation; they do not replace those controls.</p>
+</section>
+</section>
+<section id="38B2YPAYSB" data-kind="section">
+<h2>Reproduction and results</h2>
+<p>Measured on the Ubuntu dev server, main <code>8b9edfd</code>, Release .NET 10, using the same pinned standard library for both compilers.
+Timings are host wall time (not a 0.25-vCPU benchmark).
+Baseline processes had a 512 MiB GC heap, core dumps turned off, a 15 CPU-second cap and a 20 wall-second timeout; reaching that cap is reported as censored, not as completion.
+All stderr was drained to files.</p>
+<table>
+<thead>
+<tr><th>Proof</th><th align="right">Main seconds (result)</th><th align="right">Hardened seconds (result)</th></tr>
+</thead>
+<tbody>
+<tr><td>plus3000</td><td align="right">1.821 (abort / stack overflow)</td><td align="right">0.696 (diagnostic, exit 1)</td></tr>
+<tr><td>tupledag20</td><td align="right">14.568 (abort / out of memory)</td><td align="right">1.089 (diagnostic, exit 1)</td></tr>
+<tr><td>fndag16</td><td align="right">16.077 (CPU cap)</td><td align="right">1.168 (diagnostic, exit 1)</td></tr>
+</tbody>
+</table>
+<p>The baseline <code>plus3000</code> trace was 452,116 bytes.
+Hardened diagnostics are short; no proof crashes or emits a trace.
+The public fixtures cover the source and module reader cases.
+<code>CompilerResourceLimitTests</code> exercises full compile, direct reader, direct verifier, long chains, duplicate/traversal/pinned paths and symlink escape.</p>
+<section id="4TCF0VRG68" data-kind="section">
+<h3>Final results (branch <code>compiler-hardening-20261123</code>)</h3>
+<p>Rechecked on the dev server after the alias and symlink fixes, against main <code>8b9edfd</code>.
+<code>rl run compiler.build</code>: 0 warnings, 0 errors.
+<code>rl run compiler.test</code>: Caldril.Compiler.Tests 1990 passed, Caldril.Rmod.FragmentTests 267 passed, Caldril.Index.Tests 58 passed, 0 failed.</p>
+<p>Release caldril-compile ran with a 512 MiB heap, a 15 CPU-second cap and a 20 s timeout.
+The fixtures: plus3000 0.66 s, tupledag20 1.05 s, fndag16 0.99 s (diagnostics).
+The slowest refusal was classes1500/classes2000 at 6.2 s (declaration graph work budget).</p>
+<p>The standard library (<code>components/caldril-compiler/std/stdlib.rproj</code>, <code>--no-stdlib</code>) compiles to identical <code>Std.rmod</code>, <code>Std.rdbg</code> and <code>Prelude.rmod</code>.</p>
+</section>
+</section>
+<section id="5EV7C6AVTP" data-kind="section">
+<h2>Idle fuzzing</h2>
+<p><code>rl run compiler.fuzz --target source --iterations 1000 --seed 1</code> mutates source inputs through the parser and type checker.
+<code>rl run compiler.fuzz --target module --iterations 1000 --seed 1</code> mutates valid standard-library and review modules through ModuleReader and its verifier.
+Both bash and PowerShell wrappers accept <code>--output</code> for saved failures.</p>
+<p>The deterministic mutation strategy adapts the review's <code>fuzz/Program.cs</code>.
+Each case runs in its own child process, with a 512 MiB managed heap and a 10-second deadline; both output pipes drain without retaining traces.
+Crashes, unexpected exceptions and timeouts fail the run and preserve the triggering input with its seed and iteration.
+Expected compile diagnostics and malformed module errors are normal outcomes.
+Run at idle; neither target is in the solution's fast check-in test loop.
+A three-case smoke per target checks the harness only, not fuzz coverage.
+Reproduce failures with the saved input and matching compiler commit.
+No external service or Docker is needed.</p>
+</section>
+<section id="GME8Q8Z3SC" data-kind="section">
+<h2>Adoption and follow-up</h2>
+<p>Keep the manifest and allowed inputs under a common project root.
+Hosts can also supply trusted contracts as binary references.</p>
+<p>Two stale unit-test counts also failed on untouched main: Prelude intrinsic signatures 127 vs 128, Std callables 334 vs 359.
+Refresh only those assertions; the contract data itself and its emitted bytes are unchanged.</p>
+</section>
+<section id="C1XXT3VNEV" data-kind="section">
+<h2>Reproducible output (wave 20)</h2>
+<p>The compiler used to intern the physical source path for every emitted function or template with a debug span.
+Moving the checkout changed Std's string pool, then every consumer's dependency pin.
+The driver now gives emission a source catalog with logical names and the original texts and source IDs.
+This preserves UTF-8 span offsets.
+Project names start at the manifest directory or explicit source root.
+The toolchain's Std project uses the logical <code>std/</code> directory even when a test stages its sources elsewhere.
+The toolchain Prelude has the logical name <code>std/prelude.caldril</code>.
+Today's Prelude has no executable body to carry a debug span, so its packaged bytes already matched across directories.</p>
+<p>Source entries and the checked-source snapshot passed to compiler extensions use the same names.
+The loader keeps physical paths for reads, containment and diagnostics.
+The frozen legacy TypeScript frontend still resolves <code>import.meta.url</code> against the root specified by CMP-TS-015.
+The debugger resolves a stored name beside the module, in the working directory or under a source search path.
+An editor can set a breakpoint using the resolved physical path.</p>
+<p>TypeScript structural method adapters used the C# record display for a slot's parameter and result types in their generated function names.
+For example, building <code>clock-cache</code> under <code>fa-IR</code> inserted a direction mark and a Unicode minus for each displayed index of -1.
+Adapter names now use the shape's validated carrier names (<code>f64</code>, <code>bool</code>, <code>string</code>, <code>void</code>, <code>object</code>).</p>
+<p>TypeScript projects already pass manifest-relative names to lowering.
+Those names reach declaration scopes, module bindings and initialization-trap text.
+The single-file CLI now supplies the source argument's name independently of the requested output module name.
+The TypeScript runtime builds as an ordinary library project against the freshly built Std.
+Both package scripts can keep passing absolute paths to the manifests.
+The RMOD writer serializes no clock, user, machine, working directory or temporary publication filename.</p>
+<p>The ordinary TypeScript test suite builds a toolchain and two consumer projects in each of two temporary roots under different cultures.
+It compares whole-file SHA-256 for all five modules and loads across the roots.
+The VM-LOAD-012 pin hashes the serialized module with its dependency-digest <em>values</em> zeroed.
+For this build, Std's file SHA-256 is <code>1ef1420b35ba8faf2ba680da99e971d32c4fb8a25dae1bd5f4765330b9924b72</code> and its import pin is <code>3edf4ee8665dfe00a366e65fa0067215da0eb8562bea34cb3db7f5972ceac722</code>.</p>
+<p>The loader seeds and native-interface fixtures were rebuilt.
+The six archived DAG reader fixtures and the eighteen-section reader witness have no complete in-repository source project.
+Their refresh preserves the string indexes and every section payload except STRINGS and DEPENDENCY_DIGESTS.
+The string edits replace four source paths per fixture, and the two pins now name the packaged Std and Prelude.
+Both independent readers exercise the eighteen-section witness.
+The repository's example lock covers sources and generated client files.
+Historical toolchain captures record the builds they measured.</p>
+</section>
+</article>

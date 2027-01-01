@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Native Caldril syntax opportunities from the shared compiler</title>
+<article id="WWCCD0YWKP" data-kind="log">
+<h1>Native Caldril syntax opportunities from the shared compiler</h1>
+<p>Status: design proposal, 2026-09-23.
+Source baseline: compiler checkpoint <code>0bd10d8</code>, retained in <code>680d072</code> with the annotation experiments and plan.
+This document has no specification or conformance authority.
+Proposed examples below are not promises that the current Caldril parser accepts them.</p>
+<section id="DR5QBZKGRZ" data-kind="section">
+<h2>Purpose and scope</h2>
+<p>The TypeScript frontend added capabilities to the shared syntax tree, type checker, lowering and runtime.
+Some already have native Caldril syntax; others are accessible mainly through TypeScript elaboration or generated-package metadata.
+Expose the useful language-neutral capabilities without importing JavaScript's whole model.</p>
+<p>
+Select small native features independently and verify each through the Caldril frontend.</p>
+</section>
+<section id="N599EDT65J" data-kind="section">
+<h2>Features that already have a spelling</h2>
+<p>The <a href="../components/caldril-compiler/grammar/Caldril.ebnf">Caldril grammar</a> already accepts:</p>
+<pre><code data-lang="caldril">type Mode = "fast" | "precise";
+type Value = f64 | string;
+type Entry = [string, f64];
+
+const tolerance: f64 = calculateTolerance();
+
+fn sum(first: i32 = 4, ...values: array&lt;i32&gt;) -&gt; i32 {
+    let mut total = first;
+    foreach (value in values) { total += value; }
+    return total;
+}</code></pre>
+<p>This includes checked string choices, mixed unions, fixed heterogeneous tuples, lazy namespace constants, default arguments and rest parameters.
+Call spreading such as <code>sum(1, ...values)</code> and checked postfix <code>value!</code> also exist.
+Namespace constants initialize lazily once per isolate; this is not a promise of compile-time evaluation or deep immutability.</p>
+<p><a href="../components/caldril-compiler/tests/Caldril.Compiler.Tests/Driver/RillAdapterSyntaxTests.cs">Caldril adapter syntax tests</a> contain native execution regressions for string discriminants, tuple entries, nullable mixed unions, defaults, rest/spread calls and checked non-null access.
+These tests establish specific cases, not unrestricted support for every combination of those features.</p>
+</section>
+<section id="ACRXGP71P5" data-kind="section">
+<h2>First batch: expose existing expression capabilities</h2>
+<p>Status: implemented 2026-09-24.
+The specification now owns these spellings (<code>LANG-EXPR-010(4)</code>, <code>LANG-EXPR-014</code> to <code>LANG-EXPR-016</code>, <code>LANG-TYPE-001(4)</code>); <code>NativeExpressionSyntaxTests</code> is the executable evidence.
+Decisions taken:</p>
+<ul>
+<li>Precedence is C#'s: assignment &lt; <code>c ? a : b</code> &lt; <code>??</code> &lt; <code>||</code>.
+Both nest to the right.
+<code>??</code> binds more loosely than <code>==</code>, so <code>a ?? b == c</code> is <code>a ?? (b == c)</code>.</li>
+<li>Optional indexing and calls are spelled <code>a?.[i]</code> and <code>a?.(args)</code>, as in TypeScript, so that <code>a ? [x] : y</code> stays a conditional.</li>
+<li>A chain runs through member, <code>?.</code>, call, index, generic-call and postfix <code>!</code> links; parentheses end it.
+Chains are not writable places.</li>
+<li>A <code>?</code> after a type is a nullable suffix unless an expression and a <code>:</code> follow (<code>x is T ? a : b</code>), decided by a guard on <code>TypeSuffix</code>.</li>
+<li>Two defects surfaced on the way and were fixed: string <code>==</code> with a <code>string?</code> operand either failed MIR verification or trapped <code>NullDeref</code> on a null operand (<code>LANG-EXPR-003(6)</code> now compares null as a value), and a parenthesized function type such as <code>(fn(i32) -&gt; i32)?</code> normalized as a function returning the inner function type.</li>
+</ul>
+<p>The design notes below are kept as the record of the proposal.</p>
+<section id="T5WC700RC6" data-kind="section">
+<h3>Null coalescing and optional access</h3>
+<p>Proposed examples:</p>
+<pre><code data-lang="caldril">let name = suppliedName ?? "untitled";
+let ownerName = document?.owner?.name;</code></pre>
+<p>The shared tree already contains <code>CoalesceExpressionSyntax</code> and <code>NullConditionalExpressionSyntax</code>.
+Add native grammar and normalization for <code>??</code> and optional member access, then explicitly decide optional indexing and optional calls rather than assuming their syntax follows automatically.</p>
+<p>Native semantics should use Caldril's null model.
+Preserve single evaluation of the receiver, skip the fallback or access operands when appropriate, and specify the extent of an optional chain.
+Do not introduce a second absent value named <code>undefined</code> into native Caldril as part of this feature.
+Verify nullable scalar results as well as reference results.</p>
+</section>
+<section id="8X4F18WGP4" data-kind="section">
+<h3>Conditional expressions</h3>
+<p>Proposed example:</p>
+<pre><code data-lang="caldril">let tolerance: f64 = precise ? 0.001 : 0.1;</code></pre>
+<p><code>ConditionalExpressionSyntax</code> and shared typing/lowering already exist.
+The benefit is an expression that initializes an immutable binding without a mutable temporary.
+Decide precedence and associativity, propagate contextual result types, and evaluate only the selected branch.
+Test nested conditionals and branch types involving null, numeric literals and unions.</p>
+</section>
+<section id="46ZW79AP5V" data-kind="section">
+<h3>Explicit lambda return annotations</h3>
+<p>Proposed example:</p>
+<pre><code data-lang="caldril">let square = fn(x: f64) -&gt; f64 =&gt; x * x;</code></pre>
+<p><code>LambdaExpressionSyntax.ReturnType</code> exists, but the Caldril lambda production does not expose it.
+Add an optional result annotation for both expression and block bodies.
+This is especially useful when inference would otherwise obscure an alias, tuple or union result.
+An annotation must check the body, not suppress incompatibilities.
+Verify generic call contexts, captures and actual execution.
+Lambda defaults and rest parameters are separate decisions.</p>
+<p>These three features are the recommended first batch.
+They reuse explicit shared representations and improve ordinary Caldril code without depending on general structural typing or reflection.</p>
+</section>
+</section>
+<section id="QRSWXP850Y" data-kind="section">
+<h2>Second batch: make typed data convenient</h2>
+<table>
+<thead>
+<tr><th>Feature</th><th>Proposed direction</th><th>Existing foundation</th><th>Work still required</th></tr>
+</thead>
+<tbody>
+<tr><td>Tuple destructuring</td><td><code>let [name, amount] = entry;</code></td><td>Typed tuple fields and frontend destructuring support</td><td>Native binding syntax, one-time RHS evaluation, arity/type diagnostics and lowering into local bindings</td></tr>
+<tr><td>Contextual record literals</td><td><code>let options: Options = { width = 10.0 };</code></td><td>Contextual object construction against a declared record/class</td><td>Expression grammar, field syntax and rules for missing/defaulted/duplicate fields and construction invariants</td></tr>
+<tr><td>Declared indexers</td><td>A native declaration connecting <code>collection[key]</code> to a getter</td><td>Metadata-based typed getter resolution</td><td>Declaration spelling, visibility, method resolution and compiled metadata; setters are a separate extension</td></tr>
+</tbody>
+</table>
+<p>Start tuple destructuring with fixed closed tuples.
+Rest patterns, optional elements, arbitrary iterable unpacking and open generic tuples are not implied.</p>
+<p>Tuple destructuring status: implemented 2026-09-24 as <code>LANG-STMT-010</code> (<code>TupleDestructuringTests</code>).
+<code>let</code>, <code>let mut</code> and <code>const</code> heads take a flat <code>[a, b]</code> pattern, including in a <code>for</code> initializer; the value is held in a hidden local whose declaration carries the arity the checker enforces, and an unannotated array literal is typed as a tuple.
+<code>mut</code> is now a modifier before <code>[</code> as well as before a name.
+Nested patterns and <code>foreach ([k, v] in ...)</code> remain open.</p>
+<p>Contextual record literal status: implemented 2026-09-24 as <code>LANG-EXPR-017</code> (<code>NativeExpressionSyntaxTests</code>).
+<code>{ name = value }</code> is an atom that takes its type from its context through the shared object-literal checking; with no expected type it is a diagnostic, except that a literal whose first field is a spread keeps that spread's type, which also gives Caldril the record update expression <code>{ ...point, y = 9.0 }</code> (a shallow copy).
+An <code>ExprStmt</code> guard keeps a statement-initial <code>{</code> a block.
+Diagnostics say "record literal" for Caldril and "object literal" for TypeScript.</p>
+<p>Start record literals with a known contextual type, especially named records.
+Preserve nominal typing and constructor invariants; do not silently make every class constructible from a field bag.
+Anonymous record inference and structural assignability should be separate proposals.
+Existing <code>new Type(...)</code> and object initializers remain useful and should retain their meaning.</p>
+<p>The indexer foundation is in <a href="../components/caldril-compiler/src/csharp/Caldril.Compiler.Semantics/TypeChecking/CallResolver.Indexers.cs">CallResolver.Indexers.cs</a>.
+It currently selects a declared getter supplied through package metadata.
+That is evidence for a read-indexer feature, not a complete user-defined operator or read/write indexer system.
+Prefer an explicit declaration over guessing that every method called <code>get</code> should become bracket access.</p>
+</section>
+<section id="754BJDB0KC" data-kind="section">
+<h2>Improve union consumption before adding pattern matching</h2>
+<p>Caldril already spells a type test with <code>is</code>.
+Make the existing spelling convenient for union use before designing another construct:</p>
+<pre><code data-lang="caldril">// Intended behavior; not a claim of current branch narrowing.
+if (value is Length) {
+    return value.amount;
+}</code></pre>
+<p>The condition should establish the type of eligible reads within the branch, avoiding a repeated <code>value as Length</code>.
+Shared union checking already has guard facts for supported discriminants, field-presence tests and source type-category tests.
+Native <code>is</code> tests need deliberate integration with those facts; full type-test narrowing does not follow merely from having a union representation.</p>
+<p>Specify both branches, negation, short-circuit conditions and guard aliases.
+Keep mutation and capture invalidation sound.
+Scalar union alternatives need exact type/boxing rules rather than JavaScript's broad <code>typeof</code> categories.
+The earlier captured-union failure makes closure execution an essential gate.</p>
+<p>Status: implemented 2026-09-24 as <code>LANG-EXPR-018</code> (<code>TypeTestNarrowingTests</code>).
+<code>x is T</code> registers the same union guard the TypeScript tests use, so it narrows through <code>if</code>, conditionals, <code>!</code>, <code>&amp;&amp;</code>, <code>||</code>, early exits and guard aliases.
+It narrows only immutable locals and value parameters, which keeps mutation and capture sound (closures read the narrowed type, verified by execution).
+The failing side narrows only a non-nullable union with <code>T</code> as an exact alternative.
+An <code>as</code> whose operand already has its target type is now an identity for every type, so hand-narrowed code (<code>value as bool</code> after <code>value is bool</code>) keeps compiling.
+TypeScript's <code>instanceof</code> shares the path.</p>
+<p>An exhaustive <code>match</code> expression may be valuable later.
+It requires decisions about pattern bindings, coverage, unreachable arms, result typing and evaluation.
+Those are new semantic capabilities; it should not be presented as just a parser spelling for completed backend work.</p>
+<p>Before treating public union support as complete, resolve or explicitly specify the remaining generic-representation restrictions and preservation of union alternatives and string choices across separately compiled RMOD contracts.
+Source-level checking alone does not establish that public contract guarantee.</p>
+</section>
+<section id="6EEE1MKP00" data-kind="section">
+<h2>Secondary candidates</h2>
+<ul>
+<li><strong>Checked <code>satisfies</code>:</strong> the shared cast node has an <code>IsSatisfies</code> mode that checks a contextual target and returns the operand's checked type.
+A native form could express an assignability obligation without requesting an <code>as</code> conversion.
+Specify the effect of contextual typing on literal/tuple inference and prove that lowering adds no unintended runtime cast or value conversion.
+Status: implemented 2026-09-24 as <code>LANG-EXPR-019</code>.
+<code>satisfies</code> is a contextual word (like <code>as</code>) and a suffix beside <code>is</code>/<code>as</code>; it normalizes onto the shared cast node's <code>IsSatisfies</code> mode.
+A literal operand takes the named type as an annotation would give it; every other value keeps its type, and MIR lowering returns the operand unchanged.</li>
+<li><strong>Record update expressions:</strong> source object spread provides relevant construction machinery.
+Native update syntax still needs a decision about shallow copying, evaluation order, immutable fields, defaults and nominal type preservation.
+Do not assume arbitrary class cloning is supported.
+Status: implemented 2026-09-24 through record literals, <code>{ ...point, y = 9.0 }</code> (<code>LANG-EXPR-017(4)</code>): a shallow copy evaluated in source order that keeps the spread's nominal type and builds a new value, so immutable fields are never written; a class target runs its field initializers as any record literal does, and a class with a constructor is refused.</li>
+<li><strong>Boolean discriminant declarations:</strong> imported boolean literal metadata already supports tagged-result checks.
+A native spelling could complement string discriminants, but needs literal type/declaration rules and export metadata.
+Keep this separate from a full algebraic-data-type design.</li>
+</ul>
+</section>
+<section id="5SSRBXGHN5" data-kind="section">
+<h2>Decisions after the 2026-09-24 work</h2>
+<p>Recorded 2026-09-25 with the owner.
+These items are closed, not pending:</p>
+<ul>
+<li><strong>Declared indexers: not planned.</strong>
+<code>t.get(key)</code> already works.
+Doing it properly needs a declaration spelling and new <code>.rmod</code> export metadata so that importing modules see the indexer; the sugar does not justify a format change today.</li>
+<li><strong>Boolean discriminants: not planned.</strong>
+Every record and class instance already carries its runtime type identity, and <code>x is T</code> tests it and narrows (<code>LANG-EXPR-018</code>), including for record types imported from another module.
+That is the tag TypeScript needs a discriminant field for.
+A <code>Token&lt;T&gt;</code> field was considered as the tag and rejected: a token names a value with a load-time identity, and <code>Token&lt;Ok&gt;</code> as a type does not pin which token a field holds (DI deliberately allows several per service type), so the checker would need the same per-field value metadata as booleans.
+String discriminants remain the right choice for data that crosses a wire.</li>
+<li><strong>Pattern matching: not planned.</strong>
+No exhaustive <code>match</code> and no nested destructuring patterns.</li>
+<li><strong><code>foreach ([k, v] in ...)</code>: deferred, not ruled out.</strong>
+Today it would only help loops over <code>array&lt;[A, B]&gt;</code>, because <code>Map</code> iterates <code>MapEntry&lt;K, V&gt;</code> records rather than tuples.
+If <code>MapEntry</code> changes shape so that map iteration yields something a tuple pattern can bind, it becomes useful and should be revisited.
+It must then stay inside <code>LANG-STMT-010</code>'s limits: it cannot fail at runtime, it appears only where a single local name could, and it binds a flat list of names that lower to indexed reads.
+Anything that tests a value's shape is <code>is</code>, not destructuring.</li>
+</ul>
+<p>One gap surfaced while checking the discriminant question: a union in an exported signature did not survive the module boundary, and neither did a string choice or an alias of either.
+Both were fixed on 2026-09-25: contracts now carry union and string-choice identities, the VM checks them at load, and a provider whose alternatives change fails a stale importer's load.
+Its second phase (same day) gave fixed tuples one structural identity, so <code>[string, f64]</code> is one runtime type in every module.</p>
+</section>
+<section id="VFV34VZX2S" data-kind="section">
+<h2>What should stay out of this syntax project</h2>
+<p>Keep JavaScript-specific undefined/coercion behavior, property enumeration rules, and regex literal conventions behind TypeScript unless a separate Caldril design demonstrates their value.
+Preserve existing native semantics when exposing shared machinery: for example, Caldril's persistent array <code>push</code> must not silently become TypeScript's mutating operation.</p>
+<p>Array map/filter/fold operations, dictionaries, math helpers and host filesystem operations primarily need standard-library APIs or host contracts.
+They do not automatically justify new grammar.
+The presence of a <code>Std.Source*</code> compatibility helper is not a decision to make its JavaScript semantics the native default.</p>
+</section>
+<section id="QHK7YHPGBF" data-kind="section">
+<h2>Implementation and acceptance sequence</h2>
+<ol>
+<li>Take one first-batch feature and write its native semantics and diagnostic boundaries before changing grammar.
+Keep proposals distinct from implemented syntax in this document.</li>
+<li>Update the grammar and regenerate the parser with the repository's normal generation workflow.
+Add normalization into the existing shared nodes.</li>
+<li>Add native <code>.caldril</code> tests, including rejected cases.
+TypeScript tests alone do not prove that the native syntax works.</li>
+<li>Test evaluation count/order, short-circuit behavior, null/scalar storage, closures and contextual typing as relevant to that feature.
+Run native and browser execution when changed runtime behavior warrants both.</li>
+<li>Update the public language specification and evidence links.
+Run affected compiler tests and required generated/conformance checks.
+Keep the annotation regression examples passing if shared semantics change.</li>
+<li>Commit each completed feature separately.
+Reassess the second batch after the first batch is proven; avoid adding a large family of spellings at once.</li>
+</ol>
+<p>A feature is ready when a native author can use it with documented semantics, useful diagnostics and executable evidence.
+Parser acceptance, an existing AST node, or one successful TypeScript example is insufficient on its own.</p>
+</section>
+</article>

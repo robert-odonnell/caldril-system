@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Shared terminology</title>
+<article id="DOC-TERMS" data-kind="governance">
+<h1>Shared terminology</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Shared terminology</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<p>This glossary establishes names shared across documentation parts.
+Owning technical chapters provide exact semantics.</p>
+<table>
+<thead>
+<tr><th>Term</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr id="QVSHKJGQX4" data-kind="definition"><td>capability</td><td>An opaque VM authority value granting access to a scoped operation or service; unforgeable from source and across isolates, the isolate being the trust boundary (<code>VM-CAP-002</code>)</td></tr>
+<tr id="DNXNVHY5V6" data-kind="definition"><td>contract</td><td>A versioned boundary shared by at least one producer and consumer</td></tr>
+<tr id="CXEFZEZ2Y4" data-kind="definition"><td>CST</td><td>The immutable concrete syntax tree a parser produces</td></tr>
+<tr id="608SNEM8FN" data-kind="definition"><td>fiber</td><td>A cooperatively scheduled execution unit within one isolate</td></tr>
+<tr id="9205ARSEXJ" data-kind="definition"><td>handle</td><td>A single-slot value resolved through a VM-owned table rather than interpreted as a raw address</td></tr>
+<tr id="AEN07XRDWA" data-kind="definition"><td>isolate</td><td>A shared-nothing execution domain with its own heap, stores, fibers, and ports</td></tr>
+<tr><td>executable IR</td><td>The typed program a frontend hands the shared backend, which verifies and emits it (<code>CMP-IR</code>)</td></tr>
+<tr id="VQ7D7Q76GD" data-kind="definition"><td>port</td><td>A VM-managed communication endpoint addressed through a port handle</td></tr>
+<tr id="8N8VH41130" data-kind="definition"><td>profile</td><td>A host-specific realization of shared machine semantics, such as native run or WASM step</td></tr>
+<tr id="65S1T0JQRX" data-kind="definition"><td>RMOD</td><td>The versioned module format exchanged by the compiler and VM</td></tr>
+<tr id="752RB3YWAD" data-kind="definition"><td>store</td><td>A scoped runtime allocation region with dynamically enforced lifetime legality</td></tr>
+<tr id="APR0NS4X0G" data-kind="definition"><td>world service</td><td>A capability-gated service that mediates access outside the deterministic machine core</td></tr>
+</tbody>
+</table>
+<p>Terms that acquire exact ABI meaning move into their owning contract chapter; this glossary then links to that definition.</p>
+</article>

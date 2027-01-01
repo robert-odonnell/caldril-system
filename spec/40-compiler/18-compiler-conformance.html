@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Compiler conformance</title>
+<article id="CMP-CONFORM" data-kind="specification">
+<h1>Compiler conformance</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Compiler conformance</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies conformance evidence for the compiler.
+Evidence covers source-to-VM execution, independently assembled RMOD execution and intrinsic-contract checks.</p>
+<p>The harness contract includes reference-VM selection, failure classification, time limits, and artifact publication checks.
+The recorded evidence establishes only the properties and execution paths that it exercises.</p>
+<section id="V5SAD3KFT1" data-kind="section">
+<h2>Model</h2>
+<p>Two paths run on the pinned reference VM as an external process; the third stays inside the C# test process.</p>
+<pre><code data-lang="mermaid">flowchart LR
+    Source["TypeScript source"] --&gt; Compiler["TypeScript compiler"]
+    Compiler --&gt;|".rmod"| VM1["caldril-disassemble / caldril-run / caldril-trace\n(pinned VM, 3 tool oracles)"]
+    Fragments["Hand-built ModuleImage\nfragments"] --&gt;|"RmodV6Writer"| VM2["caldril-run\n(pinned VM, VmRunner)"]
+    Table["Intrinsic table"] --&gt; Ledger["Intrinsic-lifecycle ledger"]</code></pre>
+<p>The two VM-facing paths (VM1, VM2) share a single reference-VM location strategy and outcome-classification rule; the fragment path exists specifically so RMOD wire format and VM execution semantics can be checked without depending on source-to-IR lowering being correct.</p>
+</section>
+<section id="PBJ12FJRQK" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-CONFORM-003" data-kind="rule">
+<h3>CMP-CONFORM-003 — Source-to-VM execution conformance</h3>
+<ol>
+<li id="CMP-CONFORM-003(1)" data-kind="clause">
+<p>End-to-end conformance must compile TypeScript source to an emitted RMOD module, then run that module as three separate external processes against the pinned reference VM: <code>caldril-disassemble</code> as a disassembly oracle (exit 0, opcode mnemonics such as <code>F64_ADD</code> and <code>CALL_WINDOW</code> in stdout), <code>caldril-run</code> as a plain-execution oracle (process exit code equal to the program's result), and <code>caldril-trace</code> as a call-traced oracle (a per-call trace line and an exit line on stderr, stdout empty).</p>
+</li>
+<li id="CMP-CONFORM-003(2)" data-kind="clause">
+<p>Each tool's exit code, stdout, and stderr must be asserted independently against the same compiled module.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-004" data-kind="rule">
+<h3>CMP-CONFORM-004 — Pinned VM location, override, and hard failure</h3>
+<ol>
+<li id="CMP-CONFORM-004(1)" data-kind="clause">
+<p>In both harnesses, <code>CALDRIL_RUN_PATH</code> overrides the pinned location of <code>caldril-run</code>.
+For pinned tool lookup, the driver-facing harness searches upward first from the current working directory and then from the test binary's base directory; the fragment-facing harness searches upward from its supplied start directory, which defaults to the test binary's base directory.
+Both recognize a <code>caldril-system</code> root by the presence of <code>components/caldril-compiler</code>, <code>spec</code> and <code>components/caldril-vm</code>.
+Relative to that root, the pinned tool path is <code>components/caldril-vm/out/build/windows-msvc/&lt;configuration&gt;/&lt;tool&gt;.exe</code> on Windows and <code>components/caldril-vm/out/build/linux-gcc/&lt;configuration&gt;/&lt;tool&gt;</code> on Linux.
+The configuration is <code>Release</code>; it is <code>Debug</code>, and the run says so, when the Release tools are incomplete or older than the Debug ones, so that a VM change built only in Debug is never tested against an older VM.</p>
+</li>
+<li id="CMP-CONFORM-004(2)" data-kind="clause">
+<p>A missing pinned binary fails the harness with an explanatory error rather than skipping the test.</p>
+</li>
+<li id="CMP-CONFORM-004(3)" data-kind="clause">
+<p>Every tool invocation is wall-clock bounded, with forced process-tree termination (kill of the whole process tree) on timeout.
+The bound stops a hung tool from stopping the run; it is not a measure of the program, and no test may assert on it.
+It is a fixed ten-minute bound in the driver-facing harness, far above a tool's time on a loaded machine, and a configurable bound, ten seconds by default, in the fragment harness.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-005" data-kind="rule">
+<h3>CMP-CONFORM-005 — VM outcome classification from diagnostic prefix, not exit code</h3>
+<p>Conformance harnesses classify a VM run's outcome — success, trap, error, or timeout — by scanning fixed line prefixes of the VM's standard error ("trap "/"vm.trap:" for a trap, "error:" for an error), never by the process exit code, because the pinned VM overloads its exit code with the target program's own returned i32.</p>
+</section>
+<section id="CMP-CONFORM-006" data-kind="rule">
+<h3>CMP-CONFORM-006 — RMOD-fragment-to-VM conformance independent of the compiler frontend</h3>
+<ol>
+<li id="CMP-CONFORM-006(1)" data-kind="clause">A second execution-conformance path bypasses the compiler frontend entirely: it hand-builds RMOD module images directly through the module and bytecode assembler, serializes them, and executes them on the pinned VM through a dedicated runner, so RMOD wire-format and VM execution semantics can be verified without depending on source-to-IR lowering correctness.
+This path must verify that i32 addition wraps with two's-complement semantics rather than trap, that a thrown trap code ends the run and is reported by its name, and that callable imports resolve and execute correctly across separately assembled modules.</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-007" data-kind="rule">
+<h3>CMP-CONFORM-007 — Atomic artifact publication on diagnostic failure</h3>
+<ol>
+<li id="CMP-CONFORM-007(1)" data-kind="clause">
+<p>A compilation that fails with a diagnostic error must not alter a pre-existing output file at the requested output path.</p>
+</li>
+<li id="CMP-CONFORM-007(2)" data-kind="clause">
+<p>Conformance evidence must exercise this failure path explicitly, alongside the success-path execution tests, by writing sentinel bytes to an existing artifact, compiling invalid source to the same path, and asserting the bytes are unchanged.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-CONFORM-008" data-kind="rule">
+<h3>CMP-CONFORM-008 — Intrinsic-ledger conformance</h3>
+<ol>
+<li id="CMP-CONFORM-008(1)" data-kind="clause">A test must check the <code>IntrinsicLifecycle.json</code> ledger against the live <code>IntrinsicCatalog</code> and <code>IntrinsicId</code> enumeration, so the published ledger cannot silently drift from the compiler.</li>
+</ol>
+</section>
+</section>
+<section id="X0HM0A4DJZ" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="NAY3D14F19" data-kind="table-row"><td>CMP-CONFORM-003(1)</td><td><code>CompileToolOptionTests.ThreeToolsRunOneCompiledProgram</code></td><td>structural</td></tr>
+<tr id="QQXMSN9VGJ" data-kind="table-row"><td>CMP-CONFORM-003(2)</td><td><code>CompileToolOptionTests.ThreeToolsRunOneCompiledProgram</code>, <code>ToolOutputTests.TheThreeToolsReportOneProgramOfControlFlowAndDirectCalls</code></td><td>structural and executable</td></tr>
+<tr id="7SSK2J9PW3" data-kind="table-row"><td>CMP-CONFORM-004(1)</td><td><code>VmRunnerTests.RepositoryDiscoveryPrefersAReleaseToolThatIsNotOlderThanTheDebugOne</code></td><td>executable</td></tr>
+<tr id="BFK07SKN35" data-kind="table-row"><td>CMP-CONFORM-004(2)</td><td><code>VmRunnerTests.MissingPinnedBinaryFailsWithAnExplanationRatherThanSkipping</code></td><td>executable</td></tr>
+<tr id="NZXVWFE0Y2" data-kind="table-row"><td>CMP-CONFORM-004(3)</td><td><code>VmRunnerTests.FragmentRunnerUsesTheSpecifiedTenSecondDefaultBound</code></td><td>executable</td></tr>
+<tr id="R5YJX81QY5" data-kind="table-row"><td>CMP-CONFORM-005</td><td><code>VmRunnerTests.DiagnosticPrefixesDetermineOutcomesIndependentlyOfProgramExitCode</code></td><td>executable</td></tr>
+<tr id="FS3ZKM0Z3A" data-kind="table-row"><td>CMP-CONFORM-006</td><td><code>RmodV6ExecutionTests.IndependentlyAssembledArithmeticAndImportsConformThroughTheNativeConsumer</code></td><td>executable</td></tr>
+<tr id="X465BTX5T8" data-kind="table-row"><td>CMP-CONFORM-007(1)</td><td><code>CompileToolOptionTests.ACompilationWithAnErrorLeavesTheExistingModuleAlone</code></td><td>structural</td></tr>
+<tr id="ABX75NWF46" data-kind="table-row"><td>CMP-CONFORM-007(2)</td><td><code>CompileToolOptionTests.ACompilationWithAnErrorLeavesTheExistingModuleAlone</code></td><td>structural</td></tr>
+<tr id="RC4MB7S2AM" data-kind="table-row"><td>CMP-CONFORM-008</td><td><code>IntrinsicLifecycleTests.StdIntrinsicsV0LedgerCoversEveryCatalogIdExactlyOnce</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

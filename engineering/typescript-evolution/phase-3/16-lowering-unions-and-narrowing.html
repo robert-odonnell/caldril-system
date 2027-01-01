@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: lowering unions, absence and narrowing</title>
+<article id="SQ8PXSCMY4" data-kind="log">
+<h1>Phase 3: lowering unions, absence and narrowing</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>How the new compiler lowers TypeScript's union and nullable types, and narrowing, to the backend's union IR (<a href="11-unions-and-nullability.html">11</a>), by 11's recipe (section 5).
+Branch <code>ts-phase3-w3-unions</code>, from <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<p>Code: <code>Lowering/TsType.Unions.cs</code>, <code>CheckerTypes.Unions.cs</code>, <code>Lowerer.Unions.cs</code>, <code>Lowerer.Hoisting.cs</code>, and one-arm edits to the shared files (section 9).
+Tests: <code>Caldril.TypeScript.Frontend.Tests/UnionsAndNarrowingTests.cs</code>.</p>
+<section id="1PVEWYCG8T" data-kind="section">
+<h2>1. What is lowered</h2>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>null</code>, <code>undefined</code></td><td><code>Null(Object?)</code>, re-made at the target's carrier where it is stored</td></tr>
+<tr><td>a value entering another carrier (variable, argument, return, field, conditional branch, default)</td><td><code>Inject</code> for a widening, <code>Narrow</code> for a narrowing (<code>Coerce</code>, section 3)</td></tr>
+<tr><td>every read of a reference the checker narrowed (identifier, <code>a.b</code>)</td><td><code>Narrow(read, carrier of the narrowed type)</code>, checked</td></tr>
+<tr><td><code>x!</code></td><td><code>Narrow</code> to the non-null carrier: <code>NullDeref</code> on null</td></tr>
+<tr><td><code>x as T</code></td><td>wider: <code>Inject</code> (a move); narrower: <code>Narrow</code> (<code>TypeMismatch</code> or <code>NullDeref</code>); neither: refused</td></tr>
+<tr><td><code>a ?? b</code></td><td><code>Let(t, a, IsNull(t) ? b : Narrow(t))</code>, no <code>Let</code> for a local</td></tr>
+<tr><td><code>a?.b.c</code>, <code>a?.m()</code>, <code>f?.()</code></td><td>one <code>Let</code> and <code>IsNull</code> test per <code>?.</code>; absence short-circuits the chain to <code>Null</code></td></tr>
+<tr><td><code>a?.m();</code> whose value is unused (a <code>void</code> method)</td><td>nested <code>If</code> statements</td></tr>
+<tr><td><code>typeof x === "number" | "string" | "boolean" | "function" | "object"</code></td><td><code>TypeOf(x, kind)</code>; <code>"undefined"</code> is <code>IsNull(x)</code></td></tr>
+<tr><td><code>typeof x</code> as a value</td><td>a <code>TypeOf</code> chain, read once; <code>"undefined"</code> for the absent value (14, item 5)</td></tr>
+<tr><td><code>x instanceof C</code> on a union</td><td>the existing <code>InstanceOf</code> (<code>TYPE_TEST</code>)</td></tr>
+<tr><td><code>===</code>, <code>!==</code></td><td>unchanged: <code>Binary(Equal)</code> compares across representations (11 section 4)</td></tr>
+<tr><td><code>if (o)</code>, <code>while (o)</code>, <code>o ? :</code>, <code>!o</code> on a nullable object</td><td><code>!IsNull(o)</code>, <code>IsNull(o)</code></td></tr>
+<tr><td><code>u.f</code> on a union of classes</td><td>the carrier's field if a common base declares it; else one <code>HasType</code> test per member class, the last member's <code>Narrow</code> checked</td></tr>
+<tr><td><code>u.m(...)</code> on a union of classes</td><td>a virtual call through a common base that declares <code>m</code>; else receiver and arguments in locals, one virtual call per member</td></tr>
+<tr><td><code>p?: T</code>, <code>p: T = d</code> (functions, methods, constructors)</td><td>a nullable slot; an omitted argument is <code>Null</code>; a default is <code>IsNull(p) ? d : Narrow(p)</code> into the binding the body reads, evaluated on entry to the callee at each call, in parameter order</td></tr>
+<tr><td><code>f?: T</code> in a class</td><td>a nullable field: zero-initialized, so absent until stored</td></tr>
+<tr><td><code>let x: T | undefined;</code></td><td><code>Null</code></td></tr>
+<tr><td>a function returning a nullable type that can end without <code>return</code></td><td><code>Return(Null)</code> at the end</td></tr>
+<tr><td><code>type A = ...</code></td><td>nothing</td></tr>
+<tr><td>type predicates <code>x is T</code></td><td>the call is ordinary; the reads it narrows are checked, so a lying predicate traps (Q3)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="BFZQZTE8AG" data-kind="section">
+<h2>2. The vocabulary</h2>
+<table>
+<thead>
+<tr><th>Kind</th><th>Meaning</th><th>Carrier (<code>Lowerer.UnionCarrier</code>)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TsNull</code></td><td><code>null</code> or <code>undefined</code> alone</td><td><code>Object?</code></td></tr>
+<tr><td><code>TsNullable(T)</code></td><td><code>T</code> and the absent value</td><td><code>T</code>'s carrier, nullable; <code>Object?</code> for a number or boolean</td></tr>
+<tr><td><code>TsUnion(members)</code></td><td>two or more members, compared as a set</td><td>the nearest common base class of a union of classes, else <code>Object</code></td></tr>
+</tbody>
+</table>
+<p><code>CheckerTypes.TranslateUnion</code> is the one translation: <code>null</code> and <code>undefined</code> members are the absent value; the rest translate one by one (literals to their primitive, so <code>"a" | "b"</code> stays a string and a discriminant field is a string); a member that is not a primitive, class or function type (an array, <code>void</code>, an enum, a class object) makes the whole union <code>TsUnsupported</code>.
+<code>IrTypeOf</code> maps the three kinds in one arm.</p>
+</section>
+<section id="THWCWV9D5A" data-kind="section">
+<h2>3. Conversions</h2>
+<p><code>Coerce(value, target)</code> decides every boundary from the two carriers:</p>
+<ul>
+<li>the same carrier, or neither a union kind (no nullability, no <code>Object</code>): unchanged, so a class passed as its base is a plain move, as before, and the slices' modules are byte-identical;</li>
+<li><code>Null</code> into a nullable target: <code>Null</code> at the target;</li>
+<li>a widening (<code>Inject</code>): a scalar into <code>Object</code>, a reference into <code>Object</code>, its nullable form or a base class;</li>
+<li>a narrowing (<code>Narrow</code>): absence removed, a member out of <code>Object</code>, a class to a derived class;</li>
+<li>a nullable value into a wider non-nullable carrier: <code>Narrow</code> then <code>Inject</code>;</li>
+<li>a function value of another function type: refused (no conversion between function types);</li>
+<li>anything else between union kinds: an internal error, never a move of raw bits.</li>
+</ul>
+<p>A conditional's branches are converted exactly, so its type is its carrier (a class upcast is an <code>Inject</code>).
+Arguments are converted to the callee's slots and padded with <code>Null</code> for omitted optional ones (<code>Passed</code>).</p>
+</section>
+<section id="DTCS8GQF5D" data-kind="section">
+<h2>4. Narrowing and hoisting</h2>
+<p>Lowering reads a binding at its declared carrier and narrows it to the carrier of the checker's flow type at that reference (<code>GetTypeAtLocation</code>), with a checked <code>Narrow</code>.
+TypeScript keeps a narrowing across a call that clears a field, or a closure that assigns the variable; the profile traps there instead (tests <code>AFailedNarrowingTraps</code>).</p>
+<p><strong>Hoisting</strong> (<code>Lowerer.Hoisting.cs</code>): a <code>Narrow(local, T)</code> that is always evaluated becomes <code>Let(t, Narrow(local, T), t)</code> in place, so a failing check traps exactly where it did, and the reads of the same local at the same type that run after it read <code>t</code>, until the local is assigned:</p>
+<ul>
+<li>"after" is the emitter's evaluation order: operands, arguments and parts left to right, a <code>Let</code>'s value before its body; statements in order, and into the blocks nested in them;</li>
+<li>not always evaluated: a conditional's branches, a logical operator's right operand;</li>
+<li>what a statement assigns is not reused in it from before, nor after it; what a loop assigns is not reused in the loop; the loop's step does not reuse what its condition narrowed;</li>
+<li>a captured variable (read through its cell) is never hoisted, since a closure may change it;</li>
+<li>a node the pass does not know (a <code>try</code>, array, async or generic operation) ends reuse in its block and is left as it is;</li>
+<li>a dry run finds which first narrowings are reused, so only those get a local.</li>
+</ul>
+</section>
+<section id="738CP22Q3S" data-kind="section">
+<h2>5. The checks</h2>
+<p><code>CheckerTypes</code> gains: union representability (<code>Represents</code> accepts a value entering a union or nullable type that has its type, or a base class, as a member); a narrowed read is accepted when the narrowed type is within the declared one (before: "does not support a narrowed type yet"); a conditional whose branches differ is accepted when both enter its union type; <code>instanceof</code> accepts a left operand with an object member; parameter defaults are checked (TS2322 and representability); an optional-chain call's arguments are checked against its resolved signature; an optional chain's member access is checked like any other (TS2339, TS2341); arguments are related to <code>getTypeAtPosition</code>, which includes the <code>undefined</code> of a defaulted parameter, so <code>f(undefined)</code> is accepted; a field whose type has <code>undefined</code>, or an optional field, needs no initializer (TS2564).</p>
+<p><code>ProfileCheck</code>: a condition, or the operand of <code>!</code>, may be a nullable object (<code>TsUnions.IsNullableObject</code>: every non-absent member a class or function type), the profile's one exception (03 section 5).</p>
+<p><strong>Wave 4</strong> (branch <code>ts-phase3-w4-ts-followups</code>; 14, item 17): the exception judges the declared type.
+A variable, parameter or class field declared nullable may be the condition even where flow has narrowed it, to the object or to <code>null</code> (<code>NullableConditions.IsDeclaredNullableObject</code>).
+A binding that can never be null is still refused.
+Lowering tests such a reference at its declared carrier: it reads the binding or field as it is, not through the checked narrowing of an ordinary read (<code>Lowerer.Conditions.cs</code>).
+So where a closure has set a narrowed variable to <code>null</code>, <code>if (o)</code> sees <code>null</code>, as JavaScript does, instead of trapping (test <code>AConditionOnAnObjectJudgesItsDeclaredType</code>).
+A property counts only on a class instance's own type, not on a union, a shape or an optional chain, and an interface type is not an object for the exception yet.</p>
+</section>
+<section id="74F4V3T9K2" data-kind="section">
+<h2>6. Refused</h2>
+<table>
+<thead>
+<tr><th>Construct</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>a closure with an optional or default parameter; a function with one used as a value</td><td>its slots (nullable) are not its TypeScript function type's, and <code>TsFunction</code> has no optionality yet</td></tr>
+<tr><td>an override that adds or drops a default</td><td>a virtual call passes the base's slots</td></tr>
+<tr><td>writing a member of a union whose carrier does not lay it out</td><td>needs a per-member store; reads are supported</td></tr>
+<tr><td>calling a method on a union of classes whose methods take different parameters</td><td>one argument list for every member</td></tr>
+<tr><td>a method returning <code>void</code> on a union of unrelated classes, as a value</td><td>only the statement form exists</td></tr>
+<tr><td>printing (<code>console.log</code>) a union or nullable value</td><td>what the absent value prints is undecided (section 7)</td></tr>
+<tr><td><code>??=</code>, <code>||=</code>, <code>&amp;&amp;=</code></td><td>not lowered yet</td></tr>
+<tr><td><code>a?.[i]</code></td><td>element access is the arrays slice's</td></tr>
+<tr><td>a non-null object as a condition (<code>if (circle)</code>), when the binding is not declared nullable</td><td>the profile's exception is for nullable objects only; a binding declared nullable counts even where flow narrowed it (14, item 17)</td></tr>
+<tr><td><code>unknown</code>, enums, unions with array or interface members</td><td>not in the vocabulary</td></tr>
+</tbody>
+</table>
+</section>
+<section id="T29DBV18P9" data-kind="section">
+<h2>7. Decisions for the owner</h2>
+<ol>
+<li><strong>A default applies to <code>null</code> as well as <code>undefined</code>.</strong>
+One absent value (03 section 5); Node applies it only for <code>undefined</code> (test <code>ADefaultAppliesToTheOneAbsentValue</code>).</li>
+<li><strong>A union of classes is carried as their nearest common base</strong>, so shared members are one field load or one virtual call; other members are dispatched per member class.</li>
+<li><strong>What <code>console.log</code> prints for the absent value</strong>: refused for now.
+Options: <code>"undefined"</code> (consistent with <code>typeof</code>), or <code>"null"</code>.</li>
+<li><strong>A non-null object as a condition stays refused</strong>, per the profile's wording.
+TypeScript and JavaScript accept it, always true.
+It bites where TypeScript narrows by assignment: <code>const f: F | null = () =&gt; 1; if (f)</code> sees <code>f</code> as <code>F</code>. <strong>Settled</strong> by the owner (14, item 17): the declared type decides, so that example is allowed (wave 4, section 5).</li>
+</ol>
+</section>
+<section id="M3RFA5MX5A" data-kind="section">
+<h2>8. Deferred</h2>
+<ul>
+<li>Optionality in <code>TsFunction</code> (function values and closures with optional or default parameters).</li>
+<li><code>in</code> narrowing; <code>switch</code> on a discriminant (<code>switch</code> is not lowered).</li>
+<li>Member writes and per-member method calls with differing signatures on unions.</li>
+<li><code>unknown</code> as <code>Object?</code> (11 section 1), when a slice needs it (<code>catch (e)</code> is the exceptions slice's).</li>
+<li>Proven narrowings without <code>CAST</code>, and narrowing across blocks beyond 4's rules.</li>
+</ul>
+</section>
+<section id="85T3TDN7EJ" data-kind="section">
+<h2>9. Edits to files this stream does not own</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Edit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowerer.cs</code></td><td><code>IrTypeOf</code>: one arm for the union kinds</td></tr>
+<tr><td><code>Lowerer.Expressions.cs</code></td><td><code>Expression</code>: arms for <code>null</code>, <code>undefined</code>, optional chains, <code>!</code>, <code>as</code>, <code>typeof</code>; identifier and member reads through <code>Narrowed</code> / <code>MemberRead</code>. <code>Name</code>: a function with optional parameters is not a value. <code>Prefix</code>: <code>!o</code>. <code>Binary</code>: typeof tests, <code>??</code>. <code>Conditional</code>: branches converted. <code>Arguments</code> takes the callee's slots; its five callers pass them. <code>MemberCall</code> takes an optional evaluated receiver and dispatches unions. <code>Field</code>: a missing field of a union is a refusal, not an internal error</td></tr>
+<tr><td><code>Lowerer.Statements.cs</code></td><td><code>TypeAliasDeclaration</code> arm; an unassigned <code>let</code>; <code>Coerce</code> at variable, assignment, field and return stores; compound assignments and <code>++</code> read the narrowed value; optional-chain and union-method statement arms; <code>Condition</code> accepts a nullable object</td></tr>
+<tr><td><code>Lowerer.Functions.cs</code></td><td><code>Parameters</code> admits <code>?</code> and defaults (not for closures) with <code>SignatureRules</code> (<code>Profiling/Signatures.cs</code>); a closure's expression body is converted to its return type; the scope's constructor applies defaults; <code>Finish</code> completes the body (implicit <code>Return(Null)</code>, hoisting) before taking the locals</td></tr>
+<tr><td><code>Lowerer.Classes.cs</code></td><td>optional fields admitted; field initializers and <code>super(...)</code> arguments converted; an override's slots must match</td></tr>
+<tr><td><code>CheckerTypes.cs</code></td><td><code>TranslateWorker</code>, <code>Represents</code> and <code>TypeToString</code>: one arm each</td></tr>
+<tr><td><code>CheckerTypes.Expressions.cs</code></td><td>narrowed reads, <code>instanceof</code>, conditional branches, optional-chain calls and member access, <code>getTypeAtPosition</code> for arguments</td></tr>
+<tr><td><code>CheckerTypes.Check.cs</code></td><td>parameter defaults checked; optional fields checked; TS2564 not for a type with <code>undefined</code></td></tr>
+<tr><td><code>ProfileCheck.cs</code></td><td>the nullable-object exception for conditions and <code>!</code></td></tr>
+<tr><td><code>CheckerSeamTests.cs</code>, <code>LoweringOverTheAstTests.cs</code>, <code>Lowering/TypeSeamTests.cs</code></td><td>four expectations that pinned the old refusals of unions, <code>null</code> and <code>?.</code> now pin cases still refused</td></tr>
+</tbody>
+</table>
+</section>
+<section id="70WNY2DRN2" data-kind="section">
+<h2>10. Measurements</h2>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>311 passed</td><td>357 passed (46 new)</td></tr>
+<tr><td>On the stub seam (<code>RILL_TS_SEAM=stub</code>)</td><td>21 failing</td><td>the same 21, and 36 of the 46 new tests, which need the checker</td></tr>
+<tr><td>WASM parity of every module the tests run</td><td>117 modules</td><td>138 of 138 identical</td></tr>
+<tr><td>Modules of the base's tests, compiled again</td><td></td><td>117 of 117 byte-identical</td></tr>
+<tr><td>Narrowing checks in the test programs, before and after hoisting</td><td></td><td>148 to 135; a block-heavy sample 15 to 8</td></tr>
+</tbody>
+</table>
+<p>Every run test's expected output is Node 24's (<code>node --experimental-strip-types</code>), except the profile's documented differences: one absent value (<code>null === undefined</code>, <code>typeof null</code>, defaults for <code>null</code>) and checked narrowings (a failed <code>as</code>, <code>!</code>, lying predicate or unsound TypeScript narrowing traps).</p>
+</section>
+</article>

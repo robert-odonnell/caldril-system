@@ -1,0 +1,22 @@
+// M2: the a2 shape (a child-built STRING written to a binding of a NON-root parent) through a mailbox.
+// The received bytes are allocated in the receiver's current store, so the decoded string is the
+// parent's own and the store into the parent's cell is legal.
+using Std;
+class Cell { mut s: string; }
+async fn child(s0: string, update: Cap<Mailbox>) -> i32 {
+  let local = new Cell(); local.s = s0;          // copy-in (handle to a parent string: readable)
+  local.s = local.s.concat("x"); local.s = local.s.concat("y");
+  Port.send(update, @string_to_bytes_utf8(local.s));
+  return 0;
+}
+async fn parent() -> i32 {
+  let x = new Cell(); x.s = "a";                 // lives in parent()'s fiber store, not root
+  let inbox = Port.create(1);
+  await child(x.s, Port.attenuate(inbox, Rights.send()));
+  let m = Port.tryReceive(inbox);
+  if (m != null) { x.s = @string_from_bytes_utf8(m!); }
+  Port.close(inbox);
+  Console.println(x.s);
+  return 0;
+}
+fn main() -> i32 { return parent().get(); }

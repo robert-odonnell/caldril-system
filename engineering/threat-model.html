@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Threat model: what a hostile module can and cannot do</title>
+<article id="BPENMD90JZ" data-kind="log">
+<h1>Threat model: what a hostile module can and cannot do</h1>
+<p>Status: the document is <strong>Settled</strong> (the owner's D14, 2026-11-30: a threat model in caldril-system).
+Its claims are facts about the code at the date and commit below, each with its evidence.
+The residual risks and the work in section 8 are <strong>Proposed</strong>: the owner decides them.
+It is a living document: a change to the loader, verifier, budgets, grants, natives or the Host ABI that changes a row here changes the row in the same commit.
+Date: 2026-11-30.
+Basis: caldril-system <code>main</code> at <code>6267d73e</code>; measurements on toolchain <code>5492b3a0</code>.</p>
+<section id="TZWTGRNV2P" data-kind="section">
+<h2>1. The boundary</h2>
+<ul>
+<li><strong>Untrusted:</strong> every module's bytes, and every set of modules offered as a program.
+A module may be compiled by a hostile compiler or written by hand.
+Nothing in it is believed until the loader and verifier accept it (VM-LOAD-019(1)).
+Whatever a guest program computes is untrusted output: its result, its trap text, its messages and its service requests.</li>
+<li><strong>Trusted:</strong> the host (the embedder and its configuration of grants, budgets, services and natives), the host's native libraries and service callbacks, the VM library itself and the machine it runs on.
+A defect in trusted code is out of this model's reach and is a process fault.</li>
+<li><strong>The privilege unit is the isolate,</strong> not the module.
+Within one isolate, all admitted bytecode shares the whole of that isolate's authority: "bytecode that moves scalar bits through a generic-ABI or transport slot into a capability slot may name any live binding of its own isolate" (VM-CAP-002(4)).
+A host that wants two pieces of code to hold different authority runs them in different isolates or different machines.</li>
+<li><strong>The compilers are not the boundary.</strong>
+They run in the build, not at load, and a module does not have to come from them.
+The compiler handles untrusted source in a separate build sandbox with resource limits.</li>
+</ul>
+<section id="P7ZX8RGFDT" data-kind="section">
+<h3>The assets</h3>
+<p>The host process's memory and everything in it; the host's authority (files, network, clock, other services), reachable only through what the host registers and grants; other isolates and other machines in the process; the host's CPU time and memory; and the integrity of a run's result, including its determinism, which is what makes a recorded decision or a generated model reproducible.</p>
+</section>
+</section>
+<section id="SN7ZZT9T47" data-kind="section">
+<h2>2. The ranked threats</h2>
+<p>Ranked by what is reachable today from a module the host accepted, and how much it costs the products.
+"From source" means a program a Caldril or TypeScript compiler accepts can do it, not only a hand-built module.</p>
+<table>
+<thead>
+<tr><th align="right">Rank</th><th>Threat</th><th>Reachable?</th><th>What stops it</th><th>Gap</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">1</td><td><strong>Crash the host process</strong></td><td><strong>Yes, from source, on <code>main</code> before <code>5aeff57a</code>; through <code>@promote</code> until W1 (branch <code>vmline</code>) is merged.</strong> <code>@hash_builtin</code> or <code>@equals_builtin</code> of a deep record chain overflows the native stack: SIGSEGV at 150,000 deep on an 8 MiB stack, and at 20,000 deep on a 1 MiB stack under a 1 MiB heap (C0 record, F1). The <code>surface</code> stream's <code>5aeff57a</code> (merged) gives both their own walk stack. <code>@promote</code> of a 100,000-record chain crashes <code>main</code> (its report; C0 record, F1b), and so does <code>@format_builtin</code> of a hand-built chain of a million boxes. W1 gives both their own walk (INTRINSIC-007(5)); relocation, the collector's mark and the bootstrap transfer already kept their own stacks.</td><td>Until W1 is merged, nothing on that path. Elsewhere: every Host ABI verb is guarded so no C++ exception leaves it (<code>guarded</code>, <code>caldril_host.cpp:241</code>); recursion in the loader is bounded (VM-LOAD-019(1); depth 512); the only intended abort is an accounting invariant (<code>allocation_budget.h:29-34</code>).</td><td>Merge <code>5aeff57a</code>; the same walk for promotion (<code>promotion.cpp</code>, recursive over the object graph) and relocation; an audit of every other native recursion a guest can drive. The nightly fuzz campaign (W3) now looks for the rest: its first 30 minutes found no crash.</td></tr>
+<tr><td align="right">2</td><td><strong>Hang or starve the host</strong></td><td><strong>Yes, inside one instruction.</strong> A worst-case <code>index_of</code> takes about 10 ms for one counted instruction under a 1 MiB heap; 20,000 calls on a 32 MiB string took 21.6 s for 400,412 instructions (assessment 1a, item 2). <code>GcCollect</code> (14) runs a full collection for one instruction; <code>STRING_CONST</code> copies its constant every time (C0 record, F3, F4).</td><td>The stepped drive bounds instructions and returns to the host between steps (HOST-STEP-001 to 004); destroying a machine runs no guest code. The blocking run cannot stop a guest that loops in <code>finally</code> or waits on its own mailbox, and <code>Caldril.Hosting</code> offers only the blocking run (assessment 1a, item 1).</td><td>C0 (charges the work), the linear <code>index_of</code> and the stepped drive in .NET (<code>surface</code> stream). Until C0, a host's wall-clock deadline can be overrun by one instruction's work.</td></tr>
+<tr><td align="right">3</td><td><strong>Exhaust host memory</strong></td><td><strong>Bounded, but loosely.</strong> The heap budget counts logical bytes, not resident memory, module images or allocator overhead (assessment 1a, item 10). Trap text grows with call depth, to about 150,000 characters at full depth, and a pending trap message is copied out of the heap budget (<code>trap_intrinsics.h:27</code>).</td><td>Nine budget limits: depth, heap, one allocation, live allocations, native calls, isolates, fibers, queue, in-flight requests (<code>caldril_host.h:351-372</code>); a child's heap quota is reserved at spawn.</td><td><code>Caldril.Hosting</code> carries 5 of the 9 and leaves four unlimited by default (<code>surface</code>). No module size cap in the Host ABI (loader-hardening follow-up 3): the host caps it. Hosts discard or cap guest text.</td></tr>
+<tr><td align="right">4</td><td><strong>Break determinism</strong></td><td><strong>In defined places.</strong> A program with no world service is a pure function of its modules and input, and native and WebAssembly runs are bit-identical. Not identical: where a limit trips near its edge; timing with the clock granted; unsynchronized interleavings (HOST-STEP-003(5)). A native stack overflow (rank 1) crashes a native host where the WebAssembly build would trap its instance (by reasoning; not run): the one known path to different outcomes from one module.</td><td>fdlibm-derived math, no FP contraction, a single-threaded step-ordered scheduler, deny-by-default clock.</td><td>W1. The replay record and boundary transcript are unwritten.</td></tr>
+<tr><td align="right">5</td><td><strong>Corrupt memory at the VM-to-C++ boundary</strong></td><td><strong>No evidence of it.</strong> The loader fuzzer ran about 290,000 cases, 133,000 of them under AddressSanitizer and UndefinedBehaviorSanitizer, and found no memory-safety failure reachable from a module file (<code>vm-loader-hardening.html</code>). The interpreter-directed mutator (W3) changes code only, so that its mutants verify and run: in the first 30-minute campaign under both sanitizers (2026-12-02) 13,694 of its 13,738 mutants verified and 13,478 executed a changed instruction, beside 137,681 loader mutants. It found no memory-safety failure; it found one way for a verified module to end a step with <code>RILL_E_INTERNAL</code> instead of a trap (a record walk read past a record's slots through a bounds-checked read), now a trap. 8,077 loader cases and 150 interpreter cases run in every check-in.</td><td>Handles carry a tag, a 20-bit slot and a 9-bit generation, checked on every use (VM-VAL-003); field and indirect accesses re-check their slot's storage against the object's own class at run time (VM-VAL-009); addresses are bounded and generation-tagged (VM-GC-008). VM-VER-014(7): memory safety and isolation rest on these run-time checks, not on the verifier's type agreements.</td><td>The campaign is nightly, not continuous, and its interpreter mutants reach 95 of 127 opcodes (no f32 arithmetic, few i64 operations, no natives); intrinsic operand kinds are checked by the handlers at run time, not at load (D4 adds the load check); no differential check between the C++ and C# verifiers.</td></tr>
+<tr><td align="right">6</td><td><strong>Reach authority it was not given</strong> (files, network, clock, other services, natives)</td><td><strong>No.</strong> The VM has no direct world intrinsic: console, file, clock and argument access were retired for capability-gated service requests (INTRINSIC-002(4)); a print without a console grant traps <code>GrantMissing</code> (measured, assessment 1a, item 6). The VM has no network at all: a host offers one only as a service or native it registers.</td><td>Deny by default; grants per isolate; a spawn's grants are contained by the spawner's; natives are declared, bound and checked against grants before any code runs, and refused at load if not granted (VM-NATIVE-001); a child isolate calls a native only under an explicit, non-widening native grant in its spawn manifest, and each isolate gets its own library instance (VM-NATIVE-004(1)).</td><td>A native declared without a required right is ambient (the host's choice). Four intrinsics needed a grant their declarations did not state (ids 1, 4, 5, 33; <a href="intrinsic-table-design.html">intrinsic-table-design.html</a> section 6); on <code>vmline</code> the table declares each, the dispatch checks it and the Prelude states it (INTRINSIC-004(3)). No revocation.</td></tr>
+<tr><td align="right">7</td><td><strong>Reach another isolate or machine</strong></td><td><strong>No.</strong></td><td>Capabilities resolve only against the executing isolate's table; bits carried elsewhere name nothing (VM-CAP-002(2)); isolates share no heap; messages are copied and capabilities re-minted on delivery; a host object in a message traps <code>InvalidTransfer</code> (VM-NATIVE-004(2)). Machines share nothing; the process-wide isolate registry has no caller (<code>registry.cpp:255</code>).</td><td>No written rule yet for separate machines on separate threads (the <code>surface</code> stream writes it).</td></tr>
+<tr><td align="right">8</td><td><strong>Pass as another module</strong></td><td><strong>Partly.</strong> Each module pins its direct imports by SHA-256 and the loader refuses a stale, torn or surplus set (VM-LOAD-012). The entry module is pinned by nothing, there is no signature, and verification is not integrity: 3,540 of 13,505 single-byte changes to <code>Prelude.rmod</code> still load (<code>vm-loader-hardening.html</code>).</td><td>The host's own digest of the entry.</td><td>Signatures, an entry pin, the digest query (<code>surface</code>), contract digests for natives.</td></tr>
+<tr><td align="right">9</td><td><strong>Mislead the host through its output</strong></td><td><strong>Yes, by design.</strong> A guest chooses its trap text, its result and the bytes of its service requests.</td><td>The exit record and trap codes are a closed set (VM-TRAP-001: 31 codes and None); the typed result is read by kind.</td><td>Hosts validate every value read from a guest (<code>Caldril.Hosting</code>'s string reader repairs invalid UTF-8 rather than refusing it). Fixed trap text (<code>surface</code>).</td></tr>
+</tbody>
+</table>
+</section>
+<section id="D20W8N5PNB" data-kind="section">
+<h2>3. What a hand-built module can do</h2>
+<p>Each item is something no compiler need produce, but a module the verifier accepts may do.</p>
+<ol>
+<li><strong>Name any live capability of its own isolate</strong> from scalar bits (VM-CAP-002(4)).
+It gains no authority its isolate does not hold.</li>
+<li><strong>Narrow a reference falsely</strong> where the loader cannot see the compiler's proof (VM-VER-014(3)): the run-time checks then trap at the use (<code>TypeMismatch</code>, <code>InvalidHandle</code>).</li>
+<li><strong>Store an element of the wrong class in an array</strong> (<code>ArrSet</code> does not check the stored class; it traps where the element is used; assessment 1a, item 9).</li>
+<li><strong>Give an intrinsic an operand of the wrong kind:</strong> the verifier checks only the argument count and five special cases (<code>verifier.cpp:644-685</code>); the handler traps at run time.</li>
+<li><strong>Call <code>GcCollect</code> and other live intrinsics no compiler emits</strong> (18 live ids appear in no measured program; assessment section 2).</li>
+<li><strong>Do a great deal of work per counted instruction</strong> (rank 2), until C0.</li>
+<li><strong>Drive native recursion to a crash</strong> through promotion (rank 1), as source can, and through formatting a chain of boxes, until W1 is merged.</li>
+<li><strong>Use every budget it is given,</strong> and trap <code>BudgetExhausted</code> at the limit.</li>
+<li><strong>Write any trap text and any result,</strong> which the host reads as data.</li>
+<li><strong>Load slowly,</strong> within the loader's work allowance of 16,777,216 units, with a size only the host bounds; and spend some work without the allowance's charge in the readers the review named (<code>fieldTypeOf</code>, the custom-section and token readers).</li>
+</ol>
+</section>
+<section id="7B1DM00NNK" data-kind="section">
+<h2>4. What a hand-built module cannot do</h2>
+<p>Each with the rule and the evidence that holds it.</p>
+<table>
+<thead>
+<tr><th>It cannot</th><th>Because</th><th>Evidence</th></tr>
+</thead>
+<tbody>
+<tr><td>read or write memory outside the VM's heap and its own frames</td><td>handles are tagged, slotted and generation-checked; fields and indirect accesses re-check their storage; addresses are bounded</td><td>VM-VAL-003, VM-VAL-009, VM-GC-008; the loader fuzzer and the interpreter-directed mutator under the sanitizers (rank 5)</td></tr>
+<tr><td>run code the verifier did not check</td><td>branch, resume and handler targets must start an instruction</td><td>VM-VER-010(4); finding 3 of the hardening review</td></tr>
+<tr><td>call a retired intrinsic</td><td>the VM's verifier refuses it</td><td>INTRINSIC-002(5); <code>vm_verifier_tests</code> ("rejects calls to retired intrinsic identities")</td></tr>
+<tr><td>reach a world service, a native or a spawn without its grant</td><td>grants are per isolate and checked at the call (services, spawn) or at load (natives)</td><td>VM-CAP-001 to 006, VM-NATIVE-001; the measured <code>GrantMissing</code></td></tr>
+<tr><td>use another isolate's capability, or forge one into another isolate</td><td>a capability resolves only in its own table</td><td>VM-CAP-002(2)</td></tr>
+<tr><td>call a native from a child isolate without a grant for its library, or with rights its spawner lacked</td><td>a child's native grants come only from its spawn manifest, contained by the spawner's; <code>CALL_NATIVE</code> checks the grant and its rights</td><td>VM-NATIVE-004(1); <code>native_interface_tests</code>, <code>native-isolates-wasm.test.mjs</code></td></tr>
+<tr><td>catch a hard trap, or outlive its budget</td><td>hard traps bypass every handler and end the run; heap, allocation and depth limits are traps the guest cannot catch</td><td>VM-TRAP-002, VM-TRAP-011</td></tr>
+<tr><td>re-enter the host or call back into itself through a native</td><td>the Host ABI has no verb that calls a guest function after start</td><td><code>caldril_host.h</code></td></tr>
+<tr><td>keep running after the host destroys its machine</td><td>destruction runs no guest code</td><td>HOST-STEP-004</td></tr>
+<tr><td>make the loader crash, loop or allocate without bound</td><td>VM-LOAD-019 and the review's eleven fixes</td><td><code>vm-loader-hardening.html</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="ZDF2M97P3N" data-kind="section">
+<h2>5. The surfaces, one by one</h2>
+<p><strong>The reader and loader</strong> (<code>module_format.cpp</code>, <code>module_image.cpp</code>; <code>loadProgram</code> is one 5,200-line function).
+The hostile-input surface.
+Strict and fuzzed; counts are checked against remaining bytes; recursion bounded; the work allowance pays for what grows faster.
+Open: no module size cap; no work accounting in the reader; the review's spot-checked readers.</p>
+<p><strong>The verifier</strong> (<code>verifier.cpp</code>, <code>verifier_producers.cpp</code>, <code>register_moves.cpp</code>; VM-VER-001 to 020).
+Structural, with exact types where a module carries them, and a second exact-type pass after linking (VM-VER-014, 016, 017).
+It is not what memory safety rests on (VM-VER-014(7)).
+Open: intrinsic operand kinds (D4); the C# verifier lacks VM-VER-010(4) and the retired refusal (<code>BytecodeVerifier.cs:1354-1388</code>), so the two disagree; no differential check.</p>
+<p><strong>The run-time checks.</strong>
+Every handle resolution, field access, call-site signature (VM-VER-019 at load, and at the call), and capability resolution.
+These are the guarantee.</p>
+<p><strong>Grants and capabilities</strong> (<code>grants.h</code>, <code>isolate/authority_table.cpp</code>, <code>isolate/spawn_manifest.cpp</code>; VM-CAP-001 to 008).
+Deny by default, per isolate, contained at spawn, re-minted on delivery.
+Open: the isolate is the privilege unit; no revocation; grant text drift in four intrinsics.</p>
+<p><strong>Budgets and metering</strong> (<code>isolate/budget.h</code>, <code>allocation_budget.h</code>; HOST-STEP).
+Nine limits and an exact instruction count.
+Open: intrinsic work is uncharged (C0); four .NET defaults are unlimited; the heap budget is logical bytes; a collection is due by allocation count, not bytes, so a program that makes large short-lived allocations can trip the heap budget with little live (C0 record, F7).</p>
+<p><strong>Natives and the Host ABI</strong> (<code>caldril_host.cpp</code>, <code>natives.cpp</code>; VM-NATIVE, CONTRACT-HOST).
+The ABI hands out no guest memory outside its debugging verbs; a host that runs untrusted code does not enable those, nor the trace hook.
+Natives are trusted host code: a defect in one, or a managed exception escaping a .NET callback, is a process fault.
+The host validates everything a native reads from the guest.
+<code>RILL_VM_PROFILE</code> changes an embedded library's stderr output, and <code>Caldril.Hosting</code> honours <code>RILL_HOST_DIR</code>, two environment switches a host must neutralise (assessment 1a, finding 3).</p>
+<p><strong>Isolation.</strong>
+Shared-nothing isolates with their own heap, collector, fibers and authority; a machine per invocation for natives (a child cannot call them).
+Process isolation is the only containment for ranks 1 and 5.</p>
+<p><strong>Determinism.</strong>
+Section 2, rank 4.</p>
+</section>
+<section id="EGZEN3HW5Q" data-kind="section">
+<h2>6. Evidence register</h2>
+<table>
+<thead>
+<tr><th>Evidence</th><th>What it shows</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td>Loader and verifier fuzzer: 290,000 cases, 133,000 sanitized; 8,077 per check-in (CTest <code>loader-fuzz</code>)</td><td>rank 5, loader half</td><td><code>components/caldril-vm/tests/fuzz/loader_fuzz.cpp</code>; <code>vm-loader-hardening.html</code></td></tr>
+<tr><td>Interpreter-directed mutator (W3): code-only mutants guided by the seed's frame tables and its own run; 150 per check-in (CTest <code>interp-fuzz</code>: 150 verified, 147 executed a changed instruction, 76 of 127 opcodes)</td><td>rank 5, interpreter half</td><td><code>components/caldril-vm/tests/fuzz/loader_fuzz.cpp</code> (<code>--mutator interp</code>); <code>vm-loader-hardening.html</code>, The interpreter-directed mutator and the nightly campaign</td></tr>
+<tr><td>The nightly campaign's first run, 2026-12-02, 30 minutes, ASan and UBSan with libstdc++ assertions, seed 20261202: loader mutator 137,681 cases, 16,314 verified, 11,951 ran; interpreter mutator 13,738 cases, 13,694 verified, 13,694 ran, 13,478 executed a changed instruction, 95 of 127 opcodes. No crash, sanitizer report, hang or leak. One defect by two paths (loader iteration 9341, interpreter iteration 6062): <code>@hash_builtin</code> and <code>@equals_builtin</code> read past a record's slots and the step returned <code>RILL_E_INTERNAL</code>; fixed to trap <code>InvalidHandle</code>, both mutants kept as CTest <code>fuzz-regressions</code></td><td>rank 5; rank 1 (no crash found)</td><td><code>rl run vm.fuzz-campaign</code>; <code>/work/caldril/verify-reports/fuzz/2026-12-02</code>; <code>components/caldril-vm/tests/fuzz/regressions</code></td></tr>
+<tr><td>Sanitizer build <code>linux-gcc-asan</code>: every CTest suite under ASan and UBSan</td><td>rank 5</td><td><code>components/caldril-vm/CMakePresets.json</code></td></tr>
+<tr><td>Array stores and virtual receivers (VM-VER-014(7)), handles (VM-VAL-003), field storage (VM-VAL-009) and capabilities (VM-CAP-002), each with its conformance evidence</td><td>rank 5</td><td><code>spec/50-virtual-machine/06-bytecode-verification.html</code></td></tr>
+<tr><td><code>GrantMissing</code> without <code>--allow console:write</code></td><td>rank 6</td><td>assessment 1a, item 6</td></tr>
+<tr><td>native = WASM: 951 of 951 kept modules identical</td><td>rank 4</td><td><code>vm-loader-hardening.html</code>; assessment 1a, item 8</td></tr>
+<tr><td>The record-equality crash: SIGSEGV at 150,000 deep (8 MiB stack) and 20,000 (1 MiB stack, 1 MiB heap); the promotion crash at 100,000</td><td>rank 1</td><td>C0 record, F1 and F1b; the <code>surface</code> stream's <code>5aeff57a</code></td></tr>
+<tr><td><code>index_of</code>: 10 ms a call, 390 µs per counted instruction</td><td>rank 2</td><td>assessment 1a, item 2 and section 8, fix 3</td></tr>
+</tbody>
+</table>
+</section>
+<section id="22NJ802BJK" data-kind="section">
+<h2>7. Residual risks and the work that closes them (Settled as recommended, 2026-11-30)</h2>
+<table>
+<thead>
+<tr><th>#</th><th>Work</th><th>Closes</th><th>Owner of the work</th></tr>
+</thead>
+<tbody>
+<tr><td>W1</td><td>Merge <code>5aeff57a</code> (record equality and hashing without native recursion); give promotion and relocation the same walk; audit every other guest-driven native recursion. Done on <code>vmline</code> (INTRINSIC-007(5)): promotion and <code>@format_builtin</code> walk with their own stacks; relocation already did; the audit found no other guest-driven recursion outside the loader, which is bounded</td><td>rank 1, rank 4's crash path</td><td><code>vmline</code> (VM)</td></tr>
+<tr><td>W2</td><td>C0 after D4, including F14 call and fiber-spawn frame charges, aggregate copies and return-buffer scan visits, and the frame-slot load limit. Native and WebAssembly agree on charged units and the exhaustion boundary. Implemented under OPCODE-006 and VM-LOAD-019(5).</td><td>rank 2</td><td>C0 metering</td></tr>
+<tr><td>W3</td><td>A standing fuzz campaign under the sanitizers, nightly, including an interpreter-directed mutator (valid modules with mutated code bodies). Built 2026-12-02 (branch <code>w3-fuzz</code>): <code>rl run vm.fuzz-campaign</code> runs the loader mutator and the interpreter-directed mutator side by side for 75 minutes under ASan, UBSan and libstdc++ assertions, restarts after a crash or hang, minimises each finding and saves it with its replay command, and prints one summary line; it runs nightly Mon–Sat at 02:15 UTC under the heavy-run lock (crontab, reports in <code>/work/caldril/verify-reports/fuzz/</code>). Open follow-ups: the exception audit of the defect's class (guest-reachable C++ throws in <code>natives.cpp</code>, <code>spawn_manifest.cpp</code>, <code>bootstrap_transfer.cpp</code> and <code>bad_alloc</code> must trap, including the <a href="#J7RCNV07MP">registry teardown probe</a>); 32 opcodes the mutator never reaches (f32, most i64, native calls); only entry modules are mutated; minimisation time is not bounded by the campaign limit. Its first 30 minutes: 13,694 of 13,738 interpreter mutants verified and 13,478 executed a changed instruction (beside 137,681 loader mutants); one defect found and fixed (section 6).</td><td>rank 5</td><td>VM</td></tr>
+<tr><td>W4</td><td>A differential check between the C++ and C# verifiers over the fuzzer's mutants; the C# verifier gains VM-VER-010(4) and the retired refusal (the retired refusal is done on <code>vmline</code>, INTRINSIC-002(5))</td><td>rank 5</td><td>VM and compiler</td></tr>
+<tr><td>W5</td><td>Intrinsic operand kinds checked at load (D4)</td><td>rank 5, item 4 of section 3</td><td>D4</td></tr>
+<tr><td>W6</td><td>A module size cap in the Host ABI, and work accounting in the reader</td><td>rank 3, item 10 of section 3</td><td>Host ABI</td></tr>
+<tr><td>W7</td><td>Signatures, an entry pin, native contract digests</td><td>rank 8</td><td>v7 and D11</td></tr>
+<tr><td>W8</td><td><code>Caldril.Hosting</code>: the stepped drive, all nine budgets with safe defaults, fixed trap text, the thread rule</td><td>ranks 2, 3, 7, 9</td><td><code>surface</code></td></tr>
+<tr><td>W9</td><td>Bound the TypeScript compiler against hostile source</td><td>the build</td><td>compiler</td></tr>
+</tbody>
+</table>
+<section id="J7RCNV07MP" data-kind="section">
+<h3>W3 exception audit follow-up</h3>
+<p>On Linux x86-64, allocation failure while <code>IsolateRegistry::shutdown()</code> copies the isolate map from <code>~RegisteredExecutionIsolate</code> reaches <code>std::terminate</code>.
+This pre-existing teardown path also runs when a private initialization probe exhausts its work allowance.
+The <a href="../components/caldril-vm/tests/abi/preparation_failure_probe.cpp">allocation probe</a> reproduced termination on allocation 1 (104 bytes) and 2 (32 bytes) after exhaustion.
+The probe's terminate handler exits with status 3. Ordinal 0 counts allocations without injecting failure, and ordinal 3 checks that the work-limit diagnostic can be reported without a third allocation on this path.</p>
+<p>With the native development build in <code>bin/</code>, run the following from the repository root.</p>
+<pre><code data-lang="bash">mkdir -p .scratch/w3-preparation
+bin/caldril-compile compile components/caldril-vm/tests/portable/proofs/preparation_work.rproj \
+  --output .scratch/w3-preparation/preparation_work.rmod
+g++-15 -std=c++20 -rdynamic -Icomponents/caldril-vm/include components/caldril-vm/tests/abi/preparation_failure_probe.cpp \
+  -Lbin -lcaldril_host -ldl -Wl,-rpath,"$PWD/bin" -o .scratch/w3-preparation/preparation_failure_probe
+for ordinal in 0 1 2 3; do
+  .scratch/w3-preparation/preparation_failure_probe "$ordinal" \
+    .scratch/w3-preparation/preparation_work.rmod bin/std
+done</code></pre>
+</section>
+</section>
+</article>

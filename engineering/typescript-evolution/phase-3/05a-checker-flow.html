@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the checker's control-flow analysis (wave 2, stream 1)</title>
+<article id="5TBRWMK8EV" data-kind="log">
+<h1>Phase 3: the checker's control-flow analysis (wave 2, stream 1)</h1>
+<p>History: the design note of wave 2, stream 1. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 1 of the checker port (<a href="05-checker-port.html">05</a>) gave every reference its declared type.
+This stream translates upstream's control-flow analysis, <code>tsc/internal/checker/flow.go</code> at <code>502a981</code>, over the binder's flow nodes (<a href="06-binder-flow-and-namespaces.html">06</a>).
+Branch <code>ts-phase3-w2-flow</code>, from <code>ts-phase3</code> at <code>b9e6b7a</code>.
+Date: 2026-11-26.</p>
+<section id="TENDV2XWP4" data-kind="section">
+<h2>1. What is ported</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Upstream</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Checking/Checker.Flow.cs</code></td><td><code>flow.go</code> (all of it), <code>types.go</code></td><td>The flow walk and every narrowing, listed below</td></tr>
+<tr><td><code>Checking/Checker.Narrowing.cs</code></td><td><code>checker.go</code>, <code>utilities.go</code>, <code>ast/utilities.go</code></td><td>getNarrowedTypeOfSymbol, isThisPropertyAccessInConstructor, inferred type predicates, destructuring flow, isUniformUnionType, isParameterOrMutableLocalVariable, and flow.go's two messages</td></tr>
+<tr><td><code>Checking/Relater.FlowHelpers.cs</code></td><td><code>relater.go</code> (part)</td><td>areTypesComparable, isDiscriminantProperty, isTypeSubsetOf</td></tr>
+<tr><td><code>tests/.../Checking/FlowNarrowingTests.cs</code></td><td>ours</td><td>24 small programs, one per guard or flow feature, with upstream's types</td></tr>
+</tbody>
+</table>
+<p><code>Checker.Flow.cs</code> translates the functions of <code>flow.go</code> in upstream's order.
+Two come from wave 1's translation in <code>Checker.Seams.cs</code> and are used from there: getTypeOfInitializer, and getPropertyNameForKnownSymbolName, which is the iteration stream's. So does the typeof facts table.</p>
+<ul>
+<li><strong>The walk.</strong> getFlowTypeOfReference and getTypeAtFlowNode, over assignments, calls, conditions, switch clauses, branch labels, loop labels, array mutations and reduce labels.
+It has the shared-node cache, the loop cache and stack, and the 2000-deep limit, which disables analysis and reports TS2563.
+The flow state free list is kept.</li>
+<li><strong>Narrowing.</strong>
+<ul>
+<li>typeof, including <code>switch (typeof x)</code>;</li>
+<li>instanceof, including <code>[Symbol.hasInstance]</code> predicates;</li>
+<li><code>in</code>, including <code>#x in obj</code>;</li>
+<li><code>==</code>, <code>===</code>, <code>!=</code> and <code>!==</code> against literals, null and undefined;</li>
+<li>truthiness, and comparison with <code>true</code> and <code>false</code>;</li>
+<li>discriminant properties, and their aliases (<code>const k = obj.kind</code>, <code>const { kind } = obj</code>);</li>
+<li><code>x.constructor === C</code>;</li>
+<li>type predicates and assertion calls (effects signatures, getTypeOfDottedName);</li>
+<li>optional chains and their containment;</li>
+<li><code>switch</code> on a value, on <code>typeof</code> and on <code>true</code>, with exhaustiveness;</li>
+<li>aliased conditions, up to five levels deep.</li>
+</ul>
+</li>
+<li><strong>Evolving arrays and auto types.</strong>
+<code>let x;</code> and <code>let a = [];</code>, finalized at the end of the walk, with <code>x.push</code>, <code>x.unshift</code>, <code>x.length</code> and <code>x[n] = v</code> seeing <code>any[]</code>.</li>
+<li><strong>Assignments.</strong>
+Initial and assigned types through destructuring, for-in and for-of, and assignment reduction of declared unions.</li>
+<li><strong>Reachability and assignment marking.</strong>
+<ul>
+<li>isReachableFlowNode and isPostSuperFlowNode;</li>
+<li>isSymbolAssigned, isSymbolAssignedDefinitely and isPastLastAssignment, through markNodeAssignments;</li>
+<li>isConstantReference.</li>
+</ul>
+</li>
+<li><strong>Class members.</strong>
+The flow types of unannotated properties in constructors and static blocks (getFlowTypeInConstructor, getFlowTypeInStaticBlocks).</li>
+</ul>
+<p>The seams were replaced in place.
+Section 4 lists each edit to a file this stream does not own.</p>
+</section>
+<section id="WHT0GEA9KN" data-kind="section">
+<h2>2. Measurement</h2>
+<p><code>TypeBaselineTests</code>, before (<code>ts-phase3</code> at <code>b9e6b7a</code>) and after:</p>
+<table>
+<thead>
+<tr><th></th><th>Default sample (300)</th><th>All eligible (9,198)</th></tr>
+</thead>
+<tbody>
+<tr><td>Cases compared</td><td>277</td><td>8,640</td></tr>
+<tr><td>Fully matched, before</td><td>224</td><td>6,988</td></tr>
+<tr><td><strong>Fully matched, after</strong></td><td><strong>239</strong></td><td><strong>7,417</strong></td></tr>
+<tr><td>Lines matched, before</td><td>10,237 of 10,690 (95.8%)</td><td>433,445 of 467,511 (92.7%)</td></tr>
+<tr><td><strong>Lines matched, after</strong></td><td><strong>10,470 of 10,690 (97.9%)</strong></td><td><strong>452,697 of 467,511 (96.8%)</strong></td></tr>
+<tr><td>Time</td><td>5 s</td><td>105 s -&gt; 116 s</td></tr>
+</tbody>
+</table>
+<p>On every eligible case, 19,268 lines newly match and 16 newly differ.
+The categories wave 1 attributed to flow:</p>
+<table>
+<thead>
+<tr><th>Category</th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td>Baseline <code>any</code>, ours a type (mostly <code>largeControlFlowGraph.ts</code>)</td><td>10,446</td><td>2,358</td></tr>
+<tr><td>Auto-typed variable</td><td>4,047</td><td>8</td></tr>
+<tr><td>Union constituents</td><td>3,564</td><td>361</td></tr>
+<tr><td>Literal or widened</td><td>671</td><td>233</td></tr>
+<tr><td>Ours <code>any</code>, baseline a type</td><td>4,501</td><td>2,745</td></tr>
+</tbody>
+</table>
+<p>The floor rises to 97.5% of attempted lines on the default sample and 96.5% on every eligible case.
+It stays at 85% for slices and single cases.</p>
+<p><strong>What is left of the flow categories:</strong></p>
+<ul>
+<li><strong><code>largeControlFlowGraph.ts</code> (2,000 lines).</strong>
+Upstream writes its baseline after <code>checkSourceFile</code>.
+That check already hit the depth limit, and the limit is never reset at file level, so every reference prints as <code>any</code>.
+Our harness has no <code>checkSourceFile</code> yet, so the first 2,000 references still have their types.
+These lines match once stream 4 checks the file before the walk.</li>
+<li><strong>Auto-typed (8 lines).</strong>
+<code>for await</code> and generator element types, which are the iteration stream's.</li>
+</ul>
+<p><strong>The 16 lines that newly differ.</strong>
+Narrowing exposes wave 1 inaccuracies that the declared type used to hide:</p>
+<ul>
+<li><strong><code>unknownControlFlow.ts</code> (4).</strong>
+The comparable relation relates <code>T &amp; null</code> to <code>42</code>.</li>
+<li><strong><code>narrowingMutualSubtypes.ts</code> (4).</strong>
+Element access on <code>any[] | Record&lt;string, any&gt;[]</code> gives <code>Record&lt;string, any&gt;</code>, not <code>any</code>.</li>
+<li><strong><code>quickinfoTypeAtReturnPositionsInaccurate.ts</code> (7).</strong>
+<ul>
+<li>Inference gives <code>isNumClass(entry)</code> a non-generic parameter type, so the argument's constraint is substituted.</li>
+<li>A predicate narrows to one class.</li>
+</ul>
+</li>
+<li><strong><code>controlFlowTypeofObject.ts</code> (1).</strong>
+Subtype reduction keeps <code>object</code> beside <code>{}</code>, so the join of <code>unknown</code>'s narrowings is not recombined into <code>unknown</code>.</li>
+</ul>
+<p><strong>A printer finding.</strong>
+A union whose origin is an index type prints as <code>any</code>: the literal union of <code>keyof O</code>, where <code>O</code> is an alias of an object type.
+Narrowing now produces such unions where the declared alias used to be printed, as in <code>exhaustiveSwitchStatements1.ts</code>, where <code>k : keyof O</code> prints <code>any</code>.
+The same bug is behind wave 1's <code>key : keyof Thing</code> lines in <code>controlFlowComputedPropertyNames.ts</code>.
+It is the printer's, not the flow's.</p>
+</section>
+<section id="0MBJTZCW7E" data-kind="section">
+<h2>3. What is not done</h2>
+<ul>
+<li><strong>JavaScript.</strong>
+<ul>
+<li>Expando assignments in getTypeAtFlowAssignment and isConstructorDeclaredThisProperty answer only for JavaScript binding, which the binder does not do.
+The branch is not translated.</li>
+<li><code>IsInJSFile</code> reads <code>NodeFlags.JavaScriptFile</code>.</li>
+</ul>
+</li>
+<li><strong>Diagnostics.</strong>
+<ul>
+<li>flow.go's two messages are reported:
+<ul>
+<li>TS2563, the containing function or module body is too large;</li>
+<li>TS7008, a member implicitly has an auto type.</li>
+</ul>
+</li>
+<li>TS2563 is reported on the enclosing block, because diagnostics have no span.</li>
+<li>getExplicitTypeOfSymbol attaches no related information.</li>
+<li>checkIdentifier's diagnostics are left to stream 4:
+<ul>
+<li>TS2454, used before being assigned;</li>
+<li>TS7005 and TS7034, implicit <code>any</code> in some locations;</li>
+<li>the "cannot assign" errors.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Approximations inherited from wave 1:</strong>
+<ul>
+<li><strong><code>IsBlockScopedNameDeclaredBeforeUse</code>.</strong>
+It compares positions only; tryGetNameFromEntityNameExpression reads it.</li>
+<li><strong><code>GetPropertyNameForKnownSymbolName</code>.</strong>
+It returns null where upstream returns an unmatchable name.</li>
+<li><strong><code>GetKeyPropertyName</code> and <code>GetConstituentTypeForKeyType</code>.</strong>
+They are still the relater's stubs, so unions of 10 or more members are narrowed by filtering, not by the key map.</li>
+</ul>
+</li>
+<li><strong>The flow cache key.</strong>
+It is a string built in upstream's order, not an xxh3 hash.</li>
+</ul>
+</section>
+<section id="456XD8RK3M" data-kind="section">
+<h2>4. Interfaces and notes for the integrator</h2>
+<p><strong>What other streams call:</strong></p>
+<table>
+<thead>
+<tr><th>Member</th><th>Signature</th><th>Used by</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GetFlowTypeOfReference</code></td><td><code>(reference, declaredType)</code></td><td>The seam's signature, kept</td></tr>
+<tr><td><code>GetFlowTypeOfReferenceEx</code></td><td><code>(reference, declaredType, initialType, flowContainer, flowNode = null)</code></td><td>Existing four-argument callers compile unchanged</td></tr>
+<tr><td><code>IsReachableFlowNode</code></td><td><code>(FlowNode)</code></td><td>Stream 4: unreachable code, the missing-return checks, <code>FallthroughFlowNode</code></td></tr>
+<tr><td><code>IsPostSuperFlowNode</code></td><td><code>(FlowNode, noCacheCheck)</code></td><td>Stream 4: checkThisBeforeSuper</td></tr>
+<tr><td><code>GetEffectsSignature</code>, <code>GetTypeOfDottedName</code></td><td></td><td>Stream 4: the assertion-call diagnostics in checkCallExpression</td></tr>
+<tr><td><code>IsExhaustiveSwitchStatement</code>, <code>IsSymbolAssigned</code>, <code>IsPastLastAssignment</code>, <code>IsConstantReference</code></td><td></td><td>Stream 4</td></tr>
+</tbody>
+</table>
+<p><strong>What stream 4 must add, from upstream's checkBlock:</strong></p>
+<ul>
+<li>Save and restore <code>flowAnalysisDisabled</code> around a function or module block.</li>
+<li>Run checkSourceFile before the type walk, which <code>largeControlFlowGraph.ts</code> needs.</li>
+</ul>
+<p><strong>For the relater stream:</strong></p>
+<ul>
+<li>Drop <code>Relater.FlowHelpers.cs</code> in favour of the full relater.go.
+Its three members have upstream's names and signatures.</li>
+<li>The flow walk calls <code>GetKeyPropertyName</code>, <code>GetConstituentTypeForKeyType</code>, <code>IsTypeComparableTo</code>, <code>IsTypeStrictSubtypeOf</code> and <code>IsTypeDerivedFrom</code>.</li>
+</ul>
+<p><strong>Edits to shared files.</strong>
+Each is small and in place:</p>
+<table>
+<thead>
+<tr><th>File</th><th>Edit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Checker.Seams.cs</code></td><td>Removed the getFlowTypeOfReference stubs and wave 1's isConstantReference. hasContextualTypeWithNoGenericTypes now follows upstream: no check-mode condition, and binding patterns are skipped only for rest elements. Header updated.</td></tr>
+<tr><td><code>Checker.Expressions.cs</code></td><td>Removed the getNarrowedTypeOfSymbol and isThisPropertyAccessInConstructor stubs. <code>flowTypeCache</code> is nullable, and getTypeOfExpression caches by <code>flowInvocationCount</code>. checkExpressionCachedEx saves and clears the loop stack and type cache. checkIdentifier gained the flow-container extension, <code>isSpreadDestructuringAssignmentTarget</code>, upstream's isNeverInitialized and the evolving-array target test.</td></tr>
+<tr><td><code>Checker.Signatures.cs</code></td><td>functionHasImplicitReturn reads <code>EndFlowNode</code>; the syntactic approximation is deleted. getTypePredicateOfSignature has upstream's branch to getTypePredicateFromBody.</td></tr>
+<tr><td><code>Checker.TypeOfSymbol.cs</code></td><td>The constructor and static-block branch of the property type. The getFlowTypeOfDestructuring stub is removed.</td></tr>
+<tr><td><code>Checker.Calls.cs</code></td><td>getResolvedSignature does not cache while the flow loop stack is non-empty, and spread arguments are checked uncached inside a loop.</td></tr>
+<tr><td><code>THIRD-PARTY-NOTICES.md</code></td><td>Three rows.</td></tr>
+<tr><td><code>TypeBaselineTests.cs</code></td><td>The floor, and a report encoding that does not throw on a lone surrogate.</td></tr>
+</tbody>
+</table>
+<p><strong>Possible duplicate members:</strong></p>
+<ul>
+<li><strong>Other streams.</strong>
+<code>IsFunctionOrSourceFile</code>, <code>TryGetTextOfPropertyName</code>, <code>HasOnlyExpressionInitializer</code>, <code>IsMutableLocalVariableDeclaration</code>, <code>IsThisProperty</code> and <code>IndexOfNode</code> are private members of <code>Checker</code> here.
+A stream that adds the same name gets a compile error: keep one.</li>
+<li><strong><code>partial class Diagnostic</code>.</strong>
+The messages TS2563 and TS7008 are declared in a <code>partial class Diagnostic</code> in <code>Checker.Narrowing.cs</code>.
+Keep one copy if stream 4 adds them to <code>Diagnostics.cs</code>.</li>
+</ul>
+</section>
+</article>

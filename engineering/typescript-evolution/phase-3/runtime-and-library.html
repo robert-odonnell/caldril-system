@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>The TypeScript runtime and library</title>
+<article id="P2TCQ7FGE4" data-kind="log">
+<h1>The TypeScript runtime and library</h1>
+<p>To follow a call such as <code>text.slice(start, end)</code>, start with the declaration the checker sees, then find the binding selected by lowering.
+From there the call can reach an export of the compiled TypeScript library, a helper generated as IR, or a primitive in Std or the VM.
+The supported surface and its behavior are in <a href="03-profile.html#JEGDHA07HJ">profile §6</a>.</p>
+<section id="2BXBB6NYAC" data-kind="section">
+<h2>From declaration to implementation</h2>
+<p><code>lib.profile.d.ts</code> is the compiler's own set of ambient declarations.
+Its utility types include definitions adapted from Microsoft's Apache-2.0 <code>lib.es5.d.ts</code>.
+<code>ProfileLibrary</code> parses and binds that embedded file once per process and supplies it to the checker.
+Lowering recognizes built-ins by their declaration symbols, so a user's method called <code>slice</code> still goes to that user's implementation.
+For the built-in string method, the runtime binding names an exported function in <code>string.ts</code>.
+<a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Library/lib.profile.d.ts">Declarations</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Library/ProfileLibrary.cs">Library loader</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Library.cs">Lowering</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Runtime/RuntimeModule.cs">Export bindings</a></p>
+<table>
+<thead>
+<tr><th>Area</th><th>Where the executable code lives</th></tr>
+</thead>
+<tbody>
+<tr><td>Strings</td><td>The TypeScript implementation handles indexing, searching, slicing and replacement. It uses string primitives and imports Std operations such as UTF-8 decoding. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/string.ts">string.ts</a></td></tr>
+<tr><td>Shared classes</td><td>Error subclasses and the Map, Set and table entry layouts belong to one provider. Programs using those classes share their type identities. C# still builds IR for collection operations. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/errors.ts">Errors</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/collections.ts">Collection layouts</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Runtime/RuntimeLibrary.Collections.cs">Collection operations</a></td></tr>
+<tr><td>Numbers</td><td>Parsing and precision, exponential, fixed-point and radix formatting are TypeScript functions. The short default number-to-text path used by printing is an intrinsic of the VM. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/number.ts">number.ts</a> · <a href="../../../components/caldril-compiler/src/csharp/Caldril.Backend/Ir/IrCode.cs">Default conversion</a></td></tr>
+<tr><td>Throwing from the library</td><td>During bootstrap the checker binds the global error names to the provider's own classes. String and number functions can throw those errors directly. Remaining IR helpers can call the provider's <code>failRange</code> and <code>failType</code>. The consumer and provider use the same exception code and payload class. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/errors.ts">Error declarations and throw helpers</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Exceptions.cs">Exception lowering</a></td></tr>
+</tbody>
+</table>
+<p>The project also supplies math functions and the binding functions for generic callable values.
+For the migration from C# helpers to an RMOD, including what moved, the primitives each slice needed and its measurements, read note 34. <a href="../../../compiler/src/csharp/Caldril.TypeScript.Runtime/Library/Caldril.TypeScript.Runtime.rproj">Library manifest</a> · <a href="34-runtime-library-in-typescript.html">Slice-by-slice history</a></p>
+</section>
+<section id="7PJN8S8X1V" data-kind="section">
+<h2>Linking a program</h2>
+<p><code>rl run package.build</code> builds Std and uses the staged compiler to build <code>Caldril.TypeScript.Runtime.rmod</code> against it.
+Both live in the toolchain's <code>std/</code> directory beside <code>Prelude.rmod</code>.
+The runtime project itself compiles against Std without importing itself.
+When lowering selects an exported runtime helper, <code>RuntimeModule</code> checks its signature against the compiled contract.
+A program that uses the runtime gets an implicit, digest-pinned reference in its RMOD.
+<a href="../../../eng/build-linux.sh">Package build</a> · <a href="34-runtime-library-in-typescript.html">Runtime module</a></p>
+<p>For an explicit import, follow the <code>std-kmeans-clusters</code> corpus project.
+Its manifest lists <code>Std</code> under <code>references</code>.
+Its source imports <code>List</code> from <code>"Std/Std"</code>. For another Caldril library the manifest can name the provider's RMOD path.
+The frontend reads the compiled Caldril contract to construct checker declarations and lower calls to imported members.
+At execution the loader resolves those references against the provider modules.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/std-kmeans-clusters/StdKmeansClusters.rproj">Example manifest</a> · <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/std-kmeans-clusters/points.ts">Example source</a> · <a href="../../../compiler/src/csharp/Caldril.TypeScript.Frontend/Projects/RillModules.cs">Caldril contract reader</a> · <a href="03-profile.html#SWS892QFZ1">Profile §8.6</a></p>
+</section>
+</article>

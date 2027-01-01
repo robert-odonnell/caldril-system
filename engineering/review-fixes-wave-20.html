@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Wave 20 review fixes</title>
+<article id="MPPG03SQMY" data-kind="log">
+<h1>Wave 20 review fixes</h1>
+<section id="V8GQ2A4F3M" data-kind="section">
+<h2>TypeScript compiler stack limits</h2>
+<p>RDPG budgets open rules, trial parses and parser work.
+A left-associative binary chain closes each operand before wrapping it in the next expression.
+The TypeScript tree sink now computes each completed node's height from its children and applies the parser's 512-level budget.
+The AST adapter checks that budget again when it sets parents because a flat list of suffixes can turn into nested AST nodes.
+Width alone spends no depth.</p>
+<p>Shallow files can still describe deep graphs through aliases, inference, flow antecedents, base types or imports.
+The frontend uses Caldril's <code>RuntimeHelpers.EnsureSufficientExecutionStack</code> at recursive calls through these graphs, including calls through mappers and collection callbacks.
+The same probe covers syntax walks, binding, profile checks, lowering, type display and diagnostic-chain comparison and formatting.
+Structural types assembled from cached children carry their height so the 128-level structural type limit also applies before record comparison, hashing and emission.
+The compilation boundary reports the current stage after the stack unwinds, including when a comparer wrapped the resource exception.</p>
+</section>
+<section id="GA6ADKS19R" data-kind="section">
+<h2>Hosting tests in a clean checkout</h2>
+<p>Both verification scripts build the package before invoking the test script.
+The five native hosting cases load the compiler and host library from that checkout's <code>bin</code> directory.
+A standalone developer test run retains its existing package prerequisite and skip behavior.</p>
+</section>
+<section id="SXV2J9NKPR" data-kind="section">
+<h2>VM authority at the point of use</h2>
+<p>The capability core retired the direct clock read.
+Commit <code>fd88239a</code> restored its internal dispatch, which the scheduler test exercises directly under VM-FIBER-009.
+Its handler now checks the executing isolate's clock invocation right before reading the monotonic clock.
+The native test covers an empty grant set, delegation alone and invocation alone.</p>
+<p><code>TimeNowMs</code> is the sole retired ID with an intrinsic dispatch case.
+Console printing and world requests resolve a local binding and check the contract's operation right before dispatch.
+File open also checks the requested mode, and file operations check handle ownership.
+Sleep and spawn check their ambient invocation rights.
+Mailbox operations check local bindings and delegation rights, and native calls require a bound import and the root isolate.
+The native linker checks the machine's library grants before publishing the bindings.</p>
+<p>Isolate join and cancellation have a separate handle-provenance issue.
+Both accept a started isolate's ID in the shared execution registry.
+The registry deliberately supports passing handles between isolates, but these operations do not establish that a handle was issued or transferred to the caller.
+Changing that representation needs a decision about transfer and compatibility.
+A spawner-only check would reject legitimate transfers.</p>
+<p>The owner decided it on 2026-11-29 (note 14, item 84): an isolate handle is a capability in the holder's authority table, and join and cancellation resolve it there.</p>
+</section>
+</article>

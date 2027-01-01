@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the owner's decisions of 2026-11-26</title>
+<article id="WEP86E6FWZ" data-kind="log">
+<h1>Phase 3: the owner's decisions of 2026-11-26</h1>
+<p>The owner answered the open questions from waves 1 and 2 of the new compiler on 2026-11-26.
+The structural-types answers are written into the profile (<a href="03-profile.html">03</a>, section 3).
+The rest are recorded here.
+Each item that changes the VM, the spec or Caldril's shared code needs its own decision record before it is built, and is marked <strong>(record needed)</strong>.</p>
+<p><strong>Settled since.</strong>
+All are settled under the standing rule below, except where noted.</p>
+<ul>
+<li>Item 1: module-scoped error codes and the P-3 payload.
+<strong>Settled.</strong></li>
+<li>Its <code>@trap_raise</code> is a hard trap the frontend raises (item 26).
+<strong>Settled.</strong></li>
+<li>Item 2: a faulted task nobody joins fails the run.
+It builds on item 1's payload and raise-site rules.
+<strong>Settled.</strong></li>
+<li>Item 8: generic class bases.
+<strong>Settled.</strong></li>
+<li>E2 of the structural types: program-wide shape identities.
+<strong>Settled.</strong></li>
+<li>Item 31's first point: register moves are type-checked.
+<strong>Settled.</strong></li>
+<li>Item 31's points 3 and 4: string comparison is exactly -1, 0 or 1, and interface values compare by the object they address.
+<strong>Both settled.</strong>
+The second reverses Caldril behaviour as a better stance, at the owner's request in item 31.</li>
+<li>Item 32 (async scaling): indexed scheduling passes, root sets that read only fibers that can hold a root, and exited store ids reclaimed after a full collection.
+<strong>Settled.</strong>
+Widening store ids past 65,534 unfinished tasks is left to the owner.</li>
+<li>Item 33 and the wave-4 approvals (wave 5, <code>ts-phase3-w5-generics</code>): <code>instanceof</code> against any instantiation, a closed class over an instantiation, virtual generic methods and recursive shapes in <code>TYPES</code>.
+<strong>All settled.</strong>
+The narrowing to the exact instantiation needed no record (17-lowering-generics.html, section 9).</li>
+<li>Item 50: the budget struct refuses a size ending inside a field; ABI 2.1.
+<strong>Settled.</strong>
+Item 51 retires CONTRACT-NATIVES-007.
+Item 46 makes the closure test <code>Object.is_closure()</code>.</li>
+<li>Item 44 (struct values that trapped): a function's declared return type decides an aggregate return.
+<strong>Settled.</strong></li>
+<li>Item 45 (a child isolate's heap quota): stated in the child's manifest, an eighth of the spawner's configured heap by default (VM-CAP-008).
+<strong>Settled.</strong></li>
+<li>Item 49: a type-flow verifier, Transport untouched (VM-VER-015 to VM-VER-017).
+<strong>Settled.</strong></li>
+<li><code>Map</code> and <code>Set</code> are the runtime library's own tables, and <code>NaN</code> is one key (item 59).
+<strong>Both settled.</strong>
+Enums, statics and accessors needed no record (note 28).
+Static state (mutable static fields, static blocks, any <code>static readonly</code> initializer, and <code>this</code> and <code>super</code> in static members) is built in wave 7 as fields of the declaring file's module state, initialized by its module initializer in source order, as items 40 and 43 make module-level state (<a href="28-enums-statics-accessors.html">28</a>, section 7; profile section 9); it needed no record either, as it changes no VM, RMOD or spec.</li>
+<li>A stepped host could schedule fibers differently from an unbudgeted run, found by the wave 6 collections stream: the VM now keeps a fiber stopped by a spent step budget at the head of the queue (VM-FIBER-001(3)).
+<strong>Settled</strong> under the standing rule, as restoring determinism.</li>
+<li>Items 38 to 43 and 52 to 56 (modules, wave 6): module initialization and per-isolate module state, built in wave 6's stage 1, and TypeScript projects in <code>.rproj</code> manifests, built in wave 6's stage 2; the design is <a href="27-modules.html">27-modules.html</a>.
+<strong>Both settled.</strong>
+Item 56's TypeScript imports of Caldril modules were built in wave 6's stage 3. <strong>Settled.</strong></li>
+<li>Wave 7's sweep of the expression and statement refusals (<a href="30-gap-sweep-expressions-and-statements.html">30</a>) lifts the profile's "methods as values are refused for now" for a method read from an object: it is bound to that object.
+<strong>Settled</strong> under the standing rule.</li>
+<li>Exports between TypeScript projects (wave 7): a library's declarations in RMOD's <code>DECLARATIONS</code> section, its <code>EXPORTS</code> contract, and initialization across projects (<a href="27-modules.html">27-modules.html</a>, section 16).
+<strong>Settled.</strong></li>
+<li>Item 60: three stricter verifier checks, and the load-time return check (VM-VER-019, VM-VER-020, VM-EXEC-017, VM-VAL-009).
+<strong>Settled</strong>; item 64 makes its closure-call site signature mandatory, built in wave 8 (<code>ts-phase3-w8-safety</code>).</li>
+<li>The runtime library's TypeScript half (wave 8, <a href="34-runtime-library-in-typescript.html">34</a>): the module <code>Caldril.TypeScript.Runtime</code>, kept beside Std and referenced implicitly, with no import specifier (CMP-SOURCE-005(7)).
+<strong>Settled</strong> under the standing rule.</li>
+<li>Item 65 (function-type variance, identity preserved) (<code>VM-VER-017(3)</code>, <code>VM-EXEC-017(4)</code> to <code>(6)</code>, <code>VM-LAYOUT-010(5)</code>): a closure is callable through a function type that passes more arguments (dropped) or wants no result (discarded), and stays the same value.
+<strong>Settled</strong> under the standing rule.</li>
+<li>Wave 8's representations (<a href="35-type-representations.html">35</a>): generic interfaces and generic union aliases are one shape interface per declaration, amending the program-wide shape identities for the members declared with a type parameter.
+<strong>Settled</strong> under the standing rule.</li>
+<li>Wave 9's representations (<a href="39-type-representations-continued.html">39</a>): a generic interface's methods are carried alike in every instantiation, amending the previous item for method positions and for properties whose annotation contains a type parameter.
+<strong>Settled</strong> under the standing rule.
+<code>unknown</code>'s carrier and rule needed no record (profile section 11).</li>
+<li>Item 67 (the runtime library's string slice, wave 9, <a href="34-runtime-library-in-typescript.html">34</a>, section 14): a TypeScript string has the prelude's <code>String</code> methods, and <code>cut</code> (intrinsic 179) is added; <code>byte_length</code> and <code>byte_at</code> become methods too.
+<strong>Both settled</strong> under the standing rule.</li>
+<li>Isolate handle provenance (wave 20, owner item 84): an isolate handle is a capability, <code>Cap&lt;Supervision&gt;</code>, held in the caller's authority table; join and cancel resolve it there (VM-ISO-010).
+<strong>Settled</strong> by the owner.</li>
+<li>Generic functions as values (wave 11, <a href="42-generic-function-values.html">42</a>): a generic declaration, arrow or bound method can be stored, passed and called, keeping its identity, with each call stamped at the checker's type arguments through the VM's load-time specialization (RMOD-TEMPLATE-007).
+<strong>Settled</strong> under the standing rule.</li>
+</ul>
+<section id="0CPR60E6DH" data-kind="section">
+<h2>The owner's standing rule for this project</h2>
+<blockquote>
+<p>"anything changes required as a consequence for TypeScript this that doesnt generally compromise the safe by default stance or generally reverse caldril behaviour except anything already discussed (and others can be discussed) are automatically approved for this TypeScript project" (owner, 2026-11-26)</p>
+</blockquote>
+<p>A change the TypeScript project needs is approved without a separate decision by the owner when it meets both of these:</p>
+<ol>
+<li>it does not weaken Caldril's safe-by-default stance (CLAUDE.md);</li>
+<li>it does not reverse established Caldril behaviour, unless the owner has already discussed and agreed that reversal (as recorded in this note), or the new behaviour is generally a better stance than current Caldril: safer, more correct or more consistent.
+The owner added this the same day: "Also if something is generally a better stance over current caldril is automatically approved". A record that reverses Caldril behaviour on this ground says why the new stance is better.</li>
+</ol>
+<p>This covers VM, spec, RMOD, Std and shared-Core changes.
+A record settled under the rule says so, and states how it meets both conditions.
+A change that weakens safety goes to the owner.
+So does a reversal whose benefit is arguable, or one that would break existing Caldril programs without a migration.</p>
+</section>
+<section id="YGD20ZEE1J" data-kind="section">
+<h2>Exceptions and failures</h2>
+<ol>
+<li><strong>Trap codes: the owner is open to a fully open catalogue.</strong>
+<ul>
+<li>Today TypeScript errors use <code>AssertFail</code>, which Std's catchable errors and Caldril's <code>assert</code> also use (<a href="07-exceptions.html">07</a>).
+A TypeScript <code>catch</code> therefore also catches those.</li>
+<li>Instead of that, the owner is open to opening the closed trap-code catalogue (LANG-TRAP-001(3)), so that languages and libraries can define their own error codes.</li>
+<li>Next step: a design note <strong>(record needed)</strong>.
+It goes together with P-3's exception payload (Error subclasses with fields), since both change what a thrown error carries.</li>
+<li>Until then, <code>AssertFail</code> stays the error code.</li>
+</ul>
+</li>
+<li><strong>A task that fails with nobody awaiting it is reported by the VM</strong> <strong>(record needed)</strong>.
+<ul>
+<li>Today such a task exits 0 with empty stderr (<a href="08-async.html">08</a>, section 7).</li>
+<li>In future an unjoined faulted fiber fails the run, or is reported to the host, with its code and message.</li>
+</ul>
+</li>
+<li><strong><code>return</code>, <code>break</code> or <code>continue</code> out of a <code>finally</code> stays refused.</strong>
+It would override the pending completion, swallowing an error or a return value.</li>
+</ol>
+</section>
+<section id="4H4D3HP33S" data-kind="section">
+<h2>Async</h2>
+<ol start="4">
+<li><strong>The profile is reworded to the exact rule.</strong>
+<ul>
+<li>Calling an async function starts its task.</li>
+<li>The body runs when the caller's fiber next suspends: at any <code>await</code>, or when the caller ends.
+It does not wait for that particular task to be awaited.</li>
+<li>A task nobody awaits still runs.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="62PXBGHP18" data-kind="section">
+<h2>Values</h2>
+<ol start="5">
+<li><strong><code>typeof</code> of the absent value is <code>"undefined"</code>,</strong> for both <code>null</code> and <code>undefined</code>.
+This is consistent with the profile's one absent value, and is a documented difference from JavaScript's <code>typeof null === "object"</code>.</li>
+<li><strong><code>Math.pow</code> and <code>**</code> keep the VM's fdlibm <code>pow</code></strong>.
+<ul>
+<li>Numerical results must agree across browser, native and .NET builds.</li>
+<li>The cost: <code>10 ** -4</code> prints <code>0.00009999999999999999</code> where default Node prints <code>0.0001</code>.
+This is documented as a known difference.</li>
+</ul>
+</li>
+<li><strong>Error messages keep the error kind as a prefix until P-3.</strong>
+For example, a RangeError's <code>e.message</code> reads <code>RangeError: Invalid count value</code>.
+When Error subclasses with <code>name</code> and <code>message</code> fields land, messages follow JavaScript's text.</li>
+</ol>
+</section>
+<section id="48M0AR80YS" data-kind="section">
+<h2>Generics and the VM</h2>
+<ol start="8">
+<li>
+<p><strong>Generic class bases</strong> (<code>class Leaf&lt;T&gt; extends Node&lt;T&gt;</code>) are lifted in the VM and the assembler <strong>(record needed)</strong>.
+They are not refused in TypeScript, and not specialised by the compiler (<a href="09-generics.html">09</a>, "for the owner", item 1).</p>
+</li>
+<li>
+<p><strong>Three string intrinsics are added</strong> <strong>(record needed)</strong> (<a href="10-arrays-and-strings.html">10</a>):</p>
+<ul>
+<li>a code-point length (or a cached length or ASCII flag);</li>
+<li><code>string_advance(s, fromByte, count)</code>;</li>
+<li><code>string_index_of(s, needle, fromByte)</code>.</li>
+</ul>
+<p>This removes the O(n) cost of positions and the O(n²) cost of index loops over strings.
+The library's ASCII fast path stays.</p>
+</li>
+</ol>
+</section>
+<section id="84AB44TDF6" data-kind="section">
+<h2>The new compiler's structure</h2>
+<ol start="10">
+<li><strong>The runtime library's JavaScript-flavoured helpers move to a <code>Caldril.TypeScript.Runtime</code> project.</strong>
+They currently live in <code>Caldril.Backend/Library</code>: code-point strings, <code>Math</code> and <code>parseInt</code>.
+The move keeps the backend language-neutral, and the helpers later become TypeScript compiled by the new compiler.</li>
+<li><strong>Diagnostics gain an optional external code field</strong> in the language-neutral Core diagnostics.
+<ul>
+<li>The field is small and additive <strong>(record needed, since it touches <code>Caldril.Compiler.Core</code>)</strong>.</li>
+<li>It lets tools and tests match TypeScript codes (TS2322) instead of parsing the <code>TSnnnn: </code> message prefix.</li>
+<li>The old compiler is unaffected.</li>
+</ul>
+</li>
+<li><strong>The profile's stricter relations live in a separate relation, <code>ProfileAssignable</code>.</strong>
+<ul>
+<li>This covers no method-parameter bivariance, and no writable array or tuple covariance.</li>
+<li>The profile check uses it wherever assignability is checked.</li>
+<li>Upstream's relater stays an exact translation (05b).</li>
+</ul>
+</li>
+<li><strong>Writable tuples are invariant,</strong> like writable arrays.</li>
+</ol>
+</section>
+<section id="V3WJDY15V6" data-kind="section">
+<h2>Answers to the wave-3 questions (owner, 2026-11-26)</h2>
+<p>These settle the open questions the wave-3 streams and the proposed records raised.
+Under the owner's standing rule (top of this note), the records were then settled with these answers folded in; the "Records drafted" index above gives each record's status.</p>
+<p><strong>Values and library</strong> 14. <strong><code>console.log</code> prints the absent value as <code>undefined</code>,</strong> consistent with item 5's <code>typeof</code>.
+Printing a nullable or union value is to be lifted from its refusal.
+15. <strong>Default parameters apply when the argument is absent,</strong> an explicit <code>null</code> included (one absent value).
+This is a documented difference from Node, which applies them only for <code>undefined</code>.
+16. <strong>Out-of-range reads.</strong> - <code>a[i]</code>, <code>s[i]</code> and <code>pop()</code> on an empty array trap (profile Q2). - <code>at(i)</code> and <code>codePointAt(p)</code> return <code>T | undefined</code>, as TypeScript declares them.
+17. <strong><code>if (o)</code> on an object judges the declared type.</strong> - It is allowed when the variable's declared type is nullable, even where flow has narrowed it. - It is refused for a binding that can never be null.
+18. <strong><code>a.length = n</code> truncates.</strong> - It applies when <code>n &lt;= a.length</code>. - Growth stays refused, with a diagnostic suggesting <code>push</code> or a fill.</p>
+<p><strong>Async</strong> 19. <strong>Top-level <code>await</code> is accepted</strong> in a file with no imports or exports: the program is its own entry point.
+TypeScript would report TS1375 there.
+20. <strong><code>await</code> follows Caldril's rule</strong> (LANG-ASYNC-007, -008; VM-FIBER-005). - It suspends only while the awaited task is unfinished; a finished task's value is read at once. - A non-promise operand is refused, as Caldril's <code>InvalidAwait</code> refuses it. - This replaces the wave-3 async stream's "every await yields once" (18-lowering-async.html), which is to be changed.</p>
+<p><strong>Typing</strong> 21. <strong>Polymorphic <code>this</code> is exempt from ProfileAssignable</strong> and is related as TypeScript relates it.
+A fluent subclass stays assignable to its base.
+22. <strong>Fresh array literals stay covariant under the profile</strong> (<code>const shapes: Shape[] = [circle, square]</code>): nothing else refers to a fresh literal.
+23. <strong>R1's refusal replaces the older "does not support viewing ... yet" message.</strong>
+The older check stays as an internal assertion.</p>
+<p><strong>Records</strong> 24. <strong>Interface calls on a raw receiver (E1).</strong> - A raw-receiver call that receives an interface box unwraps it and uses the call site's interface. - A class that does not list the interface traps <code>TypeMismatch</code>, as MAKE_IFACE does. - The loader checks signatures for every interface call, boxed ones included.
+25. <strong>Program-wide shape identities (E2).</strong> - Shape values are never boxed: MAKE_IFACE, <code>@cast</code> and <code>@interface_of</code> return the raw handle. - The contract keeps exact member types with their readonly and optional flags, and obligations go in a verified EXPORTS schema-4 table.
+26. <strong>Error codes and payloads.</strong> - A TypeScript <code>catch</code> does not catch <code>AssertFail</code>.
+Std moves its "bad input" errors to declared codes. - <code>@trap_raise</code>, a hard trap with a program-chosen code and message, gets a small record of its own. - Per-project TypeScript error codes are accepted as an interim, until Caldril.TypeScript.Runtime is a module of its own. - Caldril's syntax for declaring error codes gets a separate language record. - A payload must be promoted explicitly under conventional stores; it is never silently copied.
+27. <strong>A faulted task nobody joins.</strong>
+An unhandled task fault outranks a host-requested shutdown: the exit status is TRAPPED.
+28. <strong>Ill-formed UTF-8 from bytes or a host service</strong> (question 2) is refused with a catchable error by default.
+An explicit, opt-in lossy decode substitutes U+FFFD when the program asks for it.
+Silent replacement would accept malformed input (safe by default).
+29. <strong>The Std errors that move to declared codes</strong> (item 26) are only Std's eleven <code>throw AssertFail</code> sites (<code>Std.SourceArray</code>, <code>Std.SourceString</code>, <code>Std.Container.resolve</code>). - The 32 throws of the VM's own codes (<code>TypeMismatch</code>, <code>InvalidArray</code>, <code>ServiceFailed</code>) keep them, which Caldril programs may already catch. - The TypeScript runtime library maps a host service's refusal (<code>ServiceFailed</code>) to a catchable TypeScript error where it wraps services.
+30. <strong>The loader checks an override's slot signature against an imported closed base</strong> (the gap noted with generic class bases).
+It is approved under the standing rule as a better, safer stance, and is built with the generic-bases work.</p>
+</section>
+<section id="85Y03JRE0S" data-kind="section">
+<h2>Revisiting what was built under the old constraint (owner, 2026-11-27)</h2>
+<p>Waves 1 to 3 worked under "do not modify the VM, spec, Std or grammar". Under the standing rule, the owner chose to revisit these, each with a decision record, settled under the rule where it qualifies.
+They are scheduled for the next wave, with the error-code and task-fault work (items 26 and 27).</p>
+<ol start="31">
+<li><strong>Safety gaps:</strong>
+<ul>
+<li><strong>Register moves are type-checked by the verifier.</strong>
+Today MOV checks only the address and capability kinds (<code>vm/src/runtime/vm/verifier.cpp</code>, <code>requireAddressTypeAgreement</code>).
+A move of an f64 into a reference register, or of one class's reference into a register of another class, passes.
+First establish what the run-time handle checks do with such a move, then close it.
+Caldril modules are affected too: show that the old compiler's output still verifies.</li>
+<li><strong>A VM test for "is a closure",</strong> so that <code>typeof x === "function"</code> is never wrong for a closure whose function type another module declares (11-unions-and-nullability.html, VM gaps).</li>
+<li><strong>String comparison results are identical natively and in WASM,</strong> not only their sign (STD-STR-005(2); 10-arrays-and-strings.html).</li>
+<li><strong>Caldril's <code>==</code> on interface values compares the underlying object,</strong> not the interface box (13-structural-object-types.html, section 15, last item).</li>
+</ul>
+</li>
+<li><strong>Async scaling:</strong>
+<ul>
+<li>the scheduler's cost no longer grows with every task ever started (08-async.html, section 7: 1,000 sequential awaits take 0.2 s, 16,000 take 52 s);</li>
+<li>store ids are reclaimed safely, so a run is not capped near 65k async calls (VM-STORE-002(2)), without weakening the stale-handle guarantee (VM-VAL-003).</li>
+</ul>
+</li>
+<li><strong>Generics completeness:</strong> virtual generic methods, and <code>instanceof</code> against any instantiation of a generic class (09-generics.html, "for the owner", items 3 and 4).</li>
+<li><strong>Grammar divergences,</strong> narrowed by the owner, 2026-11-27, after measurement.
+<ul>
+<li><strong>What the measurement showed.</strong>
+The binder's 479 skipped cases are mostly deliberately malformed inputs.
+The Phase 1 differential run (<code>rdpg.differential</code>) compares the grammar with upstream's parser, and found 66 test files that upstream's parser accepts and the grammar rejects:
+<ul>
+<li>39 are invalid syntax by upstream's own grammar checks;</li>
+<li>7 are banned or out-of-profile features (<code>await using</code>, regex literals, <code>for…in</code>);</li>
+<li>13 are nonsense forms that upstream rejects anyway (<code>await</code> as an identifier, and others);</li>
+<li>7 are real gaps.
+The 7 files whose trees differ all use <code>await</code> or <code>yield</code> as identifiers, or <code>await using</code>.</li>
+</ul>
+</li>
+<li><strong>The owner's rule.</strong>
+"we don't want crazy javascript things to creep in"; "my preference is to fix things in the grammar or rdpg as much as reasonable - the rule there is no features in rdpg that wouldnt also be useful for other languages".</li>
+<li><strong>So the work is:</strong>
+<ul>
+<li><strong>Arrow functions as conditional branches</strong> (<code>x ? y =&gt; ({ y }) : z =&gt; ({ z })</code>): fix them in the grammar.
+Any RDPG support needed, such as speculative parsing, is general, not specific to TypeScript.</li>
+<li><strong>Identifiers outside the Basic Multilingual Plane:</strong> fix them in RDPG's lexer with Unicode ID_Start and ID_Continue classes, which are useful to any language.</li>
+<li><strong>The 124 invalid inputs the grammar accepts:</strong> tighten the grammar wherever it can reasonably express the rule.
+Leave only context-sensitive rules to the checker's grammar checks, and show that every one of the 124 is refused somewhere.</li>
+<li><strong>JavaScript quirks are not imported:</strong> NEL (U+0085) as whitespace, U+2028 and U+2029 as line terminators, <code>await</code> and <code>yield</code> as identifiers.
+They stay refused, with a clear error.</li>
+<li><strong>Banned features</strong> stay parsed and are refused by the profile check, so the diagnostic names the profile rule, not an unexpected token.</li>
+<li><strong>The frozen legacy TypeScript frontend</strong> must parse everything it accepts today exactly as before: its suite, plus a parse-tree diff over its inputs.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="7YYYSETEWE" data-kind="section">
+<h2>Intrinsics belong to intrinsic interfaces (owner, 2026-11-27)</h2>
+<ol start="35">
+<li>"my preference is for them generally speaking to be part of an intrinsic interface - as few free intrinsics as reasonably possible".
+<ul>
+<li><strong>Receiver types.</strong>
+A new intrinsic that acts on a value of some type is declared as a method of that type's intrinsic interface: <code>intrinsic contract(..., method(&lt;type&gt;, &lt;name&gt;))</code>, exposed by an <code>intrinsic interface</code> (std/prelude.caldril, LANG-DECL-008, STD-STR-001).
+An intrinsic interface is added where a type has none yet.</li>
+<li><strong>Free intrinsics</strong> (<code>@name</code>) are kept for operations with no natural receiver, such as raising a trap or module constants, and kept few.</li>
+<li><strong>The VM is unaffected.</strong>
+Its intrinsic ids and ABI do not change; this governs how intrinsics are declared and reached.</li>
+<li><strong>Records to amend:</strong>
+<ul>
+<li>the three code-point string intrinsics become <code>String</code> methods;</li>
+<li>the "is a closure" test (item 31) goes on an intrinsic interface for function values;</li>
+<li>later records follow the same rule.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="MQR282WSG2" data-kind="section">
+<h2>Number and absent text (owner, 2026-11-27)</h2>
+<ol start="36">
+<li><strong>Negative zero's text is <code>-0</code>.</strong>
+The owner: "It should be printing -0 - dont confuse what we've building with anything to do with ECMAScript or JavaScript or anything like this".
+<ul>
+<li>One rule for every place a number becomes text: <code>console.log</code>, <code>String(x)</code>, template literals, <code>+</code> and <code>join</code> (<code>RuntimeLibrary.NumberToText</code>).</li>
+<li>The rest of the notation is unchanged.</li>
+<li>The profile states its rules as its own, not as ECMAScript's or Node's.</li>
+</ul>
+</li>
+<li><strong>The absent value's text is <code>undefined</code> in template literals and <code>+</code> as well,</strong> as <code>console.log</code> prints it (item 14).
+A union of primitives that may be absent joins by its member.</li>
+</ol>
+<p><strong>Approved under the standing rule</strong> (from the wave-4 reports):</p>
+<ul>
+<li><strong>Recursive shapes in contracts are erased to <code>object</code> for now.</strong>
+<ul>
+<li>An exact form needs a recursion form in TYPES, which gets its own record.
+It is approved as a better stance, to be scheduled.</li>
+<li>Run-time behaviour and safety are unchanged.</li>
+</ul>
+</li>
+<li><strong>A closed class over a generic instantiation</strong> (<code>class Numbers extends Box&lt;number&gt;</code>) stays refused until its own record, which is approved as additive, to be scheduled.</li>
+<li><strong><code>instanceof Leaf</code> on a <code>Node&lt;number&gt;</code> narrows to the exact <code>Leaf&lt;number&gt;</code>,</strong> solved from the base chain, rather than refusing TypeScript's <code>Leaf&lt;any&gt;</code>.
+It is exact at run time.</li>
+</ul>
+</section>
+<section id="N7W85B7BK8" data-kind="section">
+<h2>Imports and modules (owner, 2026-11-27): first decisions</h2>
+<p>Context: the structural-types design makes a project one RMOD module, and puts exported TypeScript declarations in a digest-pinned sidecar until E2.</p>
+<ol start="38">
+<li><strong>A project is described by an <code>.rproj</code> manifest, as Caldril projects are.</strong>
+<ul>
+<li>It names the files in the module, and the external libraries it references (RMOD references, pinned by digest).</li>
+<li>No <code>package.json</code>, no <code>node_modules</code>, no directory or index magic.</li>
+<li>The owner: "my leaning is actually still using an rproj file that names what is in the module same for external libs - it simplifies the import issue in my mind".</li>
+<li><strong>Proposed, pending the owner's confirmation:</strong>
+<ul>
+<li>import statements stay in the source, because files have their own scope (item 39);</li>
+<li>a specifier resolves only against the manifest: a relative specifier to a listed file, a bare specifier to a listed reference's module, and anything else is an error;</li>
+<li>initialization follows the import graph, with no tie-breaker (see item 40);</li>
+</ul>
+</li>
+<li><strong>Confirmed by the owner, 2026-11-27:</strong> import statements stay and resolve only against the manifest.</li>
+<li><strong>No <code>tsconfig</code>.</strong>
+The existing Caldril VS Code extension already uses <code>.rproj</code> files, so TypeScript editor support goes there.</li>
+</ul>
+</li>
+<li><strong>File scope.</strong>
+Each file is its own scope, and its top-level names are mangled per file inside the project's module.</li>
+<li><strong>Initialization: the dependency graph, and nothing else.</strong>
+<ul>
+<li>The owner: "I think we compute a dependency graph and use that. if its cyclic or ambiguous refuse. lazy init is not deterministic and seems against how typescript actually works".</li>
+<li>A manifest-order tie-breaker was rejected as "dark magic".</li>
+<li>Lazy initialization on first use was rejected.</li>
+<li><strong>Only value imports are edges.</strong>
+<ul>
+<li>The owner: "remembering type imports cant create cycles in that sense".</li>
+<li>Type imports are erased.
+They are not initialization dependencies, so they can neither form a cycle nor order two files.</li>
+<li>The graph is built from value imports only, and a cycle among them is refused.</li>
+<li><strong>Decided by the owner, 2026-11-27: an import used only for types must say so,</strong> in all the forms:
+<ul>
+<li><code>import type { X }</code>, <code>import type X from</code>, <code>import type * as m from</code>;</li>
+<li>per binding, <code>import { type X }</code>.
+An import statement with any binding not marked <code>type</code> is a value edge (<code>import { type X, Y }</code> is one, through <code>Y</code>).
+The same marking applies to re-exports (<code>export type { X } from</code>).</li>
+<li>A plain import is always a value edge.</li>
+<li>A plain import used only in types is an error with a fix-it, so edges never appear or vanish silently.</li>
+<li>The owner's reason, a principle for the whole project: "hidden rules are hard to discover create elitist knowledge and because they're hidden tend to change without consideration".</li>
+</ul>
+</li>
+<li><strong>Under that principle,</strong> the inert and effectful classification below is written in the profile exactly.
+An ambiguity diagnostic names the statement that made each file effectful.</li>
+</ul>
+</li>
+<li><strong>Ambiguity is refused.</strong>
+Proposed, and confirmed by the owner on 2026-11-27 (item 52):
+<ul>
+<li>a file whose top level is only declarations (functions, classes, types, and constants built from literals or other inert values) is <em>inert</em>, and never takes part in an ambiguity;</li>
+<li>any other file is <em>effectful</em>: it has top-level statements, or initializers that call functions, construct objects with effectful constructors, or touch another module's state;</li>
+<li>the classification is conservative, so anything not clearly inert is effectful;</li>
+<li>two effectful files that the graph leaves unordered (neither imports the other, even indirectly) make the program ambiguous, and it is refused with a diagnostic naming both;</li>
+<li>the fix is an import, or making one of them inert.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Module state is per isolate, never shared across isolates</strong> (consistent with P-5 and the owner's isolation rule).</li>
+<li><strong>Open: Caldril and TypeScript must share one contract.</strong>
+Deferred by the owner, 2026-11-27, until the project's shape is known ("unknown until I know what this project looks like").
+<ul>
+<li>Where it lands decides whether Caldril gains features or TypeScript drops some.</li>
+<li>How imports are handled will decide the naming of non-project modules.</li>
+<li>Both are deferred until the import design settles.</li>
+</ul>
+</li>
+<li><strong>File and module objects: the shape is accepted</strong> (owner, 2026-11-27: "module object - the shape is good").
+The design note works out the open questions below.
+<ul>
+<li><strong>What one would be.</strong>
+Each file or module is a compiler-known nominal object.
+Its fields are the module's top-level bindings, and its construction is the file's top-level code.</li>
+<li><strong>What it would give:</strong>
+<ul>
+<li>construction order is initialization order, and a construction cycle is refused naturally;</li>
+<li>module-level <code>let</code> becomes a field, once per isolate;</li>
+<li><code>import * as m</code> is the object, with statically resolved member reads;</li>
+<li>a default export is a designated member;</li>
+<li>a class-shaped contract that Caldril and TypeScript can both name.</li>
+</ul>
+</li>
+<li><strong>Open questions:</strong>
+<ul>
+<li>is a module object a first-class value;</li>
+<li>are exported mutable bindings live;</li>
+<li>what would a Caldril module's object be?</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<p><strong>Settled since (2026-11-27):</strong> the inert and effectful definition of item 40 (item 52) and unused value imports (item 53).</p>
+</section>
+<section id="DK49Y5PE08" data-kind="section">
+<h2>Wave 5's open items (owner, 2026-11-27)</h2>
+<p>Asked after the wave 5 merge (<a href="26-wave-5-merge.html">26</a>); the owner took each recommendation.</p>
+<ol start="44">
+<li><strong>Struct values that trap on <code>main</code> are fixed in wave 6.</strong> A static-constant struct read and a struct through a generic function (<code>identity&lt;Pair&gt;</code>, <code>Box&lt;Pair&gt;.get</code>) trap <code>InvalidLocal</code>, from <code>3d6f06e</code> and <code>fd21fb8</code>.
+Correct programs trap, so this is a VM fix; six of the old compiler's 7 known failures are this.</li>
+<li><strong>A child isolate's heap quota is explicit.</strong>
+A child's manifest gains a quota field, a written rule the program states, and the default leaves room for several concurrent children instead of reserving half the parent's heap at spawn (vm/HARDENING.md).
+Built in wave 6 (<code>ts-phase3-w6-isolates</code>), <strong>settled</strong>: a fifth manifest budget field (<code>Grants.heapQuota</code>), and by default an eighth of the spawner's heap, reserved at spawn.</li>
+<li><strong>The closure test is <code>Object.is_closure()</code>.</strong>
+It moves onto the <code>Object</code> intrinsic interface, whose receiver is any object, as <code>@is_closure</code>'s already is; the method-less <code>Function</code> interface is dropped.
+The intrinsic (170) is unchanged.</li>
+<li><strong>Interface <code>==</code> compares the object addressed is confirmed,</strong> reversal and all.</li>
+<li><strong>More than 65,534 unfinished tasks is deferred</strong> (a follow-up to async scaling).
+The clean <code>InvalidStore</code> trap stays: wider store ids change handle encoding, and no program has needed it.
+Sequential awaits are already unbounded.</li>
+<li><strong>The verifier gains type flow, with Transport untouched.</strong>
+Constants and i32 arithmetic written into reference registers, field and element loads into a register of the wrong kind, and closure-call results are checked by type (a follow-up to type-checked register moves); a null stays <code>I32_CONST 0</code> into a reference register.
+Transport remains an untyped staging cell (<code>VM-CAP-002(4)</code>), and downcasts stay the compiler's to prove: no checked-cast requirement.
+<strong>(record needed)</strong></li>
+<li><strong><code>rill_machine_set_budget</code> refuses a size that ends inside a field, and the appended fields are ABI 2.1</strong> (<code>CONTRACT-HOST-006(3)</code>), so a host can tell exactly what is read.
+<strong>(record needed)</strong></li>
+<li><strong>CONTRACT-NATIVES-007 is retired</strong>: it describes the ABI 1.6 generator verbs <code>2d653cb</code> removed, and has no test.
+<strong>(record needed)</strong></li>
+</ol>
+</section>
+<section id="5GD48DQ4A4" data-kind="section">
+<h2>Imports: the remaining two (owner, 2026-11-27)</h2>
+<ol start="52">
+<li><strong>Item 40's inert and effectful definition is confirmed as proposed.</strong>
+A file whose top level is only declarations (functions, classes, types, and constants built from literals or other inert values) is inert; anything else is effectful, conservatively.
+Two effectful files the value-import graph leaves unordered are refused as ambiguous.
+The profile states the rule exactly, and the diagnostic names the statement that made each file effectful.</li>
+<li><strong>An unused value import is an error,</strong> with fix-its: delete it, mark it <code>import type</code>, or write <code>import "./x"</code> when it is there for its effects.
+An external library with no value uses gets no RMOD reference.
+So every initialization edge is one the author wrote and meant.</li>
+</ol>
+</section>
+<section id="EVRZD3BDF9" data-kind="section">
+<h2>Module objects and enums (owner, 2026-11-27)</h2>
+<p>These answer item 43's open questions and one enum question, before wave 6, and park editor tooling.</p>
+<ol start="54">
+<li><strong>A module object is read through its members only, for now.</strong>
+<code>import * as m</code> gives <code>m</code>, and <code>m.x</code> resolves statically; using <code>m</code> itself as a value (passing, storing or returning it) is an error with a diagnostic.
+Making module objects first-class later is additive.</li>
+<li><strong>Exported bindings are live and read-only to importers.</strong>
+<code>export let count</code> is a field of the declaring file's module object: an importer always reads its current value, and only the declaring file assigns it.
+No copy is taken at import.</li>
+<li><strong>Caldril modules get module objects now,</strong> not only TypeScript projects: TypeScript code can <code>import * as std from "Std"</code> and import a Caldril project's exports by name.
+This brings forward the part of item 42 that says how a Caldril module's exports appear to TypeScript; the rest of the contract (which Caldril features TypeScript gains or drops) stays deferred.</li>
+<li><strong>Numeric enums have no reverse map.</strong>
+An enum is a closed set of named constants: <code>Color[0]</code> is refused with a diagnostic, as the reverse map is a JavaScript-object quirk.</li>
+<li><strong>Editor tooling is parked for now</strong> (owner, 2026-11-27): no TypeScript work in the <code>.rproj</code> VS Code extension until the owner says it is time.</li>
+</ol>
+</section>
+<section id="R2VQY32874" data-kind="section">
+<h2>Wave 6's open items (owner, 2026-11-27)</h2>
+<ol start="59">
+<li><strong><code>NaN</code> is one key in <code>Map</code> and <code>Set</code></strong> (and for <code>includes</code>): for keys, <code>NaN</code> equals <code>NaN</code>, and everything else is <code>===</code>.
+The profile states it as an explicit exception, so no entry can become unreachable (option A).</li>
+<li><strong>The verifier gains three stricter checks in wave 7:</strong> a per-site closure signature so the loader checks <code>CALL_CLOSURE</code> itself; indirect loads and stores agree with the element type the address names; and a run-time kind check for field accesses through an erased base (object, interface, union).
+<strong>(records needed)</strong></li>
+<li><strong>A Caldril result's nullability, as built:</strong> Caldril's <code>T?</code> is TypeScript's <code>T | null</code>; a plain Caldril <code>T</code> is TypeScript's <code>T</code>, checked as the value crosses into TypeScript, so a stray null traps <code>NullDeref</code> at the call.
+Std writes absence as <code>T?</code> (or a <code>result</code>), so a plain <code>T</code> is meant present.
+This replaces 27-modules.html 10.1's <code>T | null</code> for every plain result.</li>
+<li><strong>Two effectful files the graph leaves unordered stay refused,</strong> even when one file imports both in sequence (<code>import "./log.ts"; import "./audit.ts";</code>): statement order is not an edge (item 52).
+The fix is an import between them, or an inert file whose explicit init function the program calls.</li>
+</ol>
+</section>
+<section id="7K8ENK0NGQ" data-kind="section">
+<h2>Wave 7's merge (owner, 2026-11-27)</h2>
+<ol start="63">
+<li><strong>A variable or static field that could be read before it is assigned is refused at compile time.</strong>
+A module-level <code>let x: T;</code> that a function, a closure, a static field's initializer or another file reads, and a <code>static x: T;</code> field, without an initializer, need one, or a type that includes <code>undefined</code> (which they then hold until assigned).
+The wave 7 statics stream had built a run-time trap on a read before the first write; the owner chose the compile-time refusal the expression sweep built, so the error appears before the program runs.</li>
+<li><strong>Every closure call carries its site signature, mandatorily.</strong>
+The loader refuses a <code>CALL_CLOSURE</code> without its <code>Closure</code> indirect-call evidence (VM-LOAD-015(1)); modules compiled before wave 7 are recompiled.
+Wave 8 makes the rule mandatory and regenerates the checked-in fixtures.
+<strong>(amends the wave 7 verifier record)</strong></li>
+<li><strong>Function-type variance in the VM, identity preserved.</strong>
+A closure with fewer parameters may be called where more are passed (the extras dropped), and a result may be ignored where the type says <code>void</code>, so a function value passes or is stored as such a function type and stays the same value (<code>===</code> holds).
+This lifts the refusal that stops 5 of the 30 corpus programs.
+Wave 8, <strong>(record needed)</strong>.</li>
+<li><strong>A field read before its initializer has run traps,</strong> as a module binding does (8.3): a per-field initialized check traps <code>NullDeref</code> naming the field, so no value its type never had is read (through a method a field initializer calls, or before parameter properties are stored).
+Wave 8; replaces the zero read profile section 10 states.
+<strong>Built in wave 8</strong> (<code>ts-phase3-w8-safety</code>): the check is the compiler's, with no VM, RMOD or spec change, so it needs no record.
+A field that its class's construction could read before storing it (the construction lets <code>this</code> out first) gets a hidden flag its stores set and its reads test; every other field is unchanged.
+Profile section 10 states the rule.
+<strong>Owner, 2026-11-27: any store counts.</strong>
+A field is initialized once anything has stored it, a method called during construction included, so a read after such a store returns that value; the strict form (only the field's own initializer or constructor store counts) was declined.
+The cross-project flag <code>&lt;initialized:f&gt;</code> is written into the cross-project export rules (<a href="27-modules.html">27-modules.html</a>, section 16).</li>
+<li><strong>The runtime library's string slice reaches the VM's string primitives through Std, then String methods</strong> (owner, 2026-11-27; note 34, section 12, choice 3).
+The TypeScript half calls Std's existing functions where Std has them; where it has none, a new method on the String intrinsic interface (item 35), each with its own record.
+There is no library-only declaration file, which would be a hidden surface.</li>
+<li><strong>A template literal calls an object's declared <code>toString()</code></strong> (owner, 2026-11-27: "let template literals call .toString").
+This reverses profile section 10's "an object's text" row for template literals.
+<code>${o}</code> calls <code>toString()</code> when <code>o</code>'s static type is a class, interface or object type that declares or inherits a <code>toString(): string</code> callable with no arguments.
+The call dispatches as any method call does, so an override is the one called.
+<code>String(o)</code> is the same conversion written as a call, and follows the same rule.
+A type that declares no <code>toString</code> is still refused: there is no default object text.
+The absent value writes <code>undefined</code>, as items 14 and 37 say, with the call made only on a present object.
+A union writes each member by its own rule.
+Each substitution is evaluated once, left to right.
+<code>+</code> with an object, <code>join</code> on an array of objects and <code>sort()</code> without a comparator stay refused: <code>+</code> tries <code>valueOf</code> first and <code>sort</code> compares numbers as text, both JavaScript quirks.
+Built in wave 9 (<code>ts-phase3-w9-classes</code>; <a href="38-classes-and-function-values.html">38</a>, section 5), where <code>Error</code> declares <code>toString()</code>: its name, <code>: </code> and its message.</li>
+<li><strong><code>join</code> calls each element's declared <code>toString()</code>, by item 68's rule</strong> (owner, 2026-11-28).
+This amends item 68's "<code>join</code> on an array of objects stays refused". The call dispatches as a method call, and a type with no <code>toString</code> stays refused.
+For a generic <code>T[]</code> the rule applies at <code>T</code>'s constraint, or per instantiation where <code>T</code> is a primitive.
+Where neither shows statically that every element has text, <code>join</code> is refused.
+<code>sort()</code> without a comparator, and <code>+</code> with an object, stay refused.
+Wave 10.</li>
+<li><strong>Reading a <code>Record&lt;string, T&gt;</code> dictionary has type <code>T | undefined</code></strong> (owner, 2026-11-28), as TypeScript's <code>noUncheckedIndexedAccess</code> gives, for dictionaries only.
+A missing key reads the absent value instead of trapping "Missing dictionary key". Code that uses it as <code>T</code> narrows it first, or writes <code>!</code>, which traps on the absent value as it does everywhere.
+Fixed-key Records, arrays and tuples are unchanged.
+Wave 10.</li>
+<li><strong>An ordinary object can be indexed by a key typed as its own property names</strong> (owner, 2026-11-28).
+In <code>obj[k]</code>, where <code>k</code>'s type is <code>keyof T</code> or a union of <code>T</code>'s property-name literals, the checker has proved that the key is a declared property, and lowering dispatches over that closed key set.
+Writes need every candidate member to be writable.
+A key of type <code>string</code> stays refused; keyed access then uses a Record or a Map (profile section 2).
+Wave 13.</li>
+<li><strong><code>Number</code>, <code>String</code> and <code>Boolean</code> are function values: the profile's one-argument conversions</strong> (owner, 2026-11-28).
+<code>xs.map(Number)</code> passes the conversion.
+Extra arguments are dropped, as function variance does.
+Multi-parameter library functions such as <code>parseInt</code> stay refused as values, because <code>xs.map(parseInt)</code> would pass the index as the radix, a JavaScript quirk.
+Wave 13.</li>
+<li><strong><code>console.log(o)</code> of an object stays refused</strong> (owner, 2026-11-28), even when <code>o</code>'s type declares <code>toString()</code>.
+A program prints an object's text only through an explicit conversion, such as <code>${o}</code>, <code>String(o)</code> or <code>o.toString()</code> (items 68 and 69), so the text a program prints is always visible in its source.
+The owner restated the project's stance with it: the profile is its own language, and Node or JavaScript compatibility is not a goal.
+Node output is a test oracle only where the semantics are shared.</li>
+<li><strong>A function value over a wider parameter type stays refused; the diagnostic says so</strong> (owner, 2026-11-28).
+A <code>(x: number | string) =&gt; boolean</code> stored, passed or returned where a <code>(x: number) =&gt; boolean</code> is expected would need a converting wrapper (a number entering the union is boxed), which would be a new closure, and <code>===</code> would tell it apart (item 65).
+The rule is permanent: the diagnostic names it, without "yet", and suggests the forwarding arrow <code>(x) =&gt; f(x)</code>.
+Raised by <code>segment-monoids</code> (note 31 section 11.6).
+Wave 16.</li>
+<li><strong>A readonly view never changes an array's element representation</strong> (owner, 2026-11-28).
+A <code>number[]</code> where <code>ReadonlyArray&lt;number | string&gt;</code> is expected stays refused, permanently: numbers and a union holding numbers are stored differently, so no view could share the array, and a silent copy would not see the original's later writes, which a view promises (03-profile.html section 3).
+The diagnostic states the rule and suggests an explicit copy at the wider type (<code>const ys: ReadonlyArray&lt;number | string&gt; = [...xs]</code>) or widening the source's declared type.
+Raised by <code>lazy-seq</code>.
+Wave 16.</li>
+<li><strong>Polymorphic recursion in generic containers is built where it is finite</strong> (owner, 2026-11-28).
+A generic class's member may return the class at a type built from its own parameter (<code>Seq&lt;T&gt;.chunk(): Seq&lt;T[]&gt;</code>, <code>zip&lt;U&gt;(): Seq&lt;[T, U]&gt;</code>).
+Where the program would reach an unbounded chain of instantiations (<code>Seq&lt;T&gt;</code>, <code>Seq&lt;T[]&gt;</code>, <code>Seq&lt;T[][]&gt;</code>, ...), it is refused with a written rule whose diagnostic names the cycle.
+Raised by <code>lazy-seq</code> (note 31 section 11.6).</li>
+<li><strong>The section 3 carrier rule is built, not permanent</strong> (owner, 2026-11-29).
+Generic code builds each compound type it names at the caller's element types, extending wave 15's tuple carriers (note 51) to every compound type a template names: a <code>(T | undefined)[]</code> field, a <code>[T, number][]</code> result, <code>Codec&lt;T | undefined&gt;</code>, a callback <code>(lastGood: T | undefined) =&gt; T</code>. A refusal stays only where no sound representation exists, with its reason written.
+Raised by the fifth batch (note 31 section 12).
+Wave 19.</li>
+<li><strong>A generic class instance enters an interface structurally, as any class does</strong> (owner, 2026-11-29): it fits the interface per instantiation whether or not it declares <code>implements</code>, with identity (<code>===</code>) kept.
+One rule for every class.
+Raised by <code>skip-list</code>.
+Wave 19.</li>
+<li><strong><code>Error</code> declares <code>cause</code></strong> (owner, 2026-11-29): <code>cause?: unknown</code> and the <code>new Error(message, { cause })</code> option of every error class, as TypeScript's ES2022 library declares them, carried like any other <code>unknown</code> field.
+Raised by <code>payment-errors</code>.
+Wave 19.</li>
+<li><strong>An error thrown in a task nobody awaits fails the run, and this blocks the merge into <code>main</code></strong> (owner, 2026-11-29).
+Items 2 and 27 already say so, but the lowering half was never built: today <code>async function main() { await bad(); } main();</code> exits 0. A program that fails must never report success.
+Raised by the second profile audit (note 60).
+Wave 20.</li>
+<li><strong><code>typeof x === "object"</code> on a value that may be null is refused, with a fix-it</strong> (owner, 2026-11-29).
+TypeScript's checker narrows as if null were an object, but <code>typeof null</code> is <code>"undefined"</code> here (item 5), so the narrowing would be wrong.
+The profile check refuses the test, names this rule and suggests <code>x !== null</code>.
+The ported checker stays faithful to TypeScript.
+Wave 20.</li>
+<li><strong><code>console.error</code> is a gap, not a refusal</strong> (owner, 2026-11-29).
+Writing to standard error under the console grant is to be built.
+Section 6 is reworded to match the diagnostic's "yet".</li>
+<li><strong>Two audit recommendations accepted</strong> (owner, 2026-11-29).
+<ul>
+<li><code>Circle[]</code> viewed as <code>readonly Shape[]</code> stays a written gap ("not yet": both views hold references), and both of its diagnostics say so.</li>
+<li><code>xs[xs.length] = v</code> traps rather than appending, consistent with item 16's out-of-range rule.
+It is written in section 5.</li>
+</ul>
+</li>
+<li><strong>Isolate handles carry provenance, fixed before the merge into <code>main</code></strong> (owner, 2026-11-29).
+Wave 20's authority audit (<code>engineering/review-fixes-wave-20.html</code>) found that isolate join and cancellation accept a started isolate's ID without establishing that the caller was issued or sent that handle, so one isolate could join or cancel another it does not hold.
+The fix gives each handle a provenance, and join and cancel accept only a handle the caller holds.
+A legitimate transfer between isolates keeps working, which rules out a spawner-only check.
+Other ID-like handles a guest can name are checked for the same flaw.
+Isolation is never traded.
+Wave 20.
+<ul>
+<li>Built: a handle is a capability in the holder's authority table, handed on by capture or as a message attachment (<code>VM-ISO-010</code>).
+No other handle shared the flaw.
+Two questions stay open.</li>
+</ul>
+</li>
+</ol>
+</section>
+</article>

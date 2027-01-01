@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Array views, generic class interfaces and finite polymorphic recursion</title>
+<article id="H0CJCBT65M" data-kind="log">
+<h1>Array views, generic class interfaces and finite polymorphic recursion</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="HYF9GFPZ7Y" data-kind="section">
+<h2>Array construction and sharing</h2>
+<p>The checker asks for the element of the spread's iterable.
+For example, <code>[...tables.values()]</code> in a <code>TableView[]</code> context allocates an array of the destination type.
+Lowering materializes the iterator in order and converts each yielded table to the required interface as it fills the array.
+Clearing the map leaves the new array intact.
+Mutating an individual table remains visible through its interface.
+A spread involving template parameters uses the enclosing type arguments for its element conversions.</p>
+<p>A readonly view of an existing array keeps its slots.
+The same fixed tuple can lose write access while preserving its length, positional types and element carrier.
+The same reasoning applies to a readonly array or map exposed by a readonly property of an element.
+<code>cart-promotions</code> returns a named array of lines with a mutable discounts list behind a readonly property.
+<code>std-curve-fit</code> exposes its pairs through readonly tuples.
+Both views retain the original arrays.
+A primitive array viewed as an array of boxed union values would require different storage.
+Item 75 makes that refusal permanent.
+<a href="03-profile.html#XET7TX9D65">Array rules</a></p>
+</section>
+<section id="R0C9AEECRW" data-kind="section">
+<h2>Class instances at an implemented interface</h2>
+<p>For a constructed class, the checker substitutes the instance arguments in each declared interface and follows the base class with its substituted arguments.
+The existing member checks protect writable fields and method signatures.
+Lowering requests the interface on the receiver's class family.
+A closed subclass belongs to a constructed receiver's family only at the matching base arguments.
+A factory returning that receiver supplies the same interface proof when its function type is widened.
+Its closure and the returned object retain their identities.
+The class template lists one binding recipe per interface slot.
+The VM instantiates each recipe with the receiver's class arguments.
+A field access reaches its original storage and a method reaches the implementation for the actual receiver.
+No wrapper object is allocated.
+The module format already provides these recipes.
+The backend verifies the slot signatures and includes the bindings in its finite-instantiation check.</p>
+<p>A class such as <code>PairMonoid&lt;A,B&gt;</code> also needs the element carrier of <code>[A,B]</code>.
+The compiler carries the same additional argument in the class type, its base applications, constructors and method receivers.
+The checker chooses it after substituting the declared arguments.
+The same pair of source arguments therefore gives the same nominal instantiation wherever it is mentioned.
+A fixed tuple in a directly called generic method can use the same mechanism.
+Separately compiled signatures retain their existing contract.
+<a href="51-generic-carriers.html">Earlier carrier checks</a></p>
+</section>
+<section id="8VJG0Z4T3R" data-kind="section">
+<h2>Which instantiations a method requires</h2>
+<p>A call to <code>seq.chunk().chunk()</code> requests two method instantiations.
+Putting <code>chunk</code> in the virtual table or the eager method listing of every <code>Seq</code> would also request it for each result.
+A local method with a fixed implementation can be called directly.
+Its callable template remains in the module, and its calls request the required arguments.
+Overridden methods, accessors and published class dispatch still supply their slots.</p>
+<p>The finite-closure check follows occurrences of a type parameter from one definition's argument position to the next.
+An edge expands when it puts that parameter inside a larger type.
+An expanding edge in a strongly connected component means the parameter can return to that position and grow again.
+The diagnostic recovers a path back to the starting position and prints the definitions on the cycle and the expanding substitution.
+This covers indirect recursion and recursion through a virtual slot.
+<a href="14-owner-decisions-2026-11-26.html">Owner decision 76</a></p>
+</section>
+<section id="8XK1JP8W32" data-kind="section">
+<h2>Generic lookups</h2>
+<p>An unchanged generic method signature has a valid carrier contract even when the checker has no substitution mapper.
+For a generic map lookup whose key has passed an absence check, lowering reads the key from its boxed storage using the checked conversion for that type parameter.
+The empty array in <code>domains.get(variable) ?? []</code> takes its contextual element type.
+The map retains its original key and value types.</p>
+</section>
+<section id="ZYP5FCK86M" data-kind="section">
+<h2>Corpus measurement</h2>
+<p>On this branch 125 of 150 programs match their reference output, up from 121 at <code>4bcb5b2d</code>.
+Recording passed all 151 corpus cases, including the manifest check.
+The runner checks every executed program for a <code>TypeMismatch</code> trap before recording its first cause.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Result or next first cause</th></tr>
+</thead>
+<tbody>
+<tr><td><code>async-migrations</code></td><td>Passes with the fresh array of table views.</td></tr>
+<tr><td><code>std-curve-fit</code></td><td>Passes with the shared readonly view of fixed pairs.</td></tr>
+<tr><td><code>lazy-seq</code></td><td>Passes with the corrected formatter and finite sequence instantiations.</td></tr>
+<tr><td><code>segment-monoids</code></td><td>Passes with the pair monoid's instantiated interface and tuple field.</td></tr>
+<tr><td><code>cart-promotions</code></td><td><code>promotions.ts:68:26</code> declares the exhausted switch value as <code>never</code>.</td></tr>
+<tr><td><code>csp-solver</code></td><td><code>solver.ts:173:30</code> declares the exhausted constraint as <code>never</code>.</td></tr>
+<tr><td><code>reactive-cells</code></td><td><code>cells.ts:236:5</code> supplies <code>void</code> as a type argument.</td></tr>
+<tr><td><code>typed-emitter</code></td><td><code>emitter.ts:19:3</code> stores the open mapped field <code>Registrations&lt;Events&gt;</code>.</td></tr>
+</tbody>
+</table>
+<p>The two corpus source corrections and their byte comparisons with Node are recorded in <a href="31-program-corpus.html#AKX94MM0CH">corpus note 31, section 6.4</a>.</p>
+</section>
+<section id="73VN7J8YWE" data-kind="section">
+<h2>Changes to regression expectations</h2>
+<ul>
+<li>The generic-interface refusal now uses a class without the required <code>implements</code> declaration.
+A positive fixture checks the declared view at two type arguments, through a subclass, and as a factory result.</li>
+<li>Five former carrier refusals now execute and print <code>3</code>: the direct and boxed tuple field cases in the matrix, a field passed into a subsequent literal, and a constructor writing the tuple through an argument both directly and through its subclass.
+Each case supplies the tuple witness.</li>
+<li>The inherited-slot fixtures give <code>get</code> a sibling override.
+That keeps the inherited slot observable after fixed local methods became direct calls.
+The image test checks both virtual calls and their slot order.</li>
+<li>The recursion refusals now check the cycle names.
+The former single <code>wrap</code> call has a finite result.
+The refusal fixture calls <code>again</code> on that result, and the positive fixture runs two successive <code>chunk</code> calls.</li>
+</ul>
+</section>
+<section id="VSA2QDJEJ0" data-kind="section">
+<h2>Verification</h2>
+<p>The compiler build completed with zero warnings and errors.
+The TypeScript suite passed 1,705/1,705, including 151/151 corpus cases.
+The Caldril compiler, RMOD fragment and Index suites passed 2,334/2,334, 362/362 and 58/58.
+The VM passed 8/8 CTest cases and all 180 portable tests on each target.</p>
+<p>All 827 kept modules matched native and WASM stdout and exit status.
+After the last subclass change, 826 module binaries, reference sets and expected outputs were byte-identical to the checked run.
+The changed module was replayed on both targets.
+Node also matched the four focused TypeScript run fixtures and the checked-in bytes of both corpus corrections.</p>
+</section>
+</article>

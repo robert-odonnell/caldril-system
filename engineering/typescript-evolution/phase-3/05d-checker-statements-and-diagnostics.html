@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the checker port, wave 2, statements, declarations and diagnostics</title>
+<article id="BCTN010C2D" data-kind="log">
+<h1>Phase 3: the checker port, wave 2, statements, declarations and diagnostics</h1>
+<p>History: the design note of wave 2, stream 4. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>This note covers stream 4 of <a href="05-checker-port.html">05</a>, section 4. It adds checkSourceFile, the statement and declaration checks, the grammar checks and the reporting paths that wave 1 skipped.
+It measures the diagnostics against the upstream <code>.errors.txt</code> baselines, in the discipline of the <code>.types</code> harness.</p>
+<ul>
+<li>Upstream: microsoft/TypeScript at <code>502a981</code> (<code>tsc/internal</code>).</li>
+<li>Branch: <code>ts-phase3-w2-statements</code>, from <code>ts-phase3</code> at <code>b9e6b7a</code>.</li>
+<li>Date: 2026-11-26.</li>
+</ul>
+<p>The flow, relater and inference/iteration streams run in parallel.
+This stream calls them only through seams and stand-ins, each named in section 3.</p>
+<section id="45PB1HCZBC" data-kind="section">
+<h2>1. What is ported</h2>
+<p>The new code is in <code>Caldril.TypeScript.Frontend/Checking/</code>.
+It is about 9,400 lines, not counting blank lines or comments, as <code>partial class Checker</code> files.
+Every file has the attribution header.
+The header lists the upstream functions the file translates and what it leaves out.
+<code>THIRD-PARTY-NOTICES.md</code> has a row for each file.</p>
+<table>
+<thead>
+<tr><th>File</th><th>Upstream</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>DiagnosticModel.cs</code></td><td><code>ast/diagnostic.go</code>, <code>diagnostics/</code>, <code>checker/utilities.go</code>, <code>scanner/</code></td><td><code>CheckerDiagnostic</code>: code, category, message and arguments, message chain, related information. <code>DiagnosticsCollection</code> with upstream's deduplication and <code>CompareDiagnostics</code> order. Error ranges (<code>GetErrorRangeForNode</code>, the token scan). Chain flattening as the baseline writer flattens chains</td></tr>
+<tr><td><code>Diagnostics.Statements.cs</code></td><td><code>diagnostics_generated.go</code></td><td>The 475 messages this stream uses</td></tr>
+<tr><td><code>CompilerOptions.Checks.cs</code></td><td><code>core/compileroptions.go</code></td><td><code>ScriptTarget</code> and the options the checks read (<code>target</code>, <code>noImplicitReturns</code>, <code>noFallthroughCasesInSwitch</code>, <code>allowUnreachableCode</code>, ...)</td></tr>
+<tr><td><code>Checker.SourceFile.cs</code></td><td><code>checker.go</code></td><td><code>GetDiagnostics</code>, checkSourceFile, the checkSourceElement dispatch, deferred nodes, the unreachable-code check, <code>addErrorOrSuggestion</code></td></tr>
+<tr><td><code>Checker.Statements.cs</code></td><td><code>checker.go</code></td><td>Blocks, <code>if</code>, loops, <code>for-in</code> and <code>for-of</code>, <code>return</code>, <code>switch</code>, <code>throw</code>, <code>try</code>, labels, <code>break</code> and <code>continue</code>, the truthiness and condition checks</td></tr>
+<tr><td><code>Checker.Declarations.cs</code></td><td><code>checker.go</code></td><td>Variables, parameters, binding patterns, functions and overloads, type parameters, interfaces, type aliases, enums, modules, imports and exports, the duplicate-declaration and collision checks</td></tr>
+<tr><td><code>Checker.Classes.cs</code></td><td><code>checker.go</code></td><td>checkClassLikeDeclaration: heritage, <code>implements</code>, member overrides (<code>override</code>, abstract, accessibility, property and accessor kinds), index constraints, property initialization, constructors and <code>super</code> calls</td></tr>
+<tr><td><code>Checker.TypeNodeChecks.cs</code></td><td><code>checker.go</code></td><td>The checks of type nodes: references and their type-argument constraints, type literals, mapped, conditional, <code>infer</code>, indexed access, tuples and type operators</td></tr>
+<tr><td><code>Checker.ExpressionChecks.cs</code>, <code>Checker.BinaryExpressions.cs</code>, <code>Checker.PropertyAccess.cs</code>, <code>Checker.IndexedAccess.cs</code></td><td><code>checker.go</code>, <code>utilities.go</code></td><td>The expression reports: <code>this</code> and <code>super</code>, unary, <code>delete</code>, <code>satisfies</code>, conditional, implicit <code>any</code> and widening, assignment targets, binary and compound operators, destructuring assignment, property and element access with spelling suggestions, private names, readonly and the indexed-access errors</td></tr>
+<tr><td><code>Checker.NameResolution.cs</code></td><td><code>checker.go</code>, <code>core/core.go</code></td><td>The resolveName callbacks: unresolved names and their suggestions, use before declaration, type-only and value-only meanings</td></tr>
+<tr><td><code>Checker.CallResolution.cs</code></td><td><code>checker.go</code></td><td>resolveCall, resolveNewExpression and resolveTaggedTemplate with reporting: arity, type-argument and argument errors, the overload-failure chains and related information, invocation errors</td></tr>
+<tr><td><code>Checker.SymbolDiagnostics.cs</code></td><td><code>checker.go</code></td><td>Merge errors: duplicate declarations with their related information</td></tr>
+<tr><td><code>GrammarChecks.cs</code></td><td><code>grammarchecks.go</code></td><td>The grammar checks for the profile's surface: modifiers, parameter lists, accessors, heritage, object literals, <code>for-in</code> and <code>for-of</code>, variable declarations, ambient contexts, <code>break</code> and <code>continue</code>, and more</td></tr>
+<tr><td><code>ProgramDiagnostics.cs</code></td><td><code>compiler/program.go</code>, <code>scanner/scanner.go</code></td><td><code>GetSemanticDiagnostics</code>: the binder's diagnostics, the checker's, and the <code>@ts-ignore</code> and <code>@ts-expect-error</code> directives. <code>SortAndDeduplicateDiagnostics</code></td></tr>
+<tr><td><code>Relater.Reporting.cs</code></td><td><code>relater.go</code></td><td>A stand-in for the relater stream (section 3)</td></tr>
+</tbody>
+</table>
+<p>The public API:</p>
+<ul>
+<li><code>Checker.GetDiagnostics(SourceFile)</code>: the checker's diagnostics for a file, sorted.
+It checks the file on first use.</li>
+<li><code>GetSuggestionDiagnostics(SourceFile)</code> and <code>GetGlobalDiagnostics()</code>.</li>
+<li><code>ProgramDiagnostics.GetSemanticDiagnostics(checker, file)</code>: what upstream's program reports for a file.
+That is the binder's and the checker's diagnostics, filtered by the comment directives.</li>
+<li><code>ProgramDiagnostics.SortAndDeduplicateDiagnostics</code>.</li>
+<li><code>Checker.Diagnostics</code> still lists the diagnostics in the order they were reported.</li>
+</ul>
+<p>Changes to wave 1's code: where this stream ports a function with its reporting, wave 1's silent version is removed from the shared file.
+A pointer comment marks the spot.
+Section 5 lists those edits.</p>
+</section>
+<section id="ZB4PM5F2Q3" data-kind="section">
+<h2>2. Measurement</h2>
+<p>The harness is in <code>tests/Caldril.TypeScript.Frontend.Tests/Checking/</code>.
+It has three parts:</p>
+<ul>
+<li><code>ErrorBaseline.cs</code> reads the <code>.errors.txt</code> format.</li>
+<li><code>ErrorBaselineComparison.cs</code> runs a case and compares it.</li>
+<li><code>ErrorBaselineTests.cs</code> is the test.</li>
+</ul>
+<p>The harness works the way the <code>.types</code> harness does:</p>
+<ul>
+<li><strong>Selection.</strong>
+It uses the same rule (<code>UpstreamCorpus.Select</code>) and the same baseline variant.
+It applies the variant's options.</li>
+<li><strong>Libs.</strong>
+The lib files are read from the checkout at test time.
+Nothing upstream is committed.</li>
+<li><strong>Isolation.</strong>
+Each case runs on its own thread, with a 10-second limit and cooperative cancellation.</li>
+</ul>
+<p>The test file's diagnostics are compared with the baseline's header lines on these points:</p>
+<ul>
+<li>code;</li>
+<li>position (line and column);</li>
+<li>the flattened message text, chain included;</li>
+<li>related information, counted separately.</li>
+</ul>
+<p>Each baseline diagnostic, and each of ours, falls into one of five groups:</p>
+<ul>
+<li><strong>matched</strong>;</li>
+<li><strong>mismatched</strong>, by category: position, message, or chain;</li>
+<li><strong>missing</strong>: the baseline has it, it is of a ported code, and we lack it;</li>
+<li><strong>extra</strong>: we report it and the baseline does not;</li>
+<li><strong>not attempted</strong>: the code is not ported, or the diagnostic is in a lib file.</li>
+</ul>
+<p>Agreement is matched as a share of matched, mismatched, missing and extra.
+The report also gives these breakdowns, each with examples:</p>
+<ul>
+<li>the numbers by code;</li>
+<li>the codes not attempted;</li>
+<li>the cases with the most disagreements;</li>
+<li>the slowest cases.</li>
+</ul>
+<p>Environment variables:</p>
+<ul>
+<li><code>RILL_TS_ERRORS_SAMPLE</code>: the sample size, or <code>all</code>;</li>
+<li><code>RILL_TS_ERRORS_SKIP</code> and <code>RILL_TS_ERRORS_CASE</code>: run a slice, or the cases whose path matches;</li>
+<li><code>RILL_TS_ERRORS_REPORT</code>: write the report to a file;</li>
+<li><code>RILL_TS_ERRORS_TIMEOUT</code> and <code>RILL_TS_ERRORS_EXAMPLES</code>: the time limit and the number of examples.</li>
+</ul>
+<table>
+<thead>
+<tr><th></th><th>Default sample (300)</th><th>All eligible (9,198)</th></tr>
+</thead>
+<tbody>
+<tr><td>Cases compared (with baseline diagnostics)</td><td>277 (140)</td><td>8,638 (4,600)</td></tr>
+<tr><td>Cases fully matched</td><td>199</td><td>5,851</td></tr>
+<tr><td>Baseline diagnostics in compared cases</td><td>1,025</td><td>26,495</td></tr>
+<tr><td><strong>Matched</strong></td><td><strong>616 of 1,061 attempted (58.1%)</strong></td><td><strong>16,257 of 28,402 (57.2%)</strong></td></tr>
+<tr><td>Mismatched: chain / message / position</td><td>29: 23 / 6 / 0</td><td>2,091: 1,690 / 367 / 34</td></tr>
+<tr><td>Missing (of them, decided by the flow seams)</td><td>296 (282)</td><td>5,477 (4,192)</td></tr>
+<tr><td>Extra</td><td>120</td><td>4,577</td></tr>
+<tr><td>Not attempted</td><td>84</td><td>2,670</td></tr>
+<tr><td>Related information of matched diagnostics</td><td>25 of 28</td><td>929 of 1,051</td></tr>
+<tr><td>Time</td><td>13 s</td><td>153 s</td></tr>
+</tbody>
+</table>
+<p>The test asserts a regression floor of 57.5% of attempted diagnostics on the default sample, 57% on other runs, and no harness failure.
+Cases skipped: 23 of 300 and 560 of 9,198.
+Parse errors in our grammar account for 479 of the 560.
+Four cases time out on the full run (section 5).</p>
+<section id="EX7FT0WNX0" data-kind="section">
+<h3>Where the disagreements are</h3>
+<p>On the full run, most disagreements belong to the other streams.
+The numbers below are matched, mismatched, missing and extra.</p>
+<ul>
+<li>
+<p><strong>Flow (the flow stream).</strong>
+Every one of these waits on flow analysis:</p>
+<ul>
+<li><code>TS2454</code>, used before being assigned: 4,131 missing.
+It is in the default sample too: <code>comparisonOperatorWithSubtypeObjectOnInstantiatedCallSignature.ts</code> alone has 282.</li>
+<li><code>TS17009</code>, <code>super</code> before <code>this</code>: 33 missing.</li>
+<li><code>TS2564</code>, property initialization in classes with a constructor: 107 missing.</li>
+<li>Without narrowing, many extras appear:
+<ul>
+<li><code>TS2339</code>: 898 extra;</li>
+<li><code>TS18048</code>, <code>TS18047</code>, <code>TS18046</code> and <code>TS2532</code>: 398 extra;</li>
+<li><code>TS2722</code>: 38 extra;</li>
+<li>part of <code>TS2322</code> and <code>TS2345</code>.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>Relater (the relater stream).</strong>
+The stand-in elaborates only missing properties:</p>
+<ul>
+<li><code>TS2322</code>: 956 / 1,162 / 556 / 1,507;</li>
+<li><code>TS2345</code>: 408 / 263 / 34 / 584;</li>
+<li><code>TS2430</code>: 0 / 191 / 4 / 18;</li>
+<li><code>TS2769</code>: 42 / 93 / 7 / 9;</li>
+<li><code>TS2415</code> and <code>TS2416</code>.</li>
+</ul>
+<p>Most of the mismatched chains are here.
+Excess property checks (<code>TS2353</code>, 161 not attempted) and weak types are the relater's. Generic-signature comparisons (<code>TS2365</code> and <code>TS2367</code> extras in the <code>comparisonOperatorWith*</code> cases) and constraint checks on <code>keyof T</code> (<code>TS2344</code>, 160 extra) also come from the relater.</p>
+</li>
+<li>
+<p><strong>This stream's own gaps.</strong></p>
+<ul>
+<li><code>TS6133</code> and <code>TS6196</code> (unused declarations): 272 not attempted.
+<code>noUnusedLocals</code> records its nodes but does not report.</li>
+<li><code>TS2550</code> (88 not attempted) is the missing-lib suggestion for properties.
+It needs upstream's lib feature map.
+<code>TS2583</code> has 9 missing, not investigated.</li>
+<li><code>TS2307</code> (cannot find module) needs module resolution.</li>
+<li><code>TS2488</code> (iteration, 66 not attempted) belongs to stream 3.</li>
+<li><code>TS2536</code> (28 missing): checkIndexedAccessIndexType's generic cases.</li>
+<li>The parser-level TS1xxx codes that our grammar reports differently: <code>TS1005</code> (78 missing), <code>TS1212</code>, <code>TS1100</code> and others.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="EJSJ929BYN" data-kind="section">
+<h3>The <code>.types</code> harness after this stream</h3>
+<p>The <code>.types</code> comparison now checks the file before its type walk, as upstream's harness does.
+Upstream writes the <code>.types</code> baseline from a program that has already been checked.
+The check gets half of the case's time.
+If the check runs out of time, the case is walked again by a fresh checker that has not checked, and the walk gets the case's full time.
+Three cases take that path.
+<code>RILL_TS_TYPES_NOCHECK=1</code> turns the check off.
+<code>RILL_TS_TYPES_CASES=&lt;file&gt;</code> writes each case's count of mismatched lines, so that two runs can be compared case by case.</p>
+<table>
+<thead>
+<tr><th><code>.types</code></th><th>Before (<code>b9e6b7a</code>)</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td>Default sample: matched lines</td><td>10,237 of 10,690 (95.8%)</td><td>10,275 of 10,690 (96.1%)</td></tr>
+<tr><td>Default sample: cases fully matched</td><td>224 of 277</td><td>225 of 277</td></tr>
+<tr><td>All eligible: matched lines</td><td>433,445 of 467,511 (92.7%)</td><td>433,705 of 467,511 (92.8%)</td></tr>
+<tr><td>All eligible: cases fully matched</td><td>6,988 of 8,640</td><td>7,028 of 8,640</td></tr>
+</tbody>
+</table>
+<p>Compared case by case on the full run:</p>
+<ul>
+<li>43 cases have fewer mismatched lines, 263 lines in all.</li>
+<li>One case has more: <code>instantiationExpressionConstraintInStaticClassExpression.ts</code>, by 3 lines.
+Checking the class expression in <code>static B = class B&lt;T extends A = A&gt;</code> relates <code>T</code>'s default to its constraint.
+That relation reaches the type of <code>child</code> while the type of <code>B</code> is being resolved, so <code>B</code> becomes circular (<code>typeof B</code> turns into <code>any</code>).
+Wave 1 already had the circularity on <code>child</code> in this case, and upstream has neither.
+The cause is likely the order in which wave 1 resolves variances.
+It was not found here.</li>
+</ul>
+<p>The floors are raised to 96% (default sample) and 92% (other runs).</p>
+</section>
+</section>
+<section id="9WZ02E9KZQ" data-kind="section">
+<h2>3. What is stubbed</h2>
+<p>The seams and stand-ins this stream calls.
+Each one names the stream that replaces it.</p>
+<ul>
+<li>
+<p><strong><code>Relater.Reporting.cs</code> (relater stream).
+Delete this file when the full relater merges.</strong>
+It holds the reporting entry points with upstream's signatures:</p>
+<ul>
+<li><code>CheckTypeAssignableTo</code> and <code>CheckTypeAssignableToEx</code>;</li>
+<li><code>CheckTypeComparableTo</code>;</li>
+<li><code>CheckTypeRelatedTo</code> and <code>CheckTypeRelatedToEx</code>;</li>
+<li><code>CheckTypeAssignableToAndOptionallyElaborate</code> and <code>CheckTypeRelatedToAndOptionallyElaborate</code>;</li>
+<li><code>ReportDiagnostic</code> and <code>GetTypeNamesForErrorDisplay</code>;</li>
+<li><code>IsSignatureAssignableTo</code>.</li>
+</ul>
+<p>The stand-in decides relations through <code>IsTypeRelatedTo</code>.
+It reports upstream's head message (reportRelationError), with one level of elaboration: the missing properties of an object target. elaborateError answers false.
+<code>IsSignatureAssignableTo</code> follows compareSignaturesRelated's arity, parameter and return rules.
+It does not have the top-signature, generic instantiation, <code>this</code>-type and callback rules.</p>
+</li>
+<li>
+<p><strong>Flow (flow stream).</strong>
+Each of these is a one-line body for the flow stream to replace:</p>
+<ul>
+<li><code>IsReachableFlowNodeForUnreachableCheck</code> (<code>Checker.SourceFile.cs</code>) answers true.
+Only the nodes the binder marks unreachable report <code>TS7027</code>.</li>
+<li><code>IsReachableFlowNodeForFallthrough</code> (<code>Checker.Statements.cs</code>) takes the binder's fall-through node as reachable unless the binder marked it unreachable (<code>TS7029</code>).</li>
+<li>The implicit-return checks (<code>TS2366</code> and <code>TS7030</code>) use wave 1's syntactic <code>FunctionHasImplicitReturn</code> until the flow stream replaces it.</li>
+<li><code>IsPostSuperFlowNodeForSuperCheck</code> (<code>Checker.ExpressionChecks.cs</code>) answers true, so <code>TS17009</code> and <code>TS17011</code> are not reported.</li>
+<li><code>IsFlowTypeOfAutoTypedVariableComputed</code> (<code>Checker.ExpressionChecks.cs</code>) answers false.
+With wave 1's <code>GetFlowTypeOfReferenceEx</code>, which returns the declared type, an auto-typed <code>let x;</code> would report <code>TS7034</code> and <code>TS7005</code> at every reference: 14,000 extras on the full run, nearly all in <code>largeControlFlowGraph.ts</code>.
+The flow stream deletes this seam and its use in checkIdentifier.</li>
+<li><code>TS2454</code> and <code>TS2564</code> (for classes with a constructor) are ported as upstream writes them.
+They cannot fire until <code>GetFlowTypeOfReferenceEx</code> computes flow types.</li>
+</ul>
+</li>
+<li>
+<p><strong>Iteration (stream 3).</strong> checkForOfStatement and the generator cases of the widening reports read wave 1's iteration seam (<code>GetIteratedTypeOrElementType</code>).
+The generator return checks treat the iteration types as absent.</p>
+</li>
+<li>
+<p><strong>Not translated, and listed in each file's header:</strong></p>
+<ul>
+<li>JSX, decorators, JSDoc and JS files.</li>
+<li>Module resolution: imports resolve to <code>unknownSymbol</code>, so the alias and re-export checks that need the target module are not translated.</li>
+<li><code>using</code> declarations.</li>
+<li>The emit-helper checks.</li>
+<li>The unused-identifier reports.</li>
+<li>The missing-lib suggestions.</li>
+<li><code>Symbol.hasInstance</code> for <code>instanceof</code>.</li>
+<li>The variance-annotation check of checkTypeParameterDeferred.</li>
+<li>The trailing-comma and empty-list grammar checks: the adapter keeps no node lists.</li>
+<li>Suggestion-only checks such as checkGrammarNumericLiteral.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="STS25MFJCT" data-kind="section">
+<h2>4. Interfaces other streams rely on</h2>
+<ul>
+<li>
+<p><strong>Reporting.</strong></p>
+<ul>
+<li><code>Error(node, message, args)</code> returns the <code>CheckerDiagnostic</code>, so the caller can add related information.</li>
+<li><code>AddDiagnostic</code>, <code>NewDiagnosticForNode</code>, <code>NewDiagnosticChainForNode</code> and <code>CreateDiagnosticForNode</code>.</li>
+<li><code>AddErrorOrSuggestion</code>, <code>GrammarErrorOnNode</code> and <code>GrammarErrorOnFirstToken</code>.</li>
+</ul>
+<p>A chain is a <code>CheckerDiagnostic</code> with <code>MessageChain</code>.
+This is upstream's model.
+The relater's elaboration builds chains this way and passes them to <code>ReportDiagnostic</code>.</p>
+</li>
+<li>
+<p><strong><code>CheckerDiagnostic</code> is now a class (<code>DiagnosticModel.cs</code>).</strong>
+It replaces wave 1's <code>record (Node?, int, string)</code>.
+The constructor <code>(Node?, int code, string message)</code> is kept for code written against wave 1.</p>
+</li>
+<li>
+<p><strong>Messages.</strong>
+This stream's messages are in <code>Diagnostics.Statements.cs</code>.
+Another stream that adds one of the same name gets a duplicate-member compile error.
+The fix is to delete the copy from one file.
+The harness counts a code as ported when any <code>Diagnostic</code> field declares it, so each new message moves its code from not attempted to attempted.</p>
+</li>
+<li>
+<p><strong>The checks the relater's elaboration needs.</strong>
+<code>CheckTypeAssignableToAndOptionallyElaborate</code> takes the expression to elaborate.
+Variable declarations, returns, arguments, assignments and <code>satisfies</code> already call it with that expression, so the full relater gets expression elaboration without changes here.</p>
+</li>
+<li>
+<p><strong>Harness.</strong>
+<code>ErrorBaselineTests</code> floors.
+Each stream that lands should raise both floors to just under its new figure.
+The flow stream should expect the missing count to fall by up to the 4,192 that wait on its seams, and its extras to fall too.</p>
+</li>
+</ul>
+</section>
+<section id="KPC842GE1A" data-kind="section">
+<h2>5. Notes for the integrator</h2>
+<ul>
+<li><strong>Edits outside this stream's new files.</strong>
+Each one is either a seam body or the removal of a function that this stream replaces:
+<ul>
+<li><code>Checking/Checker.cs</code>:
+<ul>
+<li>the <code>CheckerDiagnostic</code> record is removed (it is now in <code>DiagnosticModel.cs</code>);</li>
+<li><code>diagnostics</code> is a <code>DiagnosticsCollection</code>;</li>
+<li><code>Error</code> and <code>AddDiagnostic</code> return the diagnostic;</li>
+<li><code>CompilerOptions</code> is <code>partial</code>;</li>
+<li>the resolveName callbacks are wired;</li>
+<li><code>TS2302</code>;</li>
+<li>getGlobalType reports <code>Cannot_find_global_type_0</code>.</li>
+</ul>
+</li>
+<li><code>Checking/Checker.Expressions.cs</code>:
+<ul>
+<li>removed checkBinaryLikeExpression, checkPropertyAccessExpressionOrQualifiedName, the prefix and postfix unary checks, checkConditionalExpression and checkThisExpression;</li>
+<li>class expressions, <code>delete</code> and <code>satisfies</code> call checkClassExpression, checkDeleteExpression and checkSatisfiesExpression;</li>
+<li>function expressions are deferred and their grammar checked;</li>
+<li>checkSignatureDeclaration runs after the contextual check;</li>
+<li>type assertions are checked and deferred;</li>
+<li>checkIdentifier has its reports;</li>
+<li>checkObjectLiteral runs checkGrammarObjectLiteralExpression.</li>
+</ul>
+</li>
+<li><code>Checking/Relater.cs</code> (the relater stream's file): PropertyRelatedTo no longer resolves the source property's type when the target property is <code>any</code> or <code>unknown</code>.
+This is upstream's isPropertySymbolTypeRelated rule.
+Without it, checking <code>satisfies</code> makes <code>noCircularitySelfReferentialGetter3.ts</code> circular.
+The full relater has the same rule.</li>
+<li><code>Checking/Checker.Calls.cs</code>: the resolve functions, checkTypeArguments and isSignatureApplicable are removed (they are now in <code>Checker.CallResolution.cs</code>); <code>TS7009</code>.</li>
+<li><code>Checking/Checker.TypeNodes.cs</code>: getPropertyTypeForIndexType is removed (it is now in <code>Checker.IndexedAccess.cs</code>); checkComputedPropertyName reports <code>TS2464</code>.</li>
+<li><code>Checking/Checker.DeclaredTypes.cs</code>: the simplified isBlockScopedNameDeclaredBeforeUse is removed (it is now in <code>Checker.NameResolution.cs</code>).</li>
+<li><code>Checking/Checker.TypeOfSymbol.cs</code>: the widening and implicit-<code>any</code> reports, accessors, and binding elements (<code>TS7031</code>).</li>
+<li><code>Checking/Checker.Signatures.cs</code>: reportErrorsFromWidening in getReturnTypeFromBody.</li>
+<li><code>Checking/Checker.Symbols.cs</code>: reportMergeSymbolError and <code>Cannot_augment_module</code>.</li>
+<li><code>Binding/NameResolver.cs</code>: the inputs that resolveName's callbacks read: <code>LastLocation</code>, <code>AssociatedDeclarationForContainingInitializerOrBindingName</code>, <code>WithinDeferredContext</code>, and the static-member reference to a type parameter.</li>
+<li><code>THIRD-PARTY-NOTICES.md</code>: the rows.</li>
+<li><code>tests/.../Checking/TypeBaselineComparison.cs</code> and <code>TypeBaselineTests.cs</code>: the check before the walk, the per-case dump, and the floors.</li>
+</ul>
+</li>
+<li><strong>Merging with the relater stream.</strong>
+Delete <code>Relater.Reporting.cs</code>, then keep the relater's members of the same names.
+A conflict is likely where the relater also rewrites <code>IsSignatureAssignableTo</code> or the <code>CheckTypeAssignableTo</code> family.
+The callers here use upstream's signatures.</li>
+<li><strong>Merging with the flow stream.</strong>
+Replace the seam bodies (section 3).
+Delete <code>IsFlowTypeOfAutoTypedVariableComputed</code> and its use in <code>CheckIdentifier</code>.</li>
+<li><strong>Timeouts.</strong>
+<code>recursiveTypeComparison.ts</code> and <code>performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignatures.ts</code> now time out in the <code>.errors.txt</code> run.
+Checking the declaration <code>var stuck: Property&lt;number&gt; = p</code> sends wave 1's relater into a deep recursion, because it has no deep-nesting check (<code>isDeeplyNestedType</code>).
+The full relater fixes this.
+The <code>.types</code> run walks these cases unchecked (section 2).
+<code>promisePermutations.ts</code> and <code>crossProductUnionIntersectionRepeatedPropDeclarationsNoOOM1.ts</code> timed out before this stream.</li>
+<li><strong>Runtime.</strong>
+The compile pipeline does not run the checker, so the runtime is unchanged.
+No WASM parity run was needed.</li>
+</ul>
+</section>
+</article>

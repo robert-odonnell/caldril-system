@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Values, slots, and handles</title>
+<article id="VM-VALUES" data-kind="specification">
+<h1>Values, slots, and handles</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Values, slots, and handles</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.5</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>Every register and scalar local the VM touches is one 64-bit cell, every object field one 32-bit slot, and every array element one element of its array's width (<code>VM-LAYOUT-003</code>).
+This chapter specifies what a cell and a slot physically are (plain integers with no bit-level primitive/reference tag), how the VM knows what a given slot means (a statically declared <code>VmValueType</code>, recorded by the loader and verifier rather than read back from the bits at execution time), and the several independent, mutually non-interchangeable ways a slot's bits can serve as an opaque handle into a VM-owned table — a GC heap reference or a capability binding.
+An isolate's handle is a capability binding; no slot holds a bare isolate identifier.</p>
+<p>It does not own the compile-time classification that produces a slot's declared kind in the first place (the compiler's executable IR, <code>CMP-IR</code>, states it), or the delivery and authority semantics attached to a port or capability handle once it has been decoded (<code>VM-PORTS</code>, <code>VM-CAPABILITIES</code>).
+Input is a loaded, verified program whose registers and locals already carry a <code>VmValueType</code>; output is the set of invariants an opcode handler, the GC, or a host boundary can rely on when it reads, writes, copies, or reinterprets a slot's bits.</p>
+<section id="CW60BH7DZQ" data-kind="section">
+<h2>Model</h2>
+<p>A slot's 32 bits are literal for <code>I32</code>, <code>Bool</code>, <code>U8</code> (zero-extended, <code>0..255</code>), <code>F32</code> (the IEEE 754 binary32 bit pattern), and <code>TypeId</code>, but two independent conventions turn those same bits into an opaque handle resolved through a VM-owned table instead.
+What keeps them apart is the slot's declared <code>VmValueType</code> together with the table each decoder consults, not the sign bit: the declared kind decides which decoder ever sees a slot's bits, and a value produced by one encoding is never valid input to another's decoder.
+The sign column below records only the range each encoding happens to produce.
+A capability whose index reaches <code>0x80000</code> is a negative <code>int32_t</code>, so sign separates nothing on its own:</p>
+<table>
+<thead>
+<tr><th>Encoding</th><th>Sign</th><th>Layout</th><th>Table indexed</th><th>Implementation locator (informative)</th></tr>
+</thead>
+<tbody>
+<tr><td>GC reference (<code>RefTag</code>)</td><td>positive; <code>0</code> = undefined, <code>4</code> = null</td><td>2-bit tag + 20-bit index + 9-bit generation</td><td>string / array / object heap</td><td><code>memory/handles.h</code></td></tr>
+<tr><td>Capability (<code>Cap&lt;S&gt;</code>)</td><td>either — an index of <code>0x80000</code> or above sets bit 31; <code>0</code> = invalid</td><td>20-bit index + 12-bit generation, read as unsigned bits</td><td>the executing isolate's authority table</td><td><code>isolate/authority_table.h</code></td></tr>
+</tbody>
+</table>
+<p><code>VmValueType::Handle</code> is the erased supertype spanning the reference-shaped rows of this table: it says a slot holds <em>some</em> opaque handle without committing the verifier to which concrete encoding fills it.</p>
+</section>
+<section id="VRA17EC31M" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-VAL-001" data-kind="rule">
+<h3>VM-VAL-001 — 64-bit register cells, 32-bit field slots</h3>
+<ol>
+<li id="VM-VAL-001(1)" data-kind="clause">
+<p>Every VM register and scalar local is a 64-bit cell (<code>VmCell</code>, an <code>int64_t</code>); every object field is one 32-bit signed word (<code>int32_t</code>); and an array element is stored at its array's element width.
+Width varies only in heap storage, never in registers: a small register file of fixed cells keeps the interpreter's dispatch loop simple, and holding a 64-bit value in a pair of 32-bit registers would change the calling convention at every call, closure, interface and generic slot.</p>
+</li>
+<li id="VM-VAL-001(2)" data-kind="clause">
+<p>An <code>i64</code> or <code>f64</code> value (<code>VmValueType::I64</code>, <code>F64</code>) fills a whole cell — the two's-complement integer or the IEEE 754 binary64 bit pattern — and occupies two consecutive 32-bit slots, low half first, in an object or struct.</p>
+</li>
+<li id="VM-VAL-001(3)" data-kind="clause">
+<p>Every other value kind is 32-bit: it occupies a cell's low half, and its high half is unspecified: every 32-bit consumer reads only the low half, which a 32-bit producer may leave beside stale high bits, and only 64-bit producers write a cell a 64-bit consumer reads.</p>
+</li>
+<li id="VM-VAL-001(4)" data-kind="clause">
+<p>A cell's or slot's own bits carry no tag distinguishing a primitive scalar from a reference.</p>
+</li>
+<li id="VM-VAL-001(5)" data-kind="clause">
+<p>No frame holds the bytes of a struct: a value of a struct type is its box (<code>VM-VER-004(1)</code>).</p>
+</li>
+<li id="VM-VAL-001(6)" data-kind="clause">
+<p>Which slot an instruction reads or writes is itself a separate <code>uint16_t</code> operand index, decoupled from the <code>int32_t</code> value width the addressed slot holds.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VAL-002" data-kind="rule">
+<h3>VM-VAL-002 — value kind is verifier-declared, not runtime-tagged</h3>
+<ol>
+<li id="VM-VAL-002(1)" data-kind="clause">
+<p>Each register and local carries a statically declared <code>VmValueType</code> — <code>I32</code>, <code>Bool</code>, <code>String</code>, <code>Array</code>, <code>Handle</code>, <code>Object</code>, <code>TypeId</code>, <code>Cap</code>, <code>U8</code>, <code>F32</code>, <code>I64</code>, or <code>F64</code> — recorded by the loader and verifier, not a tag carried in the slot's bits at execution time.
+<code>U8</code> and <code>F32</code> are kinds of their own, which the verifier checks, not <code>I32</code> under other names, so the runtime always knows what a slot holds.</p>
+</li>
+<li id="VM-VAL-002(2)" data-kind="clause">
+<p><code>isRefValueType</code> classifies <code>String</code>, <code>Array</code>, <code>Handle</code>, and <code>Object</code> as GC-reference-bearing and the remaining eight kinds as non-reference.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A register must hold every bit pattern of an <code>i64</code> or <code>f64</code> and also carry smaller values and handles through the calling convention, and ordinary scalar bits can coincide with a valid handle encoding.
+The declared slot kind, or the resolved type witness at a generic slot, tells the verifier and collector how to interpret those bits.
+The <code>RefTag</code> inside an actual heap handle distinguishes kinds of reference only after that first decision.
+This preserves fixed-width registers and whole-cell moves.</p>
+</section>
+<section id="VM-VAL-003" data-kind="rule">
+<h3>VM-VAL-003 — GC references carry a tag, slot index, and allocation generation</h3>
+<ol>
+<li id="VM-VAL-003(1)" data-kind="clause">
+<p>A string, array, or object reference is a positive <code>int32_t</code>: bits 1..0 hold <code>RefTag</code> (<code>Obj</code> = 1, <code>Str</code> = 2, <code>Arr</code> = 3), bits 21..2 hold a 20-bit slot index, bits 30..22 hold a 9-bit allocation generation, and bit 31 is zero; two values name no heap object and are absent references of all three kinds: <code>0</code> is undefined, and the null of a language with one absent value, and <code>4</code> is null in a language with both.</p>
+</li>
+<li id="VM-VAL-003(2)" data-kind="clause">
+<p>Decoding treats <code>0</code> and <code>4</code> as <code>NullDeref</code>, and rejects a negative value, a mismatched tag, or a decoded index of <code>0</code> with a caller-chosen trap (<code>InvalidString</code>, <code>InvalidArray</code>, or <code>InvalidHandle</code>).</p>
+</li>
+<li id="VM-VAL-003(3)" data-kind="clause">
+<p>Every heap-allocation entry point returns its handle already encoded with the slot's generation.
+Resolution checks the generation and allocation liveness on every use; failure traps <code>InvalidHandle</code>, including after collection and slot reuse.
+Decoding passes the complete index-and-generation payload to resolution, never a bare slot index.</p>
+</li>
+<li id="VM-VAL-003(4)" data-kind="clause">
+<p>A new slot starts at generation 0. Sweep advances its generation before making it available for reuse.
+After generation 511 is reclaimed, the slot retires.
+Only a full collection proving that no remaining handle of any generation names that slot may reset it to generation 0 and return it to the free pool; no outstanding identity can thereby alias a new allocation.
+Host-held opaque handles and debugger-exported handles pin their slot until released.
+Each typed heap has at most 1,048,575 non-sentinel slots, but no lifetime allocation bound.
+Allocation fails (<code>InvalidHandle</code>) when no eligible slot remains: slots are live, or retired and still referenced or pinned.
+Handles cannot be carried into another heap/isolate.</p>
+</li>
+<li id="VM-VAL-003(5)" data-kind="clause">A task is a normal object handle with a private binding in the live object slot.
+Every operation checks generation, class and binding in the owning isolate.
+No scalar conversion or copying of object fields can supply a binding.</li>
+</ol>
+<p><strong>Why.</strong>
+A full collection can prove that no surviving handle of any generation names an index, counting host and debugger pins, and only then resets it.
+That removes a lifetime allocation ceiling for long-lived isolates.</p>
+</section>
+<section id="VM-VAL-004" data-kind="rule">
+<h3>VM-VAL-004 — no value names a place</h3>
+<ol>
+<li id="VM-VAL-004(1)" data-kind="clause">
+<p>Reference: No instruction makes the address of a local, a field or an element (<code>OPCODE-003(1)</code>).
+A place is named by the instruction that reads or writes it: a local by its index, a field by its object's handle and its index, and an element by its array's handle and its index.</p>
+</li>
+<li id="VM-VAL-004(2)" data-kind="clause">
+<p>RMOD's value kind <code>Address</code> keeps its number, which is never used again, and a module that declares such a slot is refused (<code>VM-VER-004(2)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-VAL-005" data-kind="rule">
+<h3>VM-VAL-005 — Handle is the erased reference supertype, gated by provenance</h3>
+<ol>
+<li id="VM-VAL-005(1)" data-kind="clause">
+<p><code>VmValueType::Handle</code> is the VM's erased supertype for a reference whose exact kind — <code>Object</code>, <code>String</code>, or <code>Array</code> — cannot be pinned statically; it is required for interface and value boxing, and isolate-spawn operands ; the loader must reject a <code>Handle</code>-kind slot whose semantic type is not itself reference-shaped unless the slot carries <code>RmodValueSlotRole::GenericAbi</code>.</p>
+</li>
+<li id="VM-VAL-005(2)" data-kind="clause">
+<p><code>RmodValueSlotRole::Transport</code> is accepted only on a raw <code>Handle</code> register — never on a local, and never on a non-<code>Handle</code> register.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VAL-006" data-kind="rule">
+<h3>VM-VAL-006 — capability handles, and an isolate handle is one</h3>
+<ol>
+<li id="VM-VAL-006(1)" data-kind="clause">
+<p>A capability value (<code>VmValueType::Cap</code>) packs a 20-bit index and a 12-bit generation into one <code>int32_t</code>; index <code>0</code> is never minted, so <code>0</code> is always invalid.
+It resolves only against the executing isolate's authority table (<code>VM-PORTS</code>, <code>VM-CAPABILITIES</code>): the same bits name nothing in another isolate, and a value whose index or generation matches no live entry traps <code>InvalidCapability</code>.</p>
+</li>
+<li id="VM-VAL-006(2)" data-kind="clause">
+<p>Capability slots are never traced by the collector.</p>
+</li>
+<li id="VM-VAL-006(3)" data-kind="clause">
+<p>The verifier must reject a capability register in constants, arithmetic, comparisons, and branches, and reject moves between a capability slot and any non-capability slot other than a generic-ABI or transport slot.
+These restrictions guard against accidental reinterpretation; they do not establish provenance, and the trust boundary for authority is the isolate (<code>VM-CAP-002(4)</code>).</p>
+</li>
+<li id="VM-VAL-006(4)" data-kind="clause">
+<p>An isolate handle is a capability value in this encoding (<code>VM-ISO-010(1)</code>): its table entry's target is the isolate, and the value is the entry's index and generation, never the isolate's identifier in the execution registry.
+That identifier is VM-internal and no program slot holds it, so an isolate is named only through the table of the isolate that holds its handle.
+The capability encoding is not interchangeable with a GC <code>RefTag</code> handle — each resolves through its own VM-owned table, and the separation rests on that provenance and on the declared kind restrictions of clause 3, not on the sign bit: capability resolution reads the value as unsigned bits, so a capability's sign carries no information at all.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VAL-007" data-kind="rule">
+<h3>VM-VAL-007 — reference-ness for copies and write barriers comes from static layout</h3>
+<ol>
+<li id="VM-VAL-007(1)" data-kind="clause">
+<p>Plain data-movement opcodes — <code>MOV</code>, <code>LdField</code>/<code>StField</code> — copy whichever bit pattern a slot holds without decoding it.
+A field access first checks that its register and the slot hold the same storage (<code>VM-VAL-009</code>).</p>
+</li>
+<li id="VM-VAL-007(2)" data-kind="clause">
+<p>A field store additionally consults the target class's static <code>fieldIsRef</code> layout metadata to decide whether to run the GC write barrier: the barrier fires because of declared layout, not because the stored <code>int32_t</code> was decoded and inspected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VAL-008" data-kind="rule">
+<h3>VM-VAL-008 — boxed, interface-boxed, and result values are sentinel-tagged objects</h3>
+<ol>
+<li id="VM-VAL-008(1)" data-kind="clause">Box, IfaceBox, and Result values are not a separate handle encoding: each is an ordinary heap object allocated through the same <code>RefTag::Obj</code> scheme as any class instance.
+They are distinguished only by reserved sentinel type IDs (<code>kBoxTypeId</code>, <code>kIfaceBoxTypeId</code>, <code>kResultTypeId</code>) stored in the same <code>ObjSlot::typeId</code> field every class instance uses.</li>
+<li id="VM-VAL-008(2)" data-kind="clause">A bigint uses the same <code>RefTag::Obj</code> scheme with the reserved sentinel <code>kBigIntTypeId</code>.
+Its payload is immutable: a sign and a magnitude of unsigned 32-bit limbs, least significant first.
+The magnitude has no leading zero limbs and is at most 1,048,576 bits.
+Zero has an empty magnitude and a nonnegative sign.
+The payload holds no references and admits no field access.</li>
+<li id="VM-VAL-008(3)" data-kind="clause">A closed number or boolean entering an object carrier supplies its own tag and exact scalar bits.
+When an immediate test or checked extraction consumes this injection, the emitter may use that evidence directly.
+Evaluate the producing expression exactly once, even for a known answer.
+For a direct call the emitter may use the scalar result directly only when it proves that the selected path performs local operations and returns the same payload.
+The proof must account for each executed branch, throw and possible effect.
+An unknown path, an escaping carrier or an observed reference requires the ordinary representation.
+Preserve the emitted payload bits, including signed zero and NaN.
+Literal encoding still applies its ordinary NaN rule.
+Never infer a tag from a payload.
+No new reference is live in the scalar register.</li>
+</ol>
+</section>
+<section id="VM-VAL-009" data-kind="rule">
+<h3>VM-VAL-009 — field access keeps its slot's storage at run time</h3>
+<ol>
+<li id="VM-VAL-009(1)" data-kind="clause">
+<p><code>ld_field</code> and <code>st_field</code>, through a base of any type, once the object is resolved against its own class (<code>VM-VAL-007(2)</code>) and before anything moves, require the value register's storage to be the object's slot's: a reference slot moves to or from a reference register, a capability slot to or from a <code>cap</code> register, and any other slot to or from a scalar register.
+A mismatch traps <code>TypeMismatch</code>: <code>ld_field cannot move &lt;class&gt;'s field slot &lt;n&gt; (&lt;storage&gt;) into &lt;storage&gt; storage</code>, or <code>st_field cannot move &lt;storage&gt; into &lt;class&gt;'s field slot &lt;n&gt; (&lt;storage&gt;)</code>.
+The handle checks keep memory safe, but scalar bits that happen to name a live object pass them, so only the storage of the slot actually reached keeps an integer from being read as a reference or a reference as an integer.</p>
+</li>
+<li id="VM-VAL-009(2)" data-kind="clause">
+<p>Reference: No other instruction reaches a field's slot.
+An array element is read and written by the array operations, which keep its element's type (<code>VM-VER-014(7)</code>), and a local by its index.</p>
+</li>
+<li id="VM-VAL-009(3)" data-kind="clause">
+<p>The storages are fixed at load from what types declare, by the rules of <code>VM-VER-014(2)</code> and <code>VM-VER-016(2)</code>: an Ordinary register or local by its kind, a GenericAbi cell by its exact type's representation, a class's payload slot by its layout, a reference-flagged slot of a type-parameter field holding a scalar where the stamped class records a scalar exact type, and a reference-flagged array element of a scalar exact type holding the scalar, as the write barrier reads both (<code>VM-VER-012(5)</code>).
+A Transport register or local stays an untyped staging cell and is not checked, nor a cell whose representation the loader cannot name, nor a function that declares no register kinds.</p>
+</li>
+<li id="VM-VAL-009(4)" data-kind="clause">
+<p><code>ld_field64</code>, <code>st_field64</code>, <code>ld_field_wide</code> and <code>st_field_wide</code> keep their own checks (<code>VM-VER-012(5)</code>, <code>(7)</code>).
+One implementation serves native and WebAssembly execution, with the same traps and messages.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="X51DXXQ1BJ" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="0MM7HT4A3B" data-kind="table-row"><td>VM-VAL-001(1)</td><td><code>vm_exec_tests::array storage packs u8 elements into single bytes</code></td><td>structural</td></tr>
+<tr id="9ASV0T2HFZ" data-kind="table-row"><td>VM-VAL-001(2)</td><td><code>vm_exec_tests::register moves and scalar locals preserve every bit of a full cell</code>, <code>vm_exec_tests::wide object fields put the low word first and reject reference flagged halves</code></td><td>structural and executable</td></tr>
+<tr id="DPQ7XEBWPF" data-kind="table-row"><td>VM-VAL-001(3)</td><td><code>vm_exec_tests::every 32-bit consumer reads a cell's low half beside stale high bits</code></td><td>structural</td></tr>
+<tr id="RY8C00H39R" data-kind="table-row"><td>VM-VAL-001(4)</td><td><code>vm_gc_tests::identical cell bits are traced only when the declared slot kind is a reference</code></td><td>structural</td></tr>
+<tr id="QMK7GTCCW6" data-kind="table-row"><td>VM-VAL-001(5)</td><td><code>module_format_tests::a function whose frame holds a struct or an address is refused at load</code></td><td>structural</td></tr>
+<tr id="HGY1BGY72P" data-kind="table-row"><td>VM-VAL-001(6)</td><td><code>vm_debug_tests::call frames zero initialize independent slots and restore caller locals</code></td><td>structural</td></tr>
+<tr id="4252GYAD6Z" data-kind="table-row"><td>VM-VAL-002</td><td><code>AllocationTests.DebugLocalRetainsItsStoreAndSlot</code>, <code>RegisterAllocationTests.ConditionalArmsWriteTheSameResultRegister</code>, <code>RegisterAllocationTests.ReferencesInRegistersSurviveCollectionsAndSwaps</code></td><td>unattributed</td></tr>
+<tr id="C75KTNBX28" data-kind="table-row"><td>VM-VAL-002(1)</td><td><code>ModuleVerifierTests.RmodV6RuleNativeRegisterTypeRestrictionsAreCheckedBeforeSerialization</code></td><td>structural</td></tr>
+<tr id="1DDBQ6G663" data-kind="table-row"><td>VM-VAL-002(2)</td><td><code>vm_gc_tests::only the four GC reference value kinds are traced</code></td><td>structural</td></tr>
+<tr id="TNJ0JYNK4S" data-kind="table-row"><td>VM-VAL-003(1)</td><td><code>absent_reference_tests::a cast of an absent reference gives the one it was given</code>, <code>absent_reference_tests::a field, a register and a collection keep which absent reference it is</code>, <code>absent_reference_tests::the heap takes either absent reference and holds nothing for it</code>, <code>isolate_tests::undefined and null cross to another isolate as themselves</code>, <code>scheduler_tests::storing null costs what storing undefined does, and an integer 4 in generic storage costs what it did</code>, <code>type_flow_tests::is_absent holds for undefined and null and for no other handle</code>, <code>vm_exec_tests::CAST returns null or a compatible class and traps on mismatch</code>, <code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural and executable</td></tr>
+<tr id="PNTC99CZMP" data-kind="table-row"><td>VM-VAL-003(2)</td><td><code>absent_reference_tests::using an absent reference as an object, string or array traps NullDeref</code>, <code>register_move_tests::an f64 moved into an object register traps at its first use unless it names a live object</code>, <code>vm_exec_tests::vm_exec array length decodes its handle, rejecting null and a mistag</code>, <code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural</td></tr>
+<tr id="Y5J17KDJT7" data-kind="table-row"><td>VM-VAL-003(3)</td><td><code>register_move_tests::an f64 whose low half is a live object's handle reads that object without a trap</code>, <code>register_move_tests::an integer that names no object is not stored into a reference-element array</code>, <code>scheduler_tests::array mutation rejects a stale reference without changing the element</code>, <code>type_flow_tests::an integer written into an object register reads a live object without a trap</code>, <code>vm_debug_tests::stopped session rejects a collected handle after its slot is reused</code>, <code>vm_gc_tests::heap allocation returns handles already encoded for the allocated kind</code>, <code>vm_gc_tests::stale heap generations reject reuse and cannot root replacements</code></td><td>structural</td></tr>
+<tr id="6SWAFKGH4V" data-kind="table-row"><td>VM-VAL-003(4)</td><td><code>vm_debug_tests::debugger exported handle pins its slot past generation exhaustion</code>, <code>vm_gc_tests::full collection recycles unreferenced retired slots of every kind</code>, <code>vm_gc_tests::heap generation exhaustion retires every kind without wrapping</code>, <code>vm_gc_tests::host held opaque identity pins retirement until last release</code>, <code>vm_gc_tests::typed stale local pins retirement until dropped</code>, <code>vm_gc_tests::weak tables release their entry charge and reused slots are new keys</code></td><td>structural</td></tr>
+<tr id="9RRHGWX151" data-kind="table-row"><td>VM-VAL-004(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="0379T10JND" data-kind="table-row"><td>VM-VAL-004(2)</td><td><code>module_format_tests::a function whose frame holds a struct or an address is refused at load</code></td><td>structural</td></tr>
+<tr id="SJ7RRTYQ3R" data-kind="table-row"><td>VM-VAL-005(1)</td><td><code>module_loader_tests::Module loader - non-reference Handle slots require GenericAbi provenance</code>, <code>ModuleVerifierTests.RmodV6RuleNonReferenceHandleSlotsRequireGenericAbiProvenance</code>, <code>ModuleVerifierTests.RmodV6RuleOpenHandleSlotsRequireGenericAbiProvenance</code></td><td>structural</td></tr>
+<tr id="JE58DH418P" data-kind="table-row"><td>VM-VAL-005(2)</td><td><code>module_loader_tests::Module loader - Transport provenance is restricted to raw Handle registers</code>, <code>ModuleVerifierTests.RmodV6RuleTransportProvenanceIsRestrictedToRawHandleRegisters</code></td><td>structural</td></tr>
+<tr id="49XTTH9RK6" data-kind="table-row"><td>VM-VAL-006(1)</td><td><code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="RM0N1K0GH4" data-kind="table-row"><td>VM-VAL-006(2)</td><td><code>vm_gc_tests::only the four GC reference value kinds are traced</code></td><td>structural</td></tr>
+<tr id="G0J4P653PR" data-kind="table-row"><td>VM-VAL-006(3)</td><td><code>vm_verifier_tests::a genuine Cap Transport Cap round trip is accepted</code>, <code>vm_verifier_tests::a scalar produced in a Transport slot and used as a capability verifies inside the isolate trust boundary</code>, <code>vm_verifier_tests::capability registers cannot be constants arithmetic equality or branch conditions</code>, <code>vm_verifier_tests::scalar bits moved through Transport into a capability slot verify inside the isolate trust boundary</code></td><td>structural</td></tr>
+<tr id="ME6K0N8RMA" data-kind="table-row"><td>VM-VAL-006(4)</td><td><code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code></td><td>structural</td></tr>
+<tr id="BG6WCJG7RA" data-kind="table-row"><td>VM-VAL-007(1)</td><td><code>f64_math_tests::binary64 constants and remainder preserve signs and canonicalize NaNs</code></td><td>structural</td></tr>
+<tr id="7VY3FCRY4E" data-kind="table-row"><td>VM-VAL-007(2)</td><td><code>register_move_tests::field access through a register of the wrong class traps on the object's own slot</code>, <code>scheduler_tests::field reference metadata controls the stale reference check for identical stored bits</code>, <code>stricter_checks_tests::a field access through an erased base keeps the object's slot storage at run time</code></td><td>structural</td></tr>
+<tr id="F1D2CN1SQG" data-kind="table-row"><td>VM-VAL-008(1)</td><td><code>scheduler_tests::scalar boxes and interface boxes use ordinary object handles with sentinel types</code></td><td>structural</td></tr>
+<tr id="VBC8FFETA8" data-kind="table-row"><td>VM-VAL-008(2)</td><td><code>bigint_tests::bigint magnitude and work are bounded and heap charges precede allocation</code>, <code>isolate_tests::bootstrap copies a bigint magnitude into its destination heap</code></td><td>structural</td></tr>
+<tr id="F0T811PVKB" data-kind="table-row"><td>VM-VAL-009(1)</td><td><code>register_move_tests::field access through a register of the wrong class traps on the object's own slot</code>, <code>stricter_checks_tests::a field access through an erased base keeps the object's slot storage at run time</code></td><td>structural</td></tr>
+<tr id="CYVRZ841B2" data-kind="table-row"><td>VM-VAL-009(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="KKF86KJ3DS" data-kind="table-row"><td>VM-VAL-009(3)</td><td><code>stricter_checks_tests::a field access through an erased base keeps the object's slot storage at run time</code></td><td>structural</td></tr>
+<tr id="EYGCS4T8HT" data-kind="table-row"><td>VM-VAL-009(4)</td><td><code>stricter_checks_tests::a field access through an erased base keeps the object's slot storage at run time</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

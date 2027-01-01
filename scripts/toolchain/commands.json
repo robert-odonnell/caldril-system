@@ -1,0 +1,4 @@
+{
+  "managed": ["caldril-compile", "caldril-index"],
+  "native": ["caldril-disassemble", "caldril-run", "caldril-trace", "caldril-debug"]
+}

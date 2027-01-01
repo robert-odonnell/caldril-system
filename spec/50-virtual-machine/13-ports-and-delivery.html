@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Ports and message delivery</title>
+<article id="VM-PORTS" data-kind="specification">
+<h1>Ports and message delivery</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Ports and message delivery</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.5</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-ISOLATES</li><li>VM-CAPABILITIES</li></ul></td></tr>
+</table>
+<section id="PGK164KTXD" data-kind="section">
+<h2>Purpose</h2>
+<p>Ports are program-visible communication endpoints between isolates.
+They preserve isolation by copying application payloads and by keeping endpoint authority in VM-owned tables: a program names an endpoint only through a <code>Cap&lt;Mailbox&gt;</code> capability, never through an integer.</p>
+</section>
+<section id="2HW2E7SQ7D" data-kind="section">
+<h2>Scope</h2>
+<p>The mailbox contract comprises: creation with a bounded queue, byte-array send, send with delegated capabilities, receive, close, attenuation, and owner-scheduler inbox access.
+Captured mailbox capabilities are re-minted in a spawned child (<code>VM-ISOLATES</code>), and capabilities attached to a message are minted into the receiver on receipt (<code>CONTRACT-PORT-DELEGATION</code>).
+World services are reached through the same authority tables but a separate correlated request protocol (<code>CONTRACT-WORLD-SERVICES</code>), not through mailboxes.</p>
+<p>The byte-array surface is <code>array&lt;u8&gt;</code>, one packed element per byte (<code>VM-LAYOUT-003</code>).</p>
+</section>
+<section id="FTED2TD1WS" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Sender["Sender fiber"]
+    Handle["Cap&lt;Mailbox&gt; in the sender's authority table"]
+    Route["VM route"]
+    Queue["Bounded inbound queue"]
+    Inbox["Owner-thread inbox"]
+    Receiver["Receiver fiber"]
+
+    Sender --&gt; Handle --&gt; Route --&gt; Queue --&gt; Inbox --&gt; Receiver</code></pre>
+<p>A mailbox is created by its owning isolate.
+Creation publishes an internal route and mints one binding with every right (<code>send</code>, <code>receive</code>, <code>delegate</code>, <code>close</code>) in the owner's authority table.
+Other isolates hold bindings only after delegation, and those bindings never carry <code>receive</code> or <code>close</code>.</p>
+</section>
+<section id="K1NM2FPZA8" data-kind="section">
+<h2>Rules</h2>
+<section id="VM-PORT-001" data-kind="rule">
+<h3>VM-PORT-001 — opaque handle</h3>
+<ol>
+<li id="VM-PORT-001(1)" data-kind="clause">
+<p>A Caldril port value is a <code>Cap&lt;Mailbox&gt;</code>: an index and generation into the executing isolate's authority table.</p>
+</li>
+<li id="VM-PORT-001(2)" data-kind="clause">
+<p>The table entry holds the route and the rights carried by that binding.</p>
+</li>
+<li id="VM-PORT-001(3)" data-kind="clause">
+<p>A program cannot construct a valid port by choosing integer bits: the type has no integer, reference, object, or null conversions.
+The verifier rejects moves between capability and non-capability slots except through generic-ABI and transport slots (<code>VM-VAL-006(3)</code>); admitted bytecode is trusted within its isolate (<code>VM-CAP-002(4)</code>).
+A value that names no live entry in the executing isolate's table traps <code>InvalidCapability</code>.</p>
+</li>
+<li id="VM-PORT-001(4)" data-kind="clause">
+<p>The internal route identifier encodes the owning isolate and a local index.
+It is never a public value, so it is not limited to a packed width.</p>
+</li>
+</ol>
+</section>
+<section id="VM-PORT-002" data-kind="rule">
+<h3>VM-PORT-002 — copied byte payload</h3>
+<ol>
+<li id="VM-PORT-002(1)" data-kind="clause">
+<p>The application payload of an ordinary port message is bytes.</p>
+</li>
+<li id="VM-PORT-002(2)" data-kind="clause">
+<p>References, heap objects, raw host handles, exceptions, and authority handles are not serialized into that payload.</p>
+</li>
+<li id="VM-PORT-002(3)" data-kind="clause">
+<p>The receiver obtains a copy in its own memory.</p>
+</li>
+<li id="VM-PORT-002(4)" data-kind="clause">
+<p>Delegated capabilities travel as VM metadata beside the payload (<code>CONTRACT-DELEGATE-002</code>).</p>
+</li>
+<li id="VM-PORT-002(5)" data-kind="clause">
+<p>VM-private bootstrap and lifecycle messages may carry tagged machine metadata.
+Those messages are not available through the public port surface.</p>
+</li>
+</ol>
+</section>
+<section id="VM-PORT-003" data-kind="rule">
+<h3>VM-PORT-003 — owner-thread inbox</h3>
+<ol>
+<li id="VM-PORT-003(1)" data-kind="clause">
+<p>Cross-thread delivery enters a thread-safe inbound queue.</p>
+</li>
+<li id="VM-PORT-003(2)" data-kind="clause">
+<p>Only the owning isolate scheduler moves messages into and reads the port inbox.</p>
+</li>
+</ol>
+</section>
+<section id="VM-PORT-004" data-kind="rule">
+<h3>VM-PORT-004 — send never parks</h3>
+<ol>
+<li id="VM-PORT-004(1)" data-kind="clause">
+<p>Port send reports whether the destination accepted the message.
+It never parks the sending fiber, and never waits for a receiver or for queue space.
+The runtime may briefly synchronize route lookup and queue admission with other operations, such as closing the port or ending an isolate, so that acceptance is atomic with them.</p>
+</li>
+<li id="VM-PORT-004(2)" data-kind="clause">
+<p>A send returns <code>false</code> when the endpoint is closed, the owner has terminated, or the destination queue is full.</p>
+</li>
+<li id="VM-PORT-004(3)" data-kind="clause">
+<p>A value that is not a mailbox capability of the sending isolate, or one without the <code>send</code> right, traps <code>InvalidCapability</code>.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Send answers one question that the VM can settle immediately: whether the message entered the destination queue.
+A full, closed or exited destination gives the same negative acknowledgement, so the sender never parks waiting on a consumer that might have gone away.
+Success guarantees acceptance only.</p>
+</section>
+<section id="VM-PORT-005" data-kind="rule">
+<h3>VM-PORT-005 — receive parks only the fiber</h3>
+<ol>
+<li id="VM-PORT-005(1)" data-kind="clause">
+<p>Receive returns an available message or parks the calling fiber until one is available.</p>
+</li>
+<li id="VM-PORT-005(2)" data-kind="clause">
+<p>Receive never blocks the isolate's host thread.</p>
+</li>
+<li id="VM-PORT-005(3)" data-kind="clause">
+<p>It requires the <code>receive</code> right and an open, owned mailbox, and otherwise traps.</p>
+</li>
+<li id="VM-PORT-005(4)" data-kind="clause">
+<p>A fiber parked on a mailbox that is then closed is woken, and its replayed receive traps <code>InvalidHandle</code>.</p>
+</li>
+</ol>
+</section>
+<section id="VM-PORT-006" data-kind="rule">
+<h3>VM-PORT-006 — lifecycle boundary</h3>
+<ol>
+<li id="VM-PORT-006(1)" data-kind="clause">
+<p>Closing a mailbox requires the <code>close</code> right, which only the owner holds.</p>
+</li>
+<li id="VM-PORT-006(2)" data-kind="clause">
+<p>Close unpublishes the route, which is a hard acceptance boundary: a send that reports success has entered the destination's accepted queue, and no send can use the route after unpublication completes.</p>
+</li>
+<li id="VM-PORT-006(3)" data-kind="clause">
+<p>Messages still queued at close are dropped.</p>
+</li>
+<li id="VM-PORT-006(4)" data-kind="clause">
+<p>Bindings to a closed mailbox remain in authority tables and observe the closed route (sends return <code>false</code>).</p>
+</li>
+<li id="VM-PORT-006(5)" data-kind="clause">
+<p>Owner termination unpublishes every route it owns.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Closing a port revokes its route immediately: the owner has declared that it will receive no more, so queued messages are dropped rather than held for a receiver that will not come.
+Existing bindings stay valid handles, and their sends report <code>false</code> (<code>VM-PORT-004</code>).</p>
+</section>
+<section id="VM-PORT-007" data-kind="rule">
+<h3>VM-PORT-007 — bounded queues</h3>
+<ol>
+<li id="VM-PORT-007(1)" data-kind="clause">
+<p>Every mailbox has a capacity fixed at creation, in <code>1..65536</code>.</p>
+</li>
+<li id="VM-PORT-007(2)" data-kind="clause">
+<p>The capacity bounds messages that were accepted but not yet received; receiving a message releases its slot.</p>
+</li>
+<li id="VM-PORT-007(3)" data-kind="clause">
+<p>Capacities outside the range trap <code>InvalidCallArgs</code> at creation.</p>
+</li>
+<li id="VM-PORT-007(4)" data-kind="clause">
+<p>The capacity is charged to the owner's queue-capacity budget (<code>VM-CAP-006</code>); creation traps <code>BudgetExhausted</code> when it does not fit, and closing the mailbox returns it.</p>
+</li>
+<li id="VM-PORT-007(5)" data-kind="clause">
+<p>VM-private bootstrap and control ports are unbounded, uncharged, and unreachable from Caldril code.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Bootstrap and control ports are private to the VM and unreachable by guest sends, so no guest mailbox quota can stop the VM from carrying its own lifecycle traffic.</p>
+</section>
+<section id="VM-PORT-008" data-kind="rule">
+<h3>VM-PORT-008 — attenuation</h3>
+<ol>
+<li id="VM-PORT-008(1)" data-kind="clause">
+<p>Attenuation mints a binding to the same mailbox, in the same table, with a subset of the held rights.
+It narrows an isolate handle the same way (<code>VM-ISO-010(5)</code>); a world-service binding is narrowed by a spawn manifest (<code>VM-CAP-003</code>), and attenuating one traps <code>InvalidCapability</code>.</p>
+</li>
+<li id="VM-PORT-008(2)" data-kind="clause">
+<p>Requesting a right that is not held traps <code>CapabilityWidening</code>; the VM never clamps a request.</p>
+</li>
+<li id="VM-PORT-008(3)" data-kind="clause">
+<p>Minting is idempotent: the same target and rights reuse one table entry.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="GMQWSK3KHN" data-kind="section">
+<h2>Failure behavior</h2>
+<table>
+<thead>
+<tr><th>Operation</th><th>Condition</th><th>Behavior</th></tr>
+</thead>
+<tbody>
+<tr><td>create</td><td>capacity outside <code>1..65536</code></td><td>traps <code>InvalidCallArgs</code></td></tr>
+<tr><td>create</td><td>authority table exhausted, or the capacity exceeds the queue budget</td><td>traps <code>BudgetExhausted</code></td></tr>
+<tr><td>send</td><td>closed, exited, or full destination</td><td>returns <code>false</code></td></tr>
+<tr><td>send</td><td>value is not a mailbox capability of this isolate, or lacks <code>send</code></td><td>traps <code>InvalidCapability</code></td></tr>
+<tr><td>receive</td><td>lacks <code>receive</code>, or the mailbox is closed</td><td>traps (<code>InvalidCapability</code>, <code>InvalidHandle</code>)</td></tr>
+<tr><td>try-receive</td><td>owned open mailbox with an empty inbox</td><td>returns absence</td></tr>
+<tr><td>close</td><td>lacks <code>close</code></td><td>traps <code>InvalidCapability</code></td></tr>
+<tr><td>attenuate</td><td>requested rights exceed the held rights</td><td>traps <code>CapabilityWidening</code></td></tr>
+<tr><td>attenuate</td><td>value is not a mailbox capability or an isolate handle of this isolate</td><td>traps <code>InvalidCapability</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="ECSX9NQ45T" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>Handle type.</strong>
+<code>Cap&lt;Mailbox&gt;</code>, stored as <code>index:20 | generation:12</code> in one untraced slot.</li>
+<li><strong>Delegation.</strong>
+Capture at spawn and message attachments; see <code>CONTRACT-PORT-DELEGATION</code>.</li>
+<li><strong>Queue capacity.</strong>
+Fixed by creation, in <code>1..65536</code>, and charged to the isolate's queue-capacity budget until the mailbox closes or its owner exits (<code>VM-CAP-006</code>).</li>
+<li><strong>Try-receive on an invalid handle.</strong>
+Traps; absence means only an empty inbox.</li>
+<li><strong>Close.</strong>
+<code>@mailbox_close</code>, owner-only, with the guarantees in <code>VM-PORT-006</code>.</li>
+</ol>
+<p>Correlated request/reply behavior is specified separately from ordinary datagram send in the world-service protocol chapter.</p>
+</section>
+<section id="1N9NXKPFAK" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="D6HT2EMKWD" data-kind="table-row"><td>VM-PORT-001(1)</td><td><code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="Y8XEJ02HX8" data-kind="table-row"><td>VM-PORT-001(2)</td><td><code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="6BDGJX4HCP" data-kind="table-row"><td>VM-PORT-001(3)</td><td><code>vm_verifier_tests::capability moves need matching kinds or explicit generic or transport provenance</code>, <code>vm_verifier_tests::scalar bits moved through Transport into a capability slot verify inside the isolate trust boundary</code></td><td>structural</td></tr>
+<tr id="EHJHPS32G5" data-kind="table-row"><td>VM-PORT-001(4)</td><td><code>isolate_tests::P34 isolate_types - PortId encoding/decoding</code>, <code>isolate_tests::P34 isolate_types - PortId with max values</code>, <code>isolate_tests::P34 registry - publish rejects foreign and invalid routes</code>, <code>isolate_tests::route identifiers need both an isolate and a local index</code></td><td>structural</td></tr>
+<tr id="37K9P0QGTA" data-kind="table-row"><td>VM-PORT-002(1)</td><td><code>isolate_tests::P34 integration - message round trip</code></td><td>structural</td></tr>
+<tr id="ST2HCWDY12" data-kind="table-row"><td>VM-PORT-002(2)</td><td><code>isolate_tests::capability bit patterns in an ordinary byte message grant no receiver authority</code></td><td>structural</td></tr>
+<tr id="2NDH9BGAFB" data-kind="table-row"><td>VM-PORT-002(3)</td><td><code>isolate_tests::empty mailbox polling is immediate and delivered bytes are independent copies</code></td><td>structural</td></tr>
+<tr id="5NSTW6B4NF" data-kind="table-row"><td>VM-PORT-002(4)</td><td><code>isolate_tests::delegated capabilities travel beside the payload</code></td><td>structural</td></tr>
+<tr id="AXPGHC04H5" data-kind="table-row"><td>VM-PORT-002(5)</td><td><code>isolate_tests::private machine routes carry tagged metadata without mailbox authority or capacity charges</code></td><td>structural</td></tr>
+<tr id="C9638TXCVJ" data-kind="table-row"><td>VM-PORT-003(1)</td><td><code>isolate_tests::P34 inbound_queue - concurrent push</code>, <code>isolate_tests::P34 registry - post routes to isolate</code></td><td>structural</td></tr>
+<tr id="Y56098RZ0N" data-kind="table-row"><td>VM-PORT-003(2)</td><td><code>isolate_tests::port scheduler wakes one receiver per queued message</code></td><td>structural</td></tr>
+<tr id="2C5210AMV3" data-kind="table-row"><td>VM-PORT-004(1)</td><td><code>isolate_tests::port send settles acceptance without running a receiver</code></td><td>structural</td></tr>
+<tr id="8J4PPR4GP2" data-kind="table-row"><td>VM-PORT-004(2)</td><td><code>isolate_tests::P34 port_ops - portSend to invalid port</code>, <code>isolate_tests::port send settles acceptance without running a receiver</code>, <code>IsolateAndServiceTests.MailboxRejectsSendsBeyondCapacityAndAfterClose</code></td><td>structural</td></tr>
+<tr id="2W79QHE7AH" data-kind="table-row"><td>VM-PORT-004(3)</td><td><code>vm_exec_tests::mailbox operations enforce attenuated rights before accessing payload or waiting</code></td><td>structural</td></tr>
+<tr id="XDWBC303M5" data-kind="table-row"><td>VM-PORT-005(1)</td><td><code>isolate_tests::port scheduler wakes one receiver per queued message</code></td><td>structural</td></tr>
+<tr id="06CD8M197X" data-kind="table-row"><td>VM-PORT-005(2)</td><td><code>isolate_tests::empty mailbox polling is immediate and delivered bytes are independent copies</code></td><td>structural</td></tr>
+<tr id="PP4CDT7NRN" data-kind="table-row"><td>VM-PORT-005(3)</td><td><code>vm_exec_tests::mailbox operations enforce attenuated rights before accessing payload or waiting</code></td><td>structural</td></tr>
+<tr id="4MYZNX9KR8" data-kind="table-row"><td>VM-PORT-005(4)</td><td><code>isolate_tests::closing a mailbox wakes every parked receiver</code></td><td>structural</td></tr>
+<tr id="QSZN0667VE" data-kind="table-row"><td>VM-PORT-006</td><td><code>isolate_tests::closing a mailbox wakes every parked receiver</code></td><td>unattributed</td></tr>
+<tr id="K8AWESZNS3" data-kind="table-row"><td>VM-PORT-006(1)</td><td><code>vm_exec_tests::mailbox operations enforce attenuated rights before accessing payload or waiting</code></td><td>structural</td></tr>
+<tr id="YW0H7GJFXJ" data-kind="table-row"><td>VM-PORT-006(2)</td><td><code>isolate_tests::bounded mailbox rejects posts beyond capacity until one is taken</code>, <code>isolate_tests::P34 registry - closed owner rejects a published route</code>, <code>isolate_tests::P34 registry - post requires exact published port</code></td><td>structural</td></tr>
+<tr id="SN1FVHMHGB" data-kind="table-row"><td>VM-PORT-006(3)</td><td><code>isolate_tests::bounded mailbox rejects posts beyond capacity until one is taken</code></td><td>structural</td></tr>
+<tr id="42JBGRBPFD" data-kind="table-row"><td>VM-PORT-006(4)</td><td><code>isolate_tests::closing a route preserves delegated bindings while future sends fail</code></td><td>structural</td></tr>
+<tr id="TTQ6KNN968" data-kind="table-row"><td>VM-PORT-006(5)</td><td><code>isolate_tests::P34 registry - clear all</code>, <code>isolate_tests::P34 registry - remove isolate</code>, <code>isolate_tests::P34 registry - unpublish owner removes only its exact routes</code></td><td>structural</td></tr>
+<tr id="CAZNA50F73" data-kind="table-row"><td>VM-PORT-007(1)</td><td><code>vm_exec_tests::mailbox creation accepts both capacity boundaries and rejects values outside them</code></td><td>structural</td></tr>
+<tr id="6T9V47C4PY" data-kind="table-row"><td>VM-PORT-007(2)</td><td><code>isolate_tests::bounded mailbox rejects posts beyond capacity until one is taken</code></td><td>structural</td></tr>
+<tr id="ZCC07ETJJH" data-kind="table-row"><td>VM-PORT-007(3)</td><td><code>vm_exec_tests::mailbox creation accepts both capacity boundaries and rejects values outside them</code></td><td>structural</td></tr>
+<tr id="YE4TENGZWM" data-kind="table-row"><td>VM-PORT-007(4)</td><td><code>isolate_tests::an isolate's heap budget bounds the attachments queued for it</code>, <code>isolate_tests::capability attachments are charged while queued and released with their message</code>, <code>isolate_tests::mailbox capacity charges belong to the owner budget and close releases them</code></td><td>structural</td></tr>
+<tr id="E88Z09NABG" data-kind="table-row"><td>VM-PORT-007(5)</td><td><code>isolate_tests::private machine routes carry tagged metadata without mailbox authority or capacity charges</code></td><td>structural</td></tr>
+<tr id="X4YWB10Q8P" data-kind="table-row"><td>VM-PORT-008(1)</td><td><code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="SBA574DH45" data-kind="table-row"><td>VM-PORT-008(2)</td><td><code>IsolateHandleProvenanceTests.AMisusedHandleTrapsWithANamedCode</code>, <code>vm_exec_tests::mailbox operations enforce attenuated rights before accessing payload or waiting</code></td><td>structural</td></tr>
+<tr id="1SKRWCZQR2" data-kind="table-row"><td>VM-PORT-008(3)</td><td><code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code>, <code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

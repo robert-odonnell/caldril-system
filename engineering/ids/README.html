@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Provisional ids</title>
+<article id="TEET605S95" data-kind="log">
+<h1>Provisional ids</h1>
+<p>Streams that work in parallel cannot know which number their new decision record or spec rule will get, because the others are taking numbers too.
+So a stream writes a provisional id, and the merge numbers it.
+This directory holds the registers that make that explicit (owner, 2026-11-27).</p>
+<section id="3VX7X1THHQ" data-kind="section">
+<h2>The rules</h2>
+<ol>
+<li><strong>A new id is a ULID until it is merged.</strong>
+<code>rl run ids.new --prefix ENG-2026 --slug child-heap-quota</code> mints a ULID, appends <code>pending &lt;ULID&gt; child-heap-quota</code> to <code>ENG-2026.ids</code>, and prints <code>ENG-2026-&lt;ULID&gt;</code>.
+The stream writes that id everywhere it would have written the number: the record's file name, links, spec headings, amendment notes, test <code>// spec:</code> markers and comments.
+Spec rules work the same with their prefix, for example <code>--prefix VM-FIBER</code>.</li>
+<li><strong>One register per prefix,</strong> <code>&lt;PREFIX&gt;.ids</code>.
+Its header gives the number width: 4 for <code>ENG-YYYY</code>, 3 for spec rules.</li>
+<li><strong>The merge numbers pending lines in file order.</strong>
+Merging keeps both sides of a register's conflict, the earlier merge's lines first, so file order is merge order.
+<code>rl run ids.finalize</code> then gives each pending line the next number after the highest the prefix already has (a numbered line here, a spec heading <code>### PREFIX-NNN —</code>, or a record file <code>PREFIX-NNNN-*</code>), rewrites every <code>PREFIX-&lt;ULID&gt;</code> in the repository to <code>PREFIX-NNN</code>, renames files named with one, and writes the number onto the line.</li>
+<li><strong>Numbered lines stay</strong> as the map from each ULID to its number, so a ULID in an old branch or note can be traced.</li>
+<li><strong><code>rl run ids.check</code></strong> fails when a register is malformed, its numbers are not consecutive in file order, or a <code>PREFIX-&lt;ULID&gt;</code> in the repository is not registered under that prefix.
+With <code>--final</code>, as on <code>ts-phase3</code> after every merge, it also fails while anything is pending.</li>
+</ol>
+<p>Numbers that compiled code needs (intrinsic ids, RMOD section kinds, <code>TYPES</code> kinds, opcodes, patch kinds) are not provisional: a wave's brief reserves them per stream, and code names them by their enum member.</p>
+</section>
+</article>

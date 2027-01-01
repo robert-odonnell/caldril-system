@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>42. Generic functions as values</title>
+<article id="VKN5HMCXCZ" data-kind="log">
+<h1>42. Generic functions as values</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Generic function values extend function declaration identity and checked closure calls to generic declarations, arrows and bound methods.
+The same value can occupy a local, a parameter, an object property or an interface property.
+An exported declaration's identity belongs to its provider.</p>
+<p>For example, <code>sort(data, compare)</code> in <code>Programs/sorting</code> reads a table entry of type <code>&lt;T&gt;(input: readonly T[], compare: Compare&lt;T&gt;) =&gt; T[]</code>.
+The checker resolves <code>number</code> for <code>T</code>. The runtime library applies that type to the entry's implementation through its generic virtual slot.
+The resulting ordinary closure is called with the signature for a number array and its number comparator.
+An entry for another algorithm supplies a different implementation of that same slot.
+Each algorithm receives the original array and comparator.</p>
+<p>The checker retains a generic signature's binders.
+Comparing two signatures renames the binders by position before applying parameter contravariance, result covariance, trailing-argument and void-result rules.
+Passing the public closure preserves identity even when the two signatures differ.
+Each site's private closure is checked at its actual closed types.</p>
+<p>The application protocol lives in <code>Caldril.TypeScript.Runtime/Library/generic-functions.ts</code>.
+Its exported roots span one through four type parameters.
+The module descriptor includes a checked mapping of generic slot to template, fingerprinted with the root's method descriptors.
+A compiler emitting a call through a different module uses the same pinned runtime library.
+A provider built before the protocol has no value getter and must be rebuilt to supply its function as a value.
+Direct template calls keep their existing ABI.</p>
+<p>An instance method read retains its receiver and uses the introducing method’s virtual slot.
+A static generic method shares its declaration value within the module.
+An arrow inside generic code captures the enclosing type arguments on the binder class as well as any lexical cells.
+A generic function declared in a block uses the block’s existing hoisting and capture plan.
+It stores one public closure per evaluation and can refer back to that same binding recursively.
+The checker includes the application slot in its finite-instantiation check.
+A generic body that calls its own slot again at a growing vector is refused before emission when the cycle is visible in the project.</p>
+</article>

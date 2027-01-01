@@ -1,0 +1,5 @@
+module: familytree
+language: typescript
+main: familytree.ts
+files:
+  familytree.ts

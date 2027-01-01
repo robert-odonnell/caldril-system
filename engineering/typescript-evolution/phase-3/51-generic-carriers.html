@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generic carriers and structural methods</title>
+<article id="2FD7QVGTTY" data-kind="log">
+<h1>Generic carriers and structural methods</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="5A78XMWCZ4" data-kind="section">
+<h2>The array in the box</h2>
+<p>A VM template substitutes types into its IR.
+For <code>A[]</code> the IR still names the element parameter.
+For <code>[A, B]</code> the checker computes a union of the positions.
+Lowering that union before substitution can permanently choose a nullable object slot.
+For <code>[number, number]</code> the checker simplifies the union to <code>number</code> and lowering chooses an unboxed number slot.</p>
+<p>A direct assignment goes through <code>Coerce</code>, which compares array element types.
+A <code>Box&lt;T&gt;</code> property declared as <code>T</code> has one boxed interface slot.
+After crossing that interface the consumer reads the property using its own type arguments.
+Checking the outer shape key alone loses the evidence about the array allocated inside it.
+This explains why boxing a concrete pair was already safe and boxing a pair built from two type parameters could trap.</p>
+<p>Project-local free templates can take an additional type argument for the element of a fixed tuple over distinct bare binders.
+The resolved signature provides the tuple even through a type alias or inferred result.
+The caller instantiates the checker tuple before selecting this argument.
+A forwarding call can pass on the enclosing tuple argument.
+The witness distinguishes a position declared as <code>A | undefined</code> from one declared as <code>A</code>. The same argument determines the array allocation, the stores into it, and the tuple used as an argument to another template.
+The checker verifies each positional store.
+The template converts the value through the boxed carrier into the supplied element type.
+The VM's ordinary checked template operations preserve both identity and absence.</p>
+<p>For a compound in a generic contract, lowering compares the stamped representation of the declaration with the representation of its instantiation.
+The check follows shape members, union arms, call signatures and type arguments.
+Direct parameters already have the stamped signature available to <code>Coerce</code>, which can build a fresh literal at that type.
+The check there starts inside the parameter.
+For a function result or class field it also checks the root.
+A later object literal could otherwise put that root in an erased member slot.
+Constructor parameters also count, since a constructor can write into a passed object without retaining it in a field.
+When a call resolves to an overload, the check first matches the implementation's binders to the overload's binders by position.
+This applies to both free functions and methods.</p>
+<p>An invariant container whose layout differs is refused with both carriers at the instantiation.
+Copying an existing mutable array would break its aliases.
+For example, a field of a nominal generic class holding a tuple over two binders, either directly or inside a box, retains the declared element carrier.
+Adding a witness just at construction would change the nominal argument vector at base types, method receivers and independently constructed instances.
+The class contract check refuses the incompatible field at construction and in an <code>extends</code> clause.
+A separately published template and a stored callable also have fixed parameter vectors.
+<a href="03-profile.html">Profile sections 3 and 4</a></p>
+</section>
+<section id="XQMAWEFK6K" data-kind="section">
+<h2>Regression coverage</h2>
+<p>The matrix in <code>GenericCarrierTests</code> exercises each compound as a generic class field, function result, callback argument and structural member.
+Of the 32 cases, 30 print the Node output.
+The two class fields described above receive a carrier diagnostic.
+The direct tuple test also mutates the same array through an alias.
+The corpus runner scans the VM's entire standard error for <code>trap TypeMismatch</code> before comparing output or updating the known-failures file.
+A trap therefore fails the suite even if the program first prints a wrong line or someone runs the suite in recording mode.</p>
+</section>
+<section id="F6AY0JPH5V" data-kind="section">
+<h2>A generic structural method</h2>
+<p>A structural call slot has a fixed VM signature.
+For a method with its own binders that slot takes the receiver and returns a bound generic function.
+The implementation and the interface signature must agree after matching binders by position, including their constraints.
+The slot binds the class method or the literal's implementation to that receiver.
+Each method read creates a fresh function value as section 2.1 specifies, so two reads of the same method compare unequal.
+Each call applies the checker's type arguments using the runtime library protocol from note 42. A class override goes through the existing generic virtual method slot.</p>
+<p>Before publishing a bound callable, lowering checks the implementation for invariant containers whose layout depends on type parameters.
+At the call site the receiver may already have been specialized.
+For example, a consumer can see a method returning a boxed array of nullable strings while the implementation declared an array of nullable <code>T</code> and allocated boxed slots.
+Only the implementation still has both the original declaration and the opportunity to refuse to store it.</p>
+<p>Lowering creates binders for the class/view pairs reached by the conformance closure, while it can still add environments and templates.
+Finite instantiation and the body requirements for stored functions run with those binders present.
+When substitution simplifies a nullable scalar, the private closure still uses the declaration's carrier.
+Its caller supplies that carrier and converts the result at the call site.
+The change uses the existing module format and runtime instructions.</p>
+<p><code>di-container</code> now reaches the captured-local rule at <code>container.ts:139</code>.
+The disposer closes over <code>let instance: T</code>, which has no initializer.
+In a scratch copy, capturing an initialized local after resolution let the complete program print its reference output.
+The checked-in program retains the refusal in section 3. The Fable stream's <code>max-flow</code> at <code>3cdba331</code> also prints its reference output.
+Its <code>Matching&lt;L,R&gt;</code> exposes the tuple as an array element inside a generic interface and forwards it through another generic function.</p>
+</section>
+</article>

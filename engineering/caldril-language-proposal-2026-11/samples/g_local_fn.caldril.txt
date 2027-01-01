@@ -1,0 +1,10 @@
+fn main() -> i32 {
+  fn fact(n: i32) -> i32 { return n <= 1 ? 1 : n * fact(n - 1); }
+  fn first<T>(xs: T[]) -> T { return xs[0]; }
+  let bump = fn(ref mut x: i32, by: i32) -> void { x = x + by; };
+  let peek = fn(ref x: i32) -> i32 => x;
+  let mut n = 0;
+  bump(n, 2);
+  fn(x: i32) -> i32 => x;
+  return fact(3) + peek(n);
+}

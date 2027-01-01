@@ -1,0 +1,8 @@
+# VM-VER ids: see README.html. Pending lines are numbered at merge, in file order.
+# width 3
+015 01M8DVPV4VE414H97DWZ5ZZQKT producer-kinds
+016 01M8DVPW1K1W97Y6X43WG7XTJV field-types
+017 01M8DVPX0X1S19TW9R4PPWN19H result-types
+018 01M8DW689ZRG86DFK80A00RMHC module-initializers
+019 01M8EBR93KH2C9E3315GWKABQ5 closure-call-site-signature
+020 01M8EBR9KX1H511H0F2K324KQG return-representation

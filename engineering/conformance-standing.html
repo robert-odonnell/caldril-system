@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Conformance standing and outstanding work</title>
+<article id="VATYTSA7H2" data-kind="log">
+<h1>Conformance standing and outstanding work</h1>
+<p>Where the specification actually stands, and what is left.
+Written 2026-09-22, when every chapter's <code>conformance:</code> field was set from the generated evidence for the first time rather than asserted by hand.</p>
+<section id="71VT080K3B" data-kind="section">
+<h2>Standing</h2>
+<table>
+<thead>
+<tr><th>Authority</th><th align="right">Chapters</th><th></th><th>Conformance</th><th align="right">Chapters</th></tr>
+</thead>
+<tbody>
+<tr><td><code>NORMATIVE</code></td><td align="right">57</td><td></td><td><code>VERIFIED</code></td><td align="right">58</td></tr>
+<tr><td><code>APPROVED</code></td><td align="right">24</td><td></td><td><code>PARTIAL</code></td><td align="right">16</td></tr>
+<tr><td><code>DRAFT</code></td><td align="right">3</td><td></td><td><code>NOT-REQUIRED</code></td><td align="right">7</td></tr>
+<tr><td></td><td align="right"></td><td></td><td><code>NONE</code></td><td align="right">3</td></tr>
+</tbody>
+</table>
+<p><code>VERIFIED</code> means every rule in the chapter carries evidence, or records that it binds no implementation.
+It is measured per clause: crediting a nine-clause rule because one clause is cited reads far higher than the evidence supports.</p>
+<p><code>NOT-REQUIRED</code> means the chapter states no rules at all — the six part indexes and <code>DOC-TERMS</code>.
+It is not a weaker <code>VERIFIED</code>; it says there is nothing to evidence, where <code>NONE</code> would have said there is no evidence.</p>
+<p>Behind those numbers: 630 of 639 rules and 1730 of 1779 evidence-bearing clauses are cited by a test that names them; 29 further clauses record that they bind no implementation (<code>DOC-CONFORMANCE-006</code>) and are excluded from that denominator.
+The gate is green — 5/5 ctest entries, 1800 .NET cases, 19/19 packaged examples.</p>
+<p><strong>A citation is not a proof.</strong>
+These counts say every rule is reached by a test claiming to establish it.
+They do not say the test is adequate, and no measure here does.
+Read <code>VERIFIED</code> as "nothing is unaccounted for", never as "nothing can be wrong".</p>
+</section>
+<section id="CG7D2CC432" data-kind="section">
+<h2>Promotion</h2>
+<p>46 chapters were promoted to <code>NORMATIVE</code>, joining the 11 already there.
+The part indexes were promoted on <code>NOT-REQUIRED</code>: <code>DOC-GOVERNANCE-001(3)</code> records that an index states no rules of its own, which is what makes the value honest rather than a way to stop counting.
+<code>eng/check-docs.ps1</code> refuses <code>NOT-REQUIRED</code> on any chapter that states a rule.</p>
+<p><code>DOC-AUTHORITY-003</code> requires normative dependencies, so eight chapters are <code>VERIFIED</code> but cannot be promoted: each rests on a chapter that is still <code>PARTIAL</code>.
+This is the rule working, not an obstacle to route around — a normative chapter should not rest on unverified ground.</p>
+<table>
+<thead>
+<tr><th>Chapter</th><th>Waiting on</th></tr>
+</thead>
+<tbody>
+<tr><td><code>20-standard-library/08-io.md</code></td><td><code>CONTRACT-WORLD-SERVICES</code></td></tr>
+<tr><td><code>20-standard-library/09-time.md</code></td><td><code>VM-FIBERS</code></td></tr>
+<tr><td><code>50-virtual-machine/04-loading-and-linking.md</code></td><td><code>CONTRACT-RMOD</code></td></tr>
+<tr><td><code>50-virtual-machine/06-bytecode-verification.md</code></td><td><code>CONTRACT-OPCODES</code></td></tr>
+<tr><td><code>50-virtual-machine/11-fibers-and-scheduler.md</code></td><td><code>VM-ISOLATES</code></td></tr>
+<tr><td><code>50-virtual-machine/13-ports-and-delivery.md</code></td><td><code>VM-ISOLATES</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/02-rmod.md</code></td><td><code>CONTRACT-DISCIPLINE</code>, <code>CONTRACT-OPCODES</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/05-world-service-protocols.md</code></td><td><code>VM-PORTS</code></td></tr>
+</tbody>
+</table>
+<p>Each of those blockers appears in the table below, so closing the work there releases the chapters above with it.</p>
+<p>A part index tabulates each chapter's authority beside its link, and that column is a copy that drifts — promoting 46 chapters made every one of those rows stale at once.
+<code>DOC-GOVERNANCE-001(4)</code> now requires the copy to match, and the gate compares them, so the next promotion cannot quietly leave the indexes lying.</p>
+</section>
+<section id="GTQKRFV4DK" data-kind="section">
+<h2>Outstanding: rules with no evidence</h2>
+<p>These 16 chapters are <code>PARTIAL</code>.
+Each listed rule has a written justification in <code>conformance-review.html</code> or a specialist log beside it.</p>
+<table>
+<thead>
+<tr><th>Chapter</th><th>Unevidenced</th></tr>
+</thead>
+<tbody>
+<tr><td><code>10-language/12-reserved-extensions.md</code></td><td><code>LANG-EXT-002</code></td></tr>
+<tr><td><code>20-standard-library/04-results-and-optional-values.md</code></td><td><code>STD-RESULT-009(3)</code></td></tr>
+<tr><td><code>30-parser-generation/03-recovery-and-parser-execution.md</code></td><td><code>RDPG-RECOVERY-009(3)</code></td></tr>
+<tr><td><code>40-compiler/08-type-representation.md</code></td><td><code>CMP-TYPE-REP-007(2)</code></td></tr>
+<tr><td><code>40-compiler/16-emission.md</code></td><td><code>CMP-EMIT-007(3)</code></td></tr>
+<tr><td><code>50-virtual-machine/01-machine-model.md</code></td><td><code>VM-MACH-004(3)</code>, <code>VM-MACH-004(4)</code>, <code>VM-MACH-004(5)</code>, <code>VM-MACH-005(1)</code></td></tr>
+<tr><td><code>50-virtual-machine/05-generic-instantiation.md</code></td><td><code>VM-GEN-002(3)</code></td></tr>
+<tr><td><code>50-virtual-machine/07-execution-and-calls.md</code></td><td><code>VM-EXEC-013(2)</code></td></tr>
+<tr><td><code>50-virtual-machine/08-traps-and-unwinding.md</code></td><td><code>VM-TRAP-003(2)</code></td></tr>
+<tr><td><code>50-virtual-machine/12-isolates-and-supervision.md</code></td><td><code>VM-ISO-004(2)</code></td></tr>
+<tr><td><code>50-virtual-machine/16-vm-conformance.md</code></td><td><code>VM-CONF-007(2)</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/01-contract-discipline.md</code></td><td><code>CONTRACT-DISCIPLINE-004(1)</code>, <code>CONTRACT-DISCIPLINE-004(2)</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/04-intrinsic-contract.md</code></td><td><code>INTRINSIC-005(1)</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/06-port-delegation.md</code></td><td><code>CONTRACT-DELEGATE-003(3)</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/07-host-abi.md</code></td><td><code>CONTRACT-HOST-004(5)</code>, <code>CONTRACT-HOST-006(2)</code>, <code>CONTRACT-HOST-007(3)</code>, <code>CONTRACT-HOST-008(7)</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/08-native-run-profile.md</code></td><td><code>HOST-NATIVE-003(2)</code></td></tr>
+</tbody>
+</table>
+<p>They fall into five kinds, and the kind decides the cost.</p>
+<p><strong>Nothing adopted yet</strong> — <code>CMP-ANALYSIS-001..003</code> (a DRAFT chapter), <code>LANG-EXT-002</code> (this version reserves no syntax), <code>STD-RESULT-009(3)</code> and <code>CONTRACT-DELEGATE-003(3)</code> (reserved for future work), <code>OPCODE-004</code> (a proposed generation workflow).
+Correctly blocked.
+Nothing to do until the behaviour is adopted, and a test written now would test a fixture.</p>
+<p><strong>Absence claims over a public surface</strong> — <code>CONTRACT-HOST-008(7)</code> (no mutating verb exists), <code>VM-MACH-005(1)</code> (no caller stop operation), <code>VM-EXEC-013(2)</code>, <code>RDPG-RECOVERY-009(3)</code>, <code>CONTRACT-HOST-007(3)</code>.
+The reviews object that guessing forbidden names would miss a differently named one.
+True — but enumerating the 56 declarations in <code>components/caldril-vm/include/caldril/caldril_host.h</code> against a checked-in allowlist proves absence properly, and fails the gate the moment the surface grows.
+Buildable.</p>
+<p><strong>A published-identity baseline</strong> — <code>INTRINSIC-005(1)</code>, <code>CONTRACT-DISCIPLINE-004(1)</code> and <code>(2)</code>: an existing identity is never reused.
+The reviews call this unprovable without a release baseline, but <code>IntrinsicLifecycleTests</code> already pins 32 retired ids and the verifier already rejects calls to them.
+The baseline exists and is simply not cited.
+Cheapest of the buildable tracks.</p>
+<p><strong>A fault-injection seam</strong> — <code>VM-MACH-004(3)</code>, <code>(4)</code>, <code>(5)</code>, <code>CONTRACT-HOST-004(5)</code>, <code>CMP-EMIT-007(3)</code>, <code>VM-ISO-004(2)</code>, <code>VM-CONF-007(2)</code>.
+These failure paths cannot be reached through any public input.
+Closing them means test-only seams in shipping code: the most invasive option, and the one worth deciding against explicitly if that is the call.</p>
+<p><strong>Architectural claims</strong> — <code>VM-GEN-002(3)</code> (internal status ordering), <code>VM-TRAP-003(2)</code> (that several operations reach the same handler search), <code>CMP-TYPE-REP-007(2)</code>, <code>HOST-NATIVE-003(2)</code>.
+An output-equivalent implementation would pass any behavioural test, so these remain review obligations.
+Saying so in the chapter would be more honest than leaving them to look untested.</p>
+</section>
+<section id="QTZG4NF12F" data-kind="section">
+<h2>A smaller item: 16 links that name no clause</h2>
+<p>12 chapters carry a citation naming a rule and no clause inside it.
+These do not block anything — in every case the rule's clauses are separately cited, and the bare link is an extra.
+But it measures nothing, and the table has to report it as <code>unattributed</code> because nothing says which obligation the test reaches.
+Each is fixed by adding a clause number to a <code>// spec:</code> link that already exists.</p>
+<table>
+<thead>
+<tr><th>Chapter</th><th>Links to attribute</th></tr>
+</thead>
+<tbody>
+<tr><td><code>10-language/04-type-system.md</code></td><td><code>LANG-TYPE-008</code></td></tr>
+<tr><td><code>10-language/08-functions-and-callables.md</code></td><td><code>LANG-FUNC-009</code></td></tr>
+<tr><td><code>20-standard-library/02-core.md</code></td><td><code>STD-CORE-006</code></td></tr>
+<tr><td><code>20-standard-library/08-io.md</code></td><td><code>STD-IO-001</code>, <code>STD-IO-007</code></td></tr>
+<tr><td><code>20-standard-library/10-concurrency.md</code></td><td><code>STD-CONC-005</code></td></tr>
+<tr><td><code>20-standard-library/11-dependency-injection.md</code></td><td><code>STD-DI-002</code>, <code>STD-DI-009</code></td></tr>
+<tr><td><code>30-parser-generation/03-recovery-and-parser-execution.md</code></td><td><code>RDPG-RECOVERY-002</code></td></tr>
+<tr><td><code>40-compiler/08-type-representation.md</code></td><td><code>CMP-TYPE-REP-001</code></td></tr>
+<tr><td><code>40-compiler/17-driver-and-tools.md</code></td><td><code>CMP-DRIVER-002</code>, <code>CMP-DRIVER-005</code></td></tr>
+<tr><td><code>50-virtual-machine/01-machine-model.md</code></td><td><code>VM-MACH-007</code></td></tr>
+<tr><td><code>50-virtual-machine/13-ports-and-delivery.md</code></td><td><code>VM-PORT-006</code></td></tr>
+<tr><td><code>60-contracts-and-host-profiles/05-world-service-protocols.md</code></td><td><code>CONTRACT-SERVICE-003</code>, <code>CONTRACT-SERVICE-004</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="53103NXC90" data-kind="section">
+<h2>Closed: the vocabulary gap</h2>
+<p>Seven chapters state no rules at all — the six part indexes and <code>DOC-TERMS</code>.
+They read <code>NONE</code>, which said "no evidence" where the truth was "nothing to evidence"; <code>DOC-TERMS</code> had previously declared <code>VERIFIED</code> over an empty conformance section, which was worse.
+Governance now defines <code>NOT-REQUIRED</code> for exactly this case, and the gate enforces both directions: a rule-free chapter may be <code>NORMATIVE</code> on that basis, and a chapter that states even one rule may not claim it.</p>
+<p>The three chapters still reading <code>NONE</code> are drafts, which is what <code>NONE</code> is for.</p>
+</section>
+</article>

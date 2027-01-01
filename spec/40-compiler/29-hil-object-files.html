@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>HIL object files</title>
+<article id="CMP-RHIL" data-kind="specification">
+<h1>HIL object files</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>HIL object files</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-HILVM</li><li>CMP-DRIVER</li></ul></td></tr>
+</table>
+<p>A library publishes a <code>.rhil</code> object.
+It contains the declarations a client checks against and the HIL definitions the compiler links.
+The VM loads the resulting program image (CMP-HIL-007).</p>
+<section id="CMP-RHIL-001" data-kind="rule">
+<h2>CMP-RHIL-001 — File and identity</h2>
+<ol>
+<li id="CMP-RHIL-001(1)" data-kind="clause">Write the four ASCII bytes <code>RHIL</code>, then the format version, language level and uncompressed payload length as little-endian signed 32-bit integers.
+Version 3 accepts levels 2 through 4. Refuse another version, an empty payload or a file larger than 128 MiB.</li>
+<li id="CMP-RHIL-001(2)" data-kind="clause">Write the library name, the runtime pin, a signed 32-bit dependency count and that many name and pin pairs.
+Header strings use UTF-8 preceded by the byte count in groups of seven bits, least significant group first, with the high bit set on every group except the last.
+Require a nonblank name and distinct dependency names.
+The runtime object has an empty runtime pin and zero dependencies.</li>
+<li id="CMP-RHIL-001(3)" data-kind="clause">Follow the header with exactly the stated number of payload bytes and the 32 bytes of the SHA-256 digest of the header and payload.
+Check this trailer before using the object.
+The identity pin is the uppercase hexadecimal SHA-256 digest of the complete file, including the trailer.
+A change of file therefore requires dependants to be rebuilt.</li>
+</ol>
+</section>
+<section id="CMP-RHIL-002" data-kind="rule">
+<h2>CMP-RHIL-002 — Payload</h2>
+<ol>
+<li id="CMP-RHIL-002(1)" data-kind="clause">Write declaration scopes first, each as file name and declaration text.
+Then write native contracts, service contracts, modules, named definitions and the queued bodies and members in discovery order.
+Finish with composition data and intrinsic roles.
+The versioned field order for each row is the order in <code>Caldril.TypeScript.Frontend/Hil/HilObject*.cs</code>.
+Source places retain their original file and span.</li>
+<li id="CMP-RHIL-002(2)" data-kind="clause">Use seven-bit groups for integer codes and list counts.
+A list stores its count before its items.
+For payload text, zero means null.
+An odd code <code>2n+1</code> introduces <code>n</code> little-endian UTF-16 code units, preserving unpaired surrogates.
+An even positive code <code>2k</code> refers to the kth previously introduced string, counting from one.</li>
+<li id="CMP-RHIL-002(3)" data-kind="clause">For object references, zero means null.
+One gives a dependency name and row index in that object's table.
+Two introduces a new row, reserving its local code before reading its fields.
+Local codes start at three in introduction order.
+Resolve repeated references to the same row.
+Drain deferred body and member records in queue order to preserve recursive definitions.</li>
+</ol>
+</section>
+<section id="CMP-RHIL-003" data-kind="rule">
+<h2>CMP-RHIL-003 — Loading</h2>
+<ol>
+<li id="CMP-RHIL-003(1)" data-kind="clause">Source tools may read just the declaration scopes after checking the file.
+A link resolves the full set of pinned objects under CMP-SOURCE-005.
+Install each dependency's rows before reading foreign references.
+Refuse missing or mismatched pins, a cycle, an invalid reference, incomplete records or trailing payload bytes.</li>
+<li id="CMP-RHIL-003(2)" data-kind="clause">Verify the decoded HIL and apply the exclusions at each object's own level before lowering.
+A failed link produces no program.
+Rebuild an incompatible library from its sources.
+A compiled program cannot replace a HIL object.</li>
+</ol>
+</section>
+</article>

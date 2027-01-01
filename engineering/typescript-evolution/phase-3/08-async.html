@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: async in the new backend</title>
+<article id="WEDKBZJ8RP" data-kind="log">
+<h1>Phase 3: async in the new backend</h1>
+<p>History: the design note of phase 3 (async, with updates from waves 5 and 20).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Backend support for <code>async</code> functions, <code>await</code> and <code>Promise&lt;T&gt;</code>, with Caldril's task semantics (profile <a href="03-profile.html">03</a> §5 and P-2).
+Built in IR and tested without a frontend, natively and in WASM.
+Date: 2026-11-26.
+Branch <code>ts-phase3-async</code>.</p>
+<section id="7EV5B25SB1" data-kind="section">
+<h2>1. The VM model</h2>
+<ul>
+<li><strong>A task is a fiber.</strong>
+<code>FIBER_SPAWN</code> (intrinsic 20) takes a closure whose body has exactly one parameter, its environment.
+It gives the new fiber its own call stack and a store nested under the spawner's current store, appends it to the ready queue and returns its id (<code>VM-FIBER-006(1)</code>, <code>VM-STORE-008(1)</code>).</li>
+<li><strong>A parked fiber keeps its frames.</strong>
+A join or await returns at once for a finished fiber.
+On an unfinished target it parks the caller, frames, registers and all, until the target stops (<code>VM-FIBER-005(1)</code>).</li>
+<li><strong>So the compiler needs no state machine.</strong>
+An async body runs as written on its own fiber, and an await is a join.
+Locals, capture cells, loops and try regions in the awaiting frame stay exactly where they are.</li>
+<li><strong>Scheduling is cooperative and FIFO</strong> (<code>VM-FIBER-001(2)</code>).
+A spawned fiber runs only when the running fiber parks, yields or stops.
+The scheduler keeps running other fibers after the entry fiber returns, until quiescence (<code>VM-FIBER-003(2)</code>).</li>
+<li><strong>Stores.</strong>
+A task's result is usually built on its own fiber, in its own store, which lies beneath the caller's. The old compiler promotes the result to root and polls a <code>done</code> flag before joining (<code>MirCompiler.LowerAsyncStart</code>, <code>LowerAwaitedTask</code>).
+This backend does neither (section 4).</li>
+</ul>
+</section>
+<section id="B75GHV0F3J" data-kind="section">
+<h2>2. Semantics: what differs from JavaScript (P-2)</h2>
+<p><em>Superseded 2026-12-21: an async call now runs its body up to its first stop (LANG-ASYNC-004), and an <code>await</code> of a settled task takes one turn (profile section 5).
+This section records the semantics before that.</em></p>
+<p>Calling an async function allocates the task, spawns its fiber and returns the task.
+<strong>None of the body runs at the call.</strong>
+The body runs when the caller's fiber next suspends: at an await (of this task or any other), or when the caller's fiber ends.
+Tasks run in the order they were started.
+This is <code>LANG-ASYNC-004</code> ("starts work eagerly" means "is queued").
+The profile's wording, "does not run its body until the caller awaits it", is the common case; the precise rule is "until the caller's fiber suspends".</p>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>Node prints</th><th>Caldril prints</th><th>Test</th></tr>
+</thead>
+<tbody>
+<tr><td><code>log("before"); const p = work(); log("after"); await p</code> (work logs "body")</td><td>before, body, after</td><td>before, after, body</td><td><code>TheBodyRunsWhenTheCallerAwaitsNotWhenItCalls</code></td></tr>
+<tr><td><code>a = tag("a"); b = tag("b"); tag("c"); log("main"); await b</code></td><td>a, b, c, main</td><td>main, a, b, c</td><td><code>TasksRunInTheOrderTheyWereStartedAwaitedOrNot</code></td></tr>
+<tr><td>a task never awaited</td><td>runs at the call</td><td>runs once the entry point returns, at the latest</td><td>same test</td></tr>
+<tr><td><code>p1 = bump(1); p2 = bump(10); log(count)</code> (bump adds to a shared <code>count</code>)</td><td>11</td><td>0</td><td><code>AnAsyncClosureSharesACellWithItsCaller</code></td></tr>
+<tr><td><code>await x</code> where <code>x</code> is not a promise</td><td>yields a microtask turn</td><td>operand refused (owner item 20)</td><td></td></tr>
+<tr><td>an async body that throws, awaited</td><td>rejection, catchable at the await</td><td>the error is thrown again at the await, with its message, and the awaiter's <code>try</code>/<code>catch</code>/<code>finally</code> see it (section 6); a trap in the body still traps the awaiter</td><td><code>AnErrorInATaskIsCaughtByTheAwaitersTry</code>, <code>AnUncaughtErrorInATaskIsThrownAgainByItsAwaiter</code>, <code>ATrapInATaskIsNotCaughtByTheAwaiter</code></td></tr>
+<tr><td>an async body that fails with another code (Std's own <code>TypeMismatch</code>), awaited</td><td>rejection, catchable at the await</td><td>the await rethrows the Std code, which passes through a TypeScript catch</td><td><code>AnAwaitedFaultTrapsWithItsOwnCode</code></td></tr>
+<tr><td>that body, never awaited</td><td>unhandled rejection, exit 1</td><td>the run fails with the fault's code and report, and <code>fiber 1 faulted and was never joined</code>, exit 1 (section 7)</td><td><code>AFailedTaskNobodyAwaitsFailsTheRun</code></td></tr>
+<tr><td>an async body that throws, never awaited</td><td>unhandled rejection, exit 1</td><td>exit 1 with the first unobserved fault's report at quiescence (section 6)</td><td><code>AnErrorATaskThrowsFailsTheRunWhenNobodyAwaitsIt</code></td></tr>
+</tbody>
+</table>
+<p>Values, identity and evaluation order agree with Node in every other test: a task-built object is the same object in its caller (<code>===</code>), and <code>x + await y</code> evaluates <code>x</code> first.</p>
+</section>
+<section id="Y9XC69EBD4" data-kind="section">
+<h2>3. Representation</h2>
+<p><strong>IR</strong> (<code>Caldril.Backend/Ir/Async.cs</code>):</p>
+<ul>
+<li><code>IrType.TaskOf(T)</code>: the type <code>Promise&lt;T&gt;</code>, a new <code>IrTypeKind.Task</code>; <code>type.TaskResult()</code> gives T back.
+<ul>
+<li>T is any flat IrType except <code>ExitCode</code> and another task.
+A task of <code>Void</code> completes without a value.</li>
+<li>T is packed into <code>IrType.Index</code> (kind in the low byte, index plus one above it), so a frontend needs no task-type table.</li>
+</ul>
+</li>
+<li><code>IrFunction.IsAsync</code>: on a free function, a method or a closure body (async arrows and function expressions).
+<code>ReturnType</code> is <code>TaskOf(T)</code>, and the body's <code>Return</code>s give T.</li>
+<li><code>IrExpression.Await(task)</code>: of type T. Valid in any function, so <code>main</code> can await (top-level await).</li>
+</ul>
+<p><strong>Lowering</strong> (<code>Emission/ModuleEmitter.Async.cs</code>, <code>AsyncLowering.Lower</code>) runs first in <code>ModuleEmitter.Emit</code> and produces ordinary IR only.
+For an async function <code>f</code> at index n with result T:</p>
+<table>
+<thead>
+<tr><th>Produced</th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td>generic task class <code>&lt;&gt;Promise&lt;T&gt;</code> and closed void task <code>&lt;&gt;Promise&lt;Void&gt;</code></td><td>the generic task inherits field 0 <code>fiber: i32</code> from <code>&lt;&gt;Task</code> and adds field 1 <code>result: T</code>. The void task holds only the fiber id.</td></tr>
+<tr><td><code>f</code> itself, now the <strong>wrapper</strong></td><td><code>task = new &lt;&gt;Promise&lt;T&gt;; task.fiber = FIBER_SPAWN(closure(&lt;&gt;async{n}, task, arguments...)); return task</code></td></tr>
+<tr><td>class <code>&lt;&gt;async{n}</code>, the <strong>start environment</strong></td><td>the task, then f's arguments (receiver or closure environment first). The arguments travel here because a fiber's entry takes only its environment.</td></tr>
+<tr><td><code>f&lt;&gt;worker{n}</code>, its closure body, the <strong>worker</strong></td><td><code>env.task.result = f&lt;&gt;body{n}(env.arguments...)</code></td></tr>
+<tr><td><code>f&lt;&gt;body{n}</code>, the <strong>body</strong></td><td>f's statements, locals and kind, returning T, called directly</td></tr>
+</tbody>
+</table>
+<p>Function indices and class indices that the frontend used are unchanged.
+The new ones are appended.
+A virtual async method dispatches to its wrapper as before.</p>
+<p><strong>Await</strong> (<code>Emission/FunctionEmitter.Async.cs</code>): <code>LD_FIELD task.fiber</code>, <code>fiber_await</code>, then <code>LD_FIELD</code>/<code>LD_FIELD64 task.result</code>.
+The join's r0, the worker's unused zero, is ignored.</p>
+<p><strong>Relocating stores.</strong>
+A module with an async function requires relocating stores (header flag <code>0x0004</code>).
+Three things depend on it:</p>
+<ul>
+<li>the worker's store of a result it built into a task the caller's store owns moves the result there, keeping its identity (<code>VM-RELOC-003</code>);</li>
+<li>a task that outlives the fiber that started it keeps that fiber's store alive (<code>VM-RELOC-005</code>);</li>
+<li>a task-built value written into a shared cell is moved likewise (<code>CMP-SHARE-007(2)</code>).</li>
+</ul>
+<p>Without the flag the same module traps <code>CrossStoreRef</code> in the worker (<code>VM-STORE-005</code>; <code>ATaskResultNeedsRelocatingStores</code> runs it both ways).</p>
+</section>
+<section id="VDKMR1RWGQ" data-kind="section">
+<h2>4. Rejected alternatives</h2>
+<table>
+<thead>
+<tr><th>Alternative</th><th>Why not</th></tr>
+</thead>
+<tbody>
+<tr><td>State-machine rewrite of async bodies</td><td>The VM keeps a parked fiber's frames. A rewrite would cost every local, cell and try region that lives across an await, and buy nothing.</td></tr>
+<tr><td>The fiber id as the promise, its result via the join's r0</td><td>A result built in the task's store would die with that store when the fiber ends (<code>VM-STORE-008(2)</code>), unless it was promoted (next row). A bare i32 is no typed reference that a field, cell or closure can hold as a <code>Promise&lt;T&gt;</code>. And there would be no room for a rejection (section 6).</td></tr>
+<tr><td>A <code>done</code> flag with a poll-and-yield loop before the join (the old compiler)</td><td>The join already parks until the target stops. The loop busy-waits a fiber that has its own wake-up.</td></tr>
+<tr><td>Promoting the result (the old compiler's <code>AsyncResultPromotionPlan</code>)</td><td>Under conventional stores it copies, so <code>await f(o) === o</code> would be false (P-1). Under relocating stores it moves the result to root, so it outlives the task's caller. A plain store into the task moves it only as far as the task's own store.</td></tr>
+<tr><td>Spawning the fiber at the first await (literally "runs when awaited")</td><td>It differs from Caldril's <code>LANG-ASYNC-004</code>, and a task never awaited would never run. Its side effects would be lost silently.</td></tr>
+<tr><td>Std's generic <code>Task&lt;T&gt;</code></td><td>It needs the generics slice's templates and an exact type import. It also brings <code>done</code>/<code>fiberId</code>/<code>value</code> semantics this backend does not use. A per-result-type synthetic class is local and plain.</td></tr>
+<tr><td>A task-type table in <code>ExecutableProgram</code> (as <code>FunctionTypes</code>)</td><td>It changes the program record every frontend and test constructs. Packing T into <code>Index</code> is local to <code>Ir/Async.cs</code>.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="B1FW7E2409" data-kind="section">
+<h2>5. How a frontend lowers TypeScript to this IR</h2>
+<ol>
+<li><code>async function f(a: A): Promise&lt;T&gt; { ... }</code>: an <code>IrFunction</code> with <code>IsAsync = true</code> and <code>ReturnType = TaskOf(T)</code>, where T is the lowered <code>T</code> and <code>Promise&lt;void&gt;</code> is <code>TaskOf(Void)</code>.
+The body is lowered exactly as a synchronous body returning T. Async methods keep <code>Kind = Method</code>.
+Async arrows and function expressions keep <code>Kind = Closure</code>, with their environment and captures built as for any closure.</li>
+<li><code>await e</code> on a <code>Promise&lt;T&gt;</code> lowers to <code>Await(e)</code>.
+The check rejects a non-promise operand.
+An await parks only on an unfinished task (owner item 20 and profile section 5).</li>
+<li><code>return e</code> in an async function where <code>e: Promise&lt;T&gt;</code> (promise adoption): <code>Return(Await(e))</code>.</li>
+<li>Top-level <code>await</code>: an <code>Await</code> in <code>main</code>.
+The entry point itself stays non-async and returns <code>ExitCode</code>.</li>
+<li><code>Promise&lt;Promise&lt;T&gt;&gt;</code> does not exist (TypeScript flattens it).
+The checker gives the awaited type.</li>
+<li>Constructors cannot be async (TypeScript agrees).</li>
+<li><code>Promise.all(ps)</code>: tasks are already running once called, so awaiting them in turn gives <code>Promise.all</code>'s values.
+The test <code>TasksRunInTheOrderTheyWereStartedAwaitedOrNot</code> shows the order.
+<ul>
+<li>It belongs in the TypeScript runtime library as an async function over arrays: <code>for (const p of ps) out.push(await p)</code>.</li>
+<li>It needs the arrays and generics slices.</li>
+<li>Such a loop would observe faults in the order it awaits the tasks (section 6).</li>
+</ul>
+</li>
+<li>Refuse for now: <code>new Promise(executor)</code>, <code>.then</code>/<code>.catch</code>/<code>.finally</code>, <code>Promise.race</code>, <code>Promise.any</code>, <code>Promise.resolve</code>/<code>reject</code>, async generators (profile Q4), and <code>===</code> on promises (section 8).</li>
+<li>Shared bindings need nothing new.
+A local used across an await needs no cell.
+Cells are for closures, as before, and a task-built value written into one is moved (section 3).</li>
+</ol>
+</section>
+<section id="5P4MWK0CMJ" data-kind="section">
+<h2>6. Faults at an await and at quiescence</h2>
+<p>The worker calls the body and stores a successful result.
+An escaping exception faults the worker's fiber.
+The task holds its fiber id and, for a value task, its result.
+<code>EmitAwait</code> evaluates the task once and calls <code>@fiber_await(task.fiber)</code> before reading the result.
+The VM searches handlers from that instruction, either immediately or when the parked awaiter runs.
+Each await receives the original code, message and root-owned payload.
+An uncaught rethrow reports the original raise site followed by the awaiter's frames.
+An unobserved fault fails the run at quiescence under <code>VM-FIBER-011</code>.</p>
+</section>
+<section id="EY6YKR7704" data-kind="section">
+<h2>7. VM and spec gaps found</h2>
+<table>
+<thead>
+<tr><th>Gap</th><th>Evidence</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td>A join lost the producer's fault report</td><td><code>VM-FIBER-005</code></td><td>Closed. Caldril's join delivers the report. TypeScript's await rethrows at the await (section 6).</td></tr>
+<tr><td>A failed task nobody awaits exited 0</td><td><code>VM-FIBER-011</code></td><td>Wave 5 retained unobserved faults. Wave 20 removed the worker catch so the rule applies to TypeScript errors too.</td></tr>
+<tr><td>Each await costs time proportional to every task the isolate has started</td><td>Sequential awaits on the Debug native VM: 1,000 tasks 0.2 s, 4,000 2.6 s, 8,000 12.5 s, 16,000 52 s (quadratic). The scheduler's service pass walks the whole fiber table, finished fibers included (<code>vm_fibers.cpp</code>, the loops from line 77 to 436), and fiber ids are table indices, never reused.</td><td>Long-running async loops slow down quadratically. <strong>Fixed</strong> (<a href="24-async-scaling.html">24</a>): a pass reads only the fibers waiting on what it polls, and an allocation builds no root set unless it collects. 16,000 awaits take 0.4 s.</td></tr>
+<tr><td>Store ids are 16-bit and never recycled (<code>VM-STORE-002(2)</code>)</td><td>From the spec. Not reached by measurement: the quadratic cost dominated first.</td><td>At most about 65,535 async calls per isolate run, then <code>InvalidStore</code> traps. <strong>Fixed</strong> (<a href="24-async-scaling.html">24</a>, VM-STORE-010): an exited store's id is reclaimed once a full collection proves nothing names it. What remains is 65,534 tasks unfinished at once.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="66M8XWEWME" data-kind="section">
+<h2>8. Deferred</h2>
+<ul>
+<li>~~<code>===</code> on promises.~~ Done in <a href="18-lowering-async.html">18</a>: <code>Task</code> is in <code>EmitBinary</code>'s identity arm.</li>
+<li>Generic async functions now use the task class template described in section 3 (<a href="30-gap-sweep-classes-generics-async-and-types.html">30</a>, section 7).</li>
+<li>Promises across modules: a task class is private to its module, so an exported async function's <code>Promise&lt;T&gt;</code> has no portable identity yet.</li>
+<li>The library's <code>Promise.all</code> and the rest of section 5 item 8.</li>
+<li>Cancellation (<code>AbortSignal</code>) over <code>fiber.cancelSource</code>/<code>fiber.cancel</code> (<code>VM-FIBER-007</code>).</li>
+</ul>
+</section>
+<section id="3AY2TW5ZZ4" data-kind="section">
+<h2>9. Changes to shared code</h2>
+<p>Each is one arm or one token, for the integrator.</p>
+<ul>
+<li><code>Ir/ExecutableProgram.cs</code>:
+<ul>
+<li><code>IrTypeKind.Task</code>, appended;</li>
+<li><code>IrType</code> and <code>IrFunction</code> made <code>partial</code>;</li>
+<li><code>IrType.IsReference</code> includes <code>Task</code>, so a field, cell or capture of a task is traced.</li>
+</ul>
+</li>
+<li><code>Emission/ModuleEmitter.cs</code>:
+<ul>
+<li><code>Emit</code> runs <code>AsyncLowering.Lower</code> first and sets <code>RequiresRelocatingStores</code> for async modules;</li>
+<li>one <code>Task</code> arm each in <code>BareSlot</code> and <code>Reference</code>.</li>
+</ul>
+</li>
+<li><code>Emission/FunctionEmitter.cs</code>: one <code>Await</code> arm each in <code>EmitExpression</code> and in <code>WidestCall</code>.</li>
+</ul>
+</section>
+<section id="MXW239D6MW" data-kind="section">
+<h2>10. Spec ids relied on</h2>
+<p><code>VM-FIBER-001</code>, <code>-003</code>, <code>-004</code>, <code>-005</code>, <code>-006</code>, <code>-008</code>, <code>-011</code>; <code>VM-STORE-004</code>, <code>-005</code>, <code>-008</code>; <code>VM-RELOC-001</code>, <code>-003</code>, <code>-005</code>; <code>VM-VER-008</code>, <code>VM-VER-009</code>; <code>CMP-SHARE-007</code>; <code>LANG-ASYNC-004</code>, <code>-008</code>.</p>
+</section>
+</article>

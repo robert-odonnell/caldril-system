@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the type representations, continued</title>
+<article id="GJCXWY16BK" data-kind="log">
+<h1>Phase 3: the type representations, continued</h1>
+<p>History: the design note of wave 9. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 8 built unions of object types, nullable generics, generic interfaces and arrays of a type parameter (<a href="35-type-representations.html">35</a>).
+This note records what wave 9's types stream built from its deferred list (note 35, section 10) and the corpus's first causes, and what it left.
+Branch <code>ts-phase3-w9-types</code>, on <code>ts-phase3</code> at <code>4e86ba32</code>.
+Date: 2026-11-27.</p>
+<p>One decision: methods of generic interfaces are carried alike in every instantiation, settled under the standing rule.
+It amends note 35's one shape interface per declaration for method slots and for properties whose annotation contains a type parameter.
+The rest lifts "not yet" refusals or applies rules already settled, with no VM, RMOD, spec or Std change; the profile's section 11 writes the new rules down, <code>unknown</code>'s among them.</p>
+<section id="PZG945W2E3" data-kind="section">
+<h2>1. What the corpus showed</h2>
+<p>At the base 10 of the 30 programs pass (31-program-corpus.html; <code>Programs/known-failures.txt</code>).
+Two first causes were this stream's: <code>validation</code> (<code>result.ts:23</code>, <code>Result&lt;T[], E[]&gt;</code>, an object type <code>{ ok: true; value: T[] }</code>) and <code>matrix</code> (<code>main.ts:52</code>, <code>const failures: (() =&gt; unknown)[]</code>).
+Behind other streams' first causes the dumps showed three more: <code>async-pipeline</code> keeps a caught error in <code>let lastError: unknown</code>, <code>priority-queue</code> writes <code>this.pop()!</code> (a <code>NonNullable&lt;T&gt;</code>), and <code>state-machine</code> writes <code>${event}</code> for <code>E extends string</code>.</p>
+</section>
+<section id="TP5BVCG53B" data-kind="section">
+<h2>2. Arrays of a type parameter as members of object types and unions</h2>
+<p>Note 35 refused <code>T[]</code> as a shape member and as a union member (<code>T[] | number</code>), and so arrays of a generic class's instances (<code>Node&lt;T&gt;[]</code>): a member in an <code>object?</code> carrier, or a union member, is read back by a runtime test or cast of its exact type, and an array is that type only when it was allocated with exactly that element type (VM-LAYOUT-009(1), STD-CORE-003(2)).</p>
+<p>Inside a template that type exists.
+The VM stamps a template per closed argument vector (VM-GEN-001), and resolves a type recipe over the template's parameters there, an array of one element recipe included (VM-GEN-007(1)).
+The test's witness is that recipe (<code>MemberWitness</code>, ModuleEmitter.Unions.cs), and so is <code>@array_new</code>'s element witness for a <code>T[]</code> the template makes (note 35, section 3).
+So in the copy stamped at <code>T = number</code> the cast names <code>number[]</code>, which is what that copy allocates, and what closed code allocates for a <code>number[]</code>.
+An array made in closed code and read in generic code, or the reverse, passes the same test.</p>
+<p>So <code>IsMemberCarried</code> (Lowerer.Representations.cs) and the union carriers (Lowerer.Unions.cs) admit an array whose element names a type parameter, and the backend no longer requires a closed element there.
+<code>collect&lt;T, E&gt;(results): Result&lt;T[], E[]&gt;</code> (<code>validation</code>) returns its arrays in a union of object types, which closed code reads at <code>number[]</code> and <code>string[]</code>; <code>interface Bag&lt;T&gt; { items: T[] }</code>, <code>Node&lt;T&gt;[] | null</code> and <code>T | T[]</code> are in.</p>
+</section>
+<section id="CGA5C5H8WR" data-kind="section">
+<h2>3. <code>unknown</code></h2>
+<p><code>unknown</code> is the top type: every value of the profile is one of its values, the absent one included.
+Note 35 left it unsupported, so <code>(() =&gt; unknown)[]</code> (<code>matrix</code>) and <code>let lastError: unknown</code> (<code>async-pipeline</code>) were refused where they were declared.
+On merit it gets a carrier, and a rule that it is read only after a narrowing.</p>
+<ul>
+<li><strong>The carrier is <code>object?</code>,</strong> the union carrier (11-unions-and-nullability.html, section 5): a reference is the same reference, a number or boolean is in its box, the absent value is null.
+So identity is kept (<code>u === p</code>), and nothing new is needed in the backend or the VM (TsUnknown, TsType.Unknown.cs; <code>UnionCarrier</code>).
+Any value enters it (<code>TsUnions.Widens</code>); a function value enters <code>() =&gt; unknown</code> unchanged when its result is a reference (the function-type variance relation, which the IR already applies to <code>object</code>).</li>
+<li><strong>It is read only after a narrowing.</strong>
+<code>typeof u === "number"</code>, <code>u instanceof Point</code> (or a generic class's any instantiation, or <code>Error</code>), <code>u === null</code> and a comparison with a literal narrow it, and the narrowed read is the checked Narrow out of the carrier a union member's is.
+An assertion from <code>unknown</code> to a full primitive type or a non-generic class has an exact run-time check.
+A narrower literal, a union or a generic shape can share its carrier with values outside the promised type.
+Assertions and user predicates to these targets are refused on an unknown argument (profile sections 3 and 11).
+TypeScript itself refuses a member, a call, an element, an operator, an iteration and <code>in</code> on an unnarrowed <code>unknown</code> (TS18046, TS2571), and the profile refuses a condition on one (section 5).</li>
+<li><strong>What TypeScript leaves open is refused</strong> (Profiling/Detectors/ErasedValues.cs), so an unnarrowed <code>unknown</code> is never used as anything but itself:
+<ul>
+<li><code>+</code> with a string: write a template literal.
+Its text elsewhere is found when the program runs, and an object with none traps (Lowerer.UnknownText.cs);</li>
+<li>a spread of it, into an array, an object or arguments.
+Each says what to write: a narrowing first, or <code>as</code>.</li>
+</ul>
+</li>
+<li><strong>Where it goes.</strong>
+A parameter, a result, a binding, an object type's member, an array's element, a generic class's argument and a Map's key all hold it.
+A type parameter nothing infers is <code>unknown</code> (<code>make()</code> for <code>make&lt;T&gt;()</code>, <code>new Box()</code>), so such a call now compiles where it was refused.
+A catch binding holds the original thrown class instance as <code>unknown</code> (P-3), in the <code>object?</code> carrier.</li>
+<li><strong>Not chosen.</strong>
+Refusing <code>unknown</code> everywhere would refuse the corpus's two uses, which are ordinary and safe.
+Giving its values a run-time text would be a JavaScript conversion of an object.</li>
+</ul>
+</section>
+<section id="HF9NAYDW8C" data-kind="section">
+<h2>4. A class instance or a view entering a union of object types</h2>
+<p>Note 35 built a fresh object literal under a union as the member it is assignable to, and refused a class instance or a view that is not one of the union's members (<code>const s: Shape = new Disc(2)</code>): a later narrowing to <code>Circle</code> tests whether the value's class lists <code>Circle</code>'s view, which nothing had made it list.</p>
+<p>Such a value now enters as the member it is assignable to, by the literal's rule (<code>UnionEntryTargets</code>, CheckerTypes.Representations.cs): the object-type members it is assignable to, once per structure, and of several, the ones that declare every member the value has.
+Where it flows (an initializer, an assignment, an argument, a return, an array or object literal's element, a conditional's branch, <code>as</code>), the seam records the chosen member on the operand during the flow check (<code>GetUnionEntry</code>), and lowering converts the value to the member's view with ToShape (<code>EnteringUnionMember</code>, Lowerer.Representations.cs), which the structural pass makes a demand on the conformance closure, so the value's class, and every class derived from it, lists the member's view.
+Coerce makes the structural conversion and injects the view into the union's carrier as any member's value.
+A discriminant test, <code>switch</code>, <code>in</code> and a member read on the unnarrowed union find it.</p>
+<ul>
+<li><strong>Ambiguity is refused</strong>, where the value flows: when several structurally different members take it, which one it enters as would decide what a narrowing finds, and choosing by the checker's order would be a hidden rule ("is assignable to several members of its union ... the profile does not choose which one it enters as").</li>
+<li><strong>The member rules apply where it flows</strong>, so a class that cannot be the member (a readonly discriminant in the class, writable in the member: R3) is refused at the value, not by the closure at the program's start.</li>
+<li><strong>A value that only TypeScript's decomposition of the union takes</strong> (a class with <code>kind: "a" | "b"</code> into <code>{ kind: "a" } | { kind: "b" }</code>) stays R5's to refuse.</li>
+<li><code>S | null</code> is one conversion, <code>ToShape</code> to the nullable view, which the plan's rules give (Profiling/ConversionRules.cs); a nullable class value entering <code>Shape | null</code> enters as the nullable member view.</li>
+</ul>
+</section>
+<section id="Q2EZNRKTC8" data-kind="section">
+<h2>5. Type parameters beside other members, narrowed, and at their constraints</h2>
+<ul>
+<li><strong><code>T</code> beside another member.</strong>
+<code>T | number</code>, <code>T | string</code>, <code>T | Pt</code>, <code>T | T[]</code>, <code>Box&lt;T&gt; | number</code> and <code>T | number | undefined</code> are carried as Object, as any union of references and boxes is (<code>TranslateUnion</code> keeps only Map and Set to the absent value alone).
+A <code>T</code> enters by <code>@to_object&lt;T&gt;</code>, which boxes a scalar and passes a reference through; a member's test is the VM's TYPE_TEST of its exact type, a patch resolved in each stamped copy (section 2); leaving the union as <code>T</code> is <code>@cast&lt;T&gt;</code>.
+The carrier preserves absence because <code>T</code> can itself be instantiated at an absent type.
+Note 35's reason for refusing ("no exact type for a runtime test") does not hold in a stamped copy.
+Where <code>T</code> overlaps another member (<code>pick&lt;number&gt;(5)</code> for <code>T | number</code>), the value is the same either way: a box holds a number whichever member it entered as.</li>
+<li><strong>A type parameter narrowed by a runtime test.</strong>
+TypeScript narrows <code>x: T</code> by <code>typeof x === "number"</code> to <code>T &amp; number</code> and by <code>x instanceof Pt</code> to <code>T &amp; Pt</code>, and <code>T | number</code> to <code>(T &amp; number) | number</code>.
+Such an intersection, of type parameters and one other type, is carried as that type (<code>NarrowedTypeParameterOf</code>, CheckerTypes.Generics.cs), whose values it holds: the read takes the value out of the parameter's cell into its box by <code>@to_object&lt;T&gt;</code>, then narrows it, checked (<code>NarrowedTypeParameter</code>, Lowerer.Unions.cs).
+<code>typeof x</code> on a <code>T</code> tests the box.
+Before, <code>typeof</code> of a <code>T</code> was refused.</li>
+<li><strong><code>NonNullable&lt;T&gt;</code></strong>, TypeScript's <code>T &amp; {}</code> (what <code>x!</code> gives on a <code>T | undefined</code>), is <code>T</code> itself.
+<code>x!</code> checks presence before the <code>@cast&lt;T&gt;</code>, which passes the absent value through (it may be a <code>T</code>'s), so <code>this.pop()!</code> (<code>priority-queue</code>) traps NullDeref on an absent value, as <code>x!</code> does everywhere (profile section 3).</li>
+<li><strong>At a constraint.</strong>
+A <code>T extends string | number</code> read at its constraint was reinterpreted as the union's Object carrier, which a <code>T</code> that is a number does not hold in its cell (the loader refused the module: "cannot move f64 (generic ABI) into object storage"); it is now boxed by <code>@to_object&lt;T&gt;</code> (<code>AtConstraint</code>, Lowerer.Generics.cs).
+A template literal's substitution and <code>+</code> take a type parameter at a primitive constraint (<code>${event}</code> for <code>E extends string</code>, <code>"&lt;" + s</code>), as console.log already did.</li>
+</ul>
+</section>
+<section id="JJ7RJK0SK2" data-kind="section">
+<h2>6. Methods of generic interfaces</h2>
+<p>Note 35 refused a generic interface's method whose types name a type parameter.
+This note lifts it with the rule properties follow:</p>
+<ul>
+<li>a method's parameter or result declared with a bare type parameter (<code>get(): T</code>, <code>put(value: T)</code>) is carried as the parameter's primitive constraint (the result, or a required parameter) or <code>object?</code>, in every instantiation (<code>MethodCarriers</code>, Lowerer.Representations.cs; <code>TsShapeMember.GenericParameters</code>, <code>GenericResult</code>), so <code>Container&lt;number&gt;</code>, <code>Container&lt;string&gt;</code> and generic code's <code>Container&lt;T&gt;</code> are one shape interface;</li>
+<li>a position naming a parameter inside a larger annotation, such as <code>T[]</code>, also uses the <code>object?</code> carrier in closed code.
+This lets an array of <code>Batch&lt;string&gt;</code> cross into code taking <code>Batch&lt;T&gt;[]</code> and call <code>replace(T[]): T[]</code> through the same interface;</li>
+<li>such a position's contract type is its carrier, and so is one whose type names a type parameter of the code;</li>
+<li>in generic code a method's static types are named in the code being lowered (<code>MethodTypes</code>), and each call converts its arguments and result through the slot's carriers, checked;</li>
+<li>a closed class implementing an instantiation gets the conformance's adapter where its method's signature is not the slot's, and the closure accepts a method whose type names a type parameter against another instantiation's (<code>ShapeRules</code>, as for properties).</li>
+</ul>
+<p><code>implements Container&lt;number&gt;</code> was checked against the generic declaration <code>Container&lt;T&gt;</code>, so every such class was refused (TS2420, "incorrectly implements interface 'Container&lt;T&gt;'"); it is checked at the clause's type arguments now (<code>CheckImplements</code>).</p>
+</section>
+<section id="SC42WATM8A" data-kind="section">
+<h2>6.1. Finite numeric Records</h2>
+<p>After measuring the first four items, <code>inventory</code> stopped at its table of category names.
+The collections implementation handles string and numeric keys, including numeric enums.
+The table has one ordinary shape field per distinct number.
+A literal initializes its fields in source order.
+An indexed read or write evaluates the receiver and key once, then selects the field by numeric equality.
+An out-of-domain key traps.
+Writable fields keep their exact checker type.
+A broad numeric index or an incomplete initializer is refused.
+This needs no new intrinsic.
+Profile section 6 gives the rule.</p>
+</section>
+<section id="WY4X2PB4YF" data-kind="section">
+<h2>7. Not built here</h2>
+<table>
+<thead>
+<tr><th>Gap</th><th>Why, and whose</th></tr>
+</thead>
+<tbody>
+<tr><td>Binding an open interface method as a value</td><td>The bound-method adapter is a closed function. Wrap its call in an arrow function to capture the generic environment.</td></tr>
+<tr><td>A generic class's instance as an object type (<code>class Cell&lt;T&gt; implements Container&lt;T&gt;</code>, <code>const c: Container&lt;number&gt; = new Cell(1)</code>)</td><td>A class template lists no interface: the backend's class templates have no interface-dispatch recipes, and each stamped copy would need its accessors and adapters (the VM has the recipe form, VM-GEN-010(5)). A backend and template-emission change of its own. Refused: "does not support converting a value of type 'Cell&lt;number&gt;' to type 'Container&lt;number&gt;' yet."</td></tr>
+<tr><td>A template substitution of a type parameter at a union constraint (<code>${x}</code> for <code>T extends string | number</code>)</td><td>The template's union text (Lowerer.Templates.cs, Lowerer.Printing.cs) chooses by the static type's members; it would take the constraint's. Narrow the value before converting it to text.</td></tr>
+<tr><td>A property of a generic function type (<code>sort: &lt;T&gt;(input: readonly T[], compare: Compare&lt;T&gt;) =&gt; T[]</code>, <code>sorting</code>)</td><td>A generic closure as a value: a function type with its own type parameters has no carrier; it needs generic closures that are instantiated where they are called.</td></tr>
+<tr><td><code>Map&lt;K, T[]&gt;</code>, <code>Set&lt;T&gt;</code>, <code>Map&lt;string, Signal&lt;string&gt;&gt;</code> (<code>map-set</code>, <code>event-system</code>, <code>lru-cache</code>)</td><td>The collections stream's (Map and Set over open and generic element types).</td></tr>
+<tr><td>A class as a module-level value (<code>const ascii = std.Std.Text</code>, <code>std-text</code>)</td><td>Note 35, section 10: an alias rule in Lowerer.Modules.cs and Lowerer.Statements.cs.</td></tr>
+<tr><td><code>T &amp; number</code> flowing into <code>T</code> (<code>return v</code> after <code>typeof v === "number"</code>, for <code>v: T</code>)</td><td>It is a number in lowering; into T it would need <code>@cast&lt;T&gt;</code> of its box. Refused "not supported yet" at the conversion.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="W9YSG6M1QF" data-kind="section">
+<h2>8. Tests and verification</h2>
+<p>The types branch tested nine output comparisons, three deliberate traps and 24 compile-time refusals.
+In the integrated suite, <code>MapAndSetTests</code> covers the enum Record output and four Record refusals.
+<code>TypeRepresentationsContinuedTests</code> covers the other cases.
+The traps check a wrong assertion from <code>unknown</code> and absence at <code>x!</code> on both a bare and an explicitly nullable type parameter.
+Node 24.22.3 reproduced all nine successful outputs.
+Two ran with type stripping alone.
+Seven needed type transformation for parameter properties or an enum.</p>
+<p>Thirteen former refusal cases now have positive source coverage.
+Five covered the arrays, interfaces and structural unions of note 35. Four covered type parameters in unions and joins.
+Four covered inferred <code>unknown</code> in calls, constructions and a Map.
+The catch-variable printing test now expects the section 11 diagnostic.
+The type seam tests distinguish <code>unknown</code> from an unsupported type.
+Each corpus line removed or changed is explained in section 10.</p>
+</section>
+<section id="W08BRXE8EX" data-kind="section">
+<h2>9. Edits to files other streams own</h2>
+<ul>
+<li><code>Lowering/ITypeSeam.Representations.cs</code> exposes the selected union member to lowering.</li>
+<li><code>Lowering/CheckerTypes.Unknown.cs</code> checks uses of the new carrier at their source locations.</li>
+<li><code>Lowering/Lowerer.Expressions.cs</code> (parameters and operators): <code>Expression(node)</code> passes its value through <code>EnteringUnionMember</code> (section 4); the old body is <code>ExpressionValue</code>.
+Three lines.</li>
+<li><code>Lowering/Lowerer.MethodValues.cs</code> refuses binding an open method and suggests the arrow form.</li>
+<li><code>Lowering/Lowerer.Records.cs</code> handles finite numeric Records through the collections implementation.</li>
+<li><code>Lowering/Lowerer.Exceptions.cs</code> binds the original thrown object in the nullable carrier for <code>unknown</code>.</li>
+<li><code>Lowering/Lowerer.Generics.cs</code>: <code>AtConstraint</code> boxes a type parameter at a union constraint (section 5).
+One condition.</li>
+<li><code>Lowering/Lowerer.Templates.cs</code> and <code>Lowering/Lowerer.ObjectText.cs</code> use the shared text conversion at the substitution’s constraint (section 5).</li>
+<li><code>Lowering/ProfileCheck.cs</code>: <code>+</code> judges a type parameter at its constraint (section 5).
+A helper and two lines.</li>
+<li><code>Lowering/Lowerer.cs</code>: <code>IrTypeOf</code> sends TsUnknown to the union carriers.
+One pattern.</li>
+<li><code>Lowering/Lowerer.Joins.cs</code>: the unused <code>IsOpenArrayMember</code> removed (section 2).</li>
+<li><code>Caldril.Backend/Emission/ModuleEmitterContext.Arrays.cs</code> (the arrays stream's backend file): the unused <code>RequireClosedElement</code> removed and the header's sentence about it corrected (section 2).</li>
+<li>Tests: the refusal cases of section 8 in <code>TypeRepresentationTests.cs</code>, <code>UnionsAndNarrowingTests.cs</code>, <code>ClosingTheGapsTests.cs</code>, <code>CheckerSeamTests.cs</code>, <code>GenericsLoweringTests.cs</code>, <code>LoweringOverTheAstTests.cs</code>, <code>MapAndSetTests.cs</code> (the collections stream's), <code>ExceptionLoweringTests.cs</code> and <code>Lowering/TypeSeamTests.cs</code>.</li>
+</ul>
+</section>
+<section id="4FXSBJJPWH" data-kind="section">
+<h2>10. Measurements</h2>
+<p>The base passes 10 of 30 programs.
+The branch passes 12 of 30. Two lines leave <code>Programs/known-failures.txt</code> and one first cause changes:</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>matrix</code></td><td><code>main.ts:52</code>, callback array returning <code>unknown</code></td><td>Passes. Its 34 lines (675 bytes) match Node.</td></tr>
+<tr><td><code>inventory</code></td><td><code>model.ts:8</code>, <code>Record&lt;Category, string&gt;</code></td><td>Passes. Its 21 lines (775 bytes) match Node.</td></tr>
+<tr><td><code>validation</code></td><td><code>result.ts:23</code>, object member of type <code>T[]</code></td><td><code>main.ts:24</code>, spreading the string <code>password</code> into an array.</td></tr>
+</tbody>
+</table>
+<p>The other 17 first causes are unchanged.
+The largest groups are library operations on generic arrays, followed by collections and their iteration.
+The other groups include static members of generic classes, object-to-text conversions, and the non-Error control signal in <code>mini-interpreter</code>.</p>
+<table>
+<thead>
+<tr><th>Verification</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code></td><td>0 warnings, 0 errors</td></tr>
+<tr><td>Caldril.TypeScript.Frontend.Tests</td><td>1196/1196 (1173 at the base, 13 old refusal cases removed and 36 cases added)</td></tr>
+<tr><td>TypeRepresentationsContinuedTests alone</td><td>36/36</td></tr>
+<tr><td>ProgramCorpusTests in record mode</td><td>31/31 checks, including the corpus inventory check. 12 programs ran to their expected output and 18 retained a recorded first cause.</td></tr>
+<tr><td>Caldril.Compiler.Tests</td><td>2323/2323</td></tr>
+<tr><td>Caldril.Rmod.FragmentTests</td><td>360/360</td></tr>
+<tr><td>Caldril.Index.Tests</td><td>58/58</td></tr>
+<tr><td><code>rl run vm.test</code></td><td>8/8</td></tr>
+</tbody>
+</table>
+<p>All 491 programs kept by the frontend suite (488 top-level and three linked programs) matched byte for byte on native and WASM, with identical exit statuses.
+These include the 12 passing corpus programs and 12 executable representation cases.
+Both VMs raised the expected trap in each of the three representation trap cases.
+Node matched the nine shared output cases (section 8).
+This stream uses the existing VM operations and requires no intrinsic allocation.</p>
+</section>
+</article>

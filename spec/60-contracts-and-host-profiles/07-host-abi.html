@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Host ABI</title>
+<article id="CONTRACT-HOST-ABI" data-kind="specification">
+<h1>Host ABI</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Host ABI</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.11</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-RMOD</li><li>VM-PORTS</li><li>VM-CAPABILITIES</li><li>CONTRACT-WORLD-SERVICES</li></ul></td></tr>
+</table>
+<section id="5AV8DPC19Q" data-kind="section">
+<h2>Purpose</h2>
+<p>The Host ABI embeds the Caldril machine in a native process, browser, or another host without giving that host a shortcut into program memory.</p>
+</section>
+<section id="ZXQ23WZ1QA" data-kind="section">
+<h2>ABI scope and versions</h2>
+<p>The C declarations for this ABI are published in <code>components/caldril-vm/include/caldril/caldril_host.h</code>, exported by the shared library <code>caldril_host</code> (<code>caldril_host.dll</code>), at ABI version 5.2.
+<code>caldril-run</code>, <code>caldril-trace</code>, and <code>caldril-debug</code> link only that library.
+This ABI version defines the native run profile (<code>HOST-NATIVE-RUN</code>); the WASM step profile is APPROVED.
+A host may take a record of each isolate's trap as it happens (<code>CONTRACT-HOST-015</code>).
+Outbound host-owned mailboxes are not part of this version, and service grants carry no scope.</p>
+<p><code>rill_stdhost</code> is an optional standard-host library exposing the four project services through the same Host ABI available to other hosts.
+Its public declarations are in <code>components/caldril-vm/include/caldril/caldril_stdhost.h</code>.
+Services must be registered individually; registration does not grant isolate access.
+The standard console uses the process streams, and the standard file service uses the process's filesystem permissions.
+A host that has no such streams supplies them instead: an output sink in the console options takes the program's output, and <code>rill_stdhost_console_take_input</code> with <code>rill_stdhost_console_push_input</code> supplies its input.
+Hosts requiring narrower access must supply an appropriately restricted service.</p>
+<p>A .NET host must use the same ABI boundary: <code>components/caldril-vm/hosting/dotnet</code> holds <code>Caldril.Hosting</code>, which binds the ABI and adapts a generated dispatcher to <code>rill_service_vtable</code>, and a worked example whose program calls a service defined only in C#.
+The library is not part of the ABI and carries no authority of its own; what it binds, its defaults, its hard stop, its thread rule and how it finds <code>caldril_host</code> are <code>CONTRACT-HOST-010</code>.</p>
+<p>Version 1.1 adds two groups over 1.0, both read-only: program inspection (<code>rill_module_*</code>, <code>rill_function_*</code>), which reports the linked program's modules, functions, debug spans, and disassembly, and debugging (<code>rill_debug_*</code>, the <code>debug</code> feature), which drives a machine one instruction at a time or up to a breakpoint and reads the stopped fiber's frames and slots.
+1.1 appends no field to a 1.0 struct: a stopped frame is reported through its own <code>rill_debug_frame_info</code>, leaving <code>rill_frame</code> as 1.0 defined it.</p>
+<p>Version 1.2 adds a third read-only group, within the same <code>debug</code> feature: a stopped machine reads what a handle points at.
+<code>rill_debug_value_info</code> describes a string, an array, or an object and says whether it is still there; <code>rill_debug_string_read</code> copies a string's bytes; <code>rill_debug_array_element</code> and <code>rill_debug_object_field</code> read one part; and <code>rill_type_name</code> names a runtime type.
+1.2 appends no field to a 1.1 struct either: the new verbs report a value through their own <code>rill_debug_value_slot</code>, leaving <code>rill_debug_slot</code> as 1.1 defined it, and a slot's declared type is asked for separately with <code>rill_debug_slot_type</code>.</p>
+<p>Version 1.3 opens the set of services.
+A service kind is a <code>uint8_t</code> rather than a closed enumeration: 1 through <code>RILL_SERVICE_LAST_RESERVED</code> are the services this project defines, and a host defines its own from <code>RILL_SERVICE_FIRST_HOST_DEFINED</code> upward.
+<code>rill_service_register_contract</code> registers a service together with the contract it answers, so the machine no longer holds a compiled-in table of which operations exist for which kind.
+1.3 appends no field to an earlier struct: <code>rill_service_contract</code> and <code>rill_service_operation</code> are its own, and <code>rill_service_register</code> keeps its 1.0 signature and meaning for the reserved kinds.</p>
+<p>Version 2.2 adds what a host reports about a run and the program it ran: <code>rill_machine_accounting</code> reports the steps the stepped drive took and the run's resource peaks, <code>rill_module_digest_get</code> reports a loaded module's content and byte digests (<code>CONTRACT-HOST-009</code>), and the trap text the exit verbs report is fixed in form and bounded (<code>CONTRACT-HOST-004(6)</code>).
+It appends no field to an earlier struct: <code>rill_accounting</code> and <code>rill_module_digest</code> are its own.</p>
+<p>Version 2.3 adds <code>rill_module_required_grant_count</code> and <code>rill_module_required_grant</code>, the fixed grants each module's intrinsic calls require (<code>INTRINSIC-004(4)</code>).
+Version 2.4 changes no verb and no struct: <code>steps_used</code>, a step's budget and the accounting's <code>steps</code> count charged units rather than instruction boundaries (<code>HOST-STEP-002</code>), so a host that budgets in steps now bounds the work an intrinsic does, and every count a host recorded moves once.
+ABI 2.5 adds prepared programs (<code>CONTRACT-HOST-011</code>).
+ABI 3.0 passes native callback contexts as 64-bit values (<code>CONTRACT-NATIVES-004(7)</code>), validates single-string results (<code>CONTRACT-NATIVES-004(4)</code>), and includes string array results (<code>CONTRACT-NATIVES-008</code>) under the <code>native-string-array</code> feature name.
+It also adds <code>rill_program_initialization</code> under the <code>program-init</code> feature name (<code>CONTRACT-HOST-012</code>).</p>
+<p>ABI 3.1 adds <code>rill_exit_trap_details</code> under the <code>trap-details</code> feature name (<code>CONTRACT-HOST-004(7)</code>).
+It introduces no change to existing signatures or structs.</p>
+<p>ABI 3.2 adds opt-in fixed C0 step shares and machine-wide step accounting (<code>HOST-STEP-003</code>, <code>CONTRACT-HOST-009(5)</code>).</p>
+<p>Version 1.5 adds host natives: <code>components/caldril-vm/include/caldril/caldril_native.h</code> declares how a host implements native interfaces, grants their rights, learns the program's bindings and type witnesses, and reads an entry's typed result (<code>CONTRACT-HOST-NATIVES</code>).
+It appends no field to an earlier struct and changes no earlier verb.</p>
+<p>The C client <code>components/caldril-vm/tests/abi/caldril_host_conformance.c</code> includes nothing but the header.
+Run with no arguments (CTest <code>host-abi-conformance</code>), it checks versioning, statuses, load diagnostics, lifecycle states, grant validation, and service registration.
+<code>HostAbiConformanceTests</code> then compiles programs and runs its scenarios: output through a host console, a trap exit record with frames, a shutdown that cancels a waiting request, a completion after the deadline that is discarded, including after the machine is destroyed, and a debugged run that steps, stops at a breakpoint, reads frames, slots, spans, and a source path, reads the strings, arrays, and objects those slots name, and collects the same exit record a straight run reports.</p>
+</section>
+<section id="3BM61SNB51" data-kind="section">
+<h2>Boundary</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Host["Host"]
+    ABI["caldril_host.h"]
+    Machine["Caldril machine"]
+    Services["Host services"]
+
+    Host --&gt;|"create, load, grant, run"| ABI --&gt; Machine
+    Machine --&gt;|"on_request / on_cancel / on_discarded"| Services
+    Services --&gt;|"rill_request_complete"| ABI
+    Machine --&gt;|"exit record, diagnostics"| Host</code></pre>
+</section>
+<section id="7V4T92VSM7" data-kind="section">
+<h2>Rules</h2>
+<section id="CONTRACT-HOST-001" data-kind="rule">
+<h3>CONTRACT-HOST-001 — lifecycle verbs</h3>
+<p>A machine moves through loading, ready, and then one of running, stepping, or debugging, to done.
+The verbs are:</p>
+<table>
+<thead>
+<tr><th>Stage</th><th>Verbs</th></tr>
+</thead>
+<tbody>
+<tr><td>any</td><td><code>rill_abi_version</code>, <code>rill_has_feature</code>, <code>rill_machine_create</code>, <code>rill_machine_destroy</code>, <code>rill_machine_diagnostic</code>, <code>rill_machine_load_details</code></td></tr>
+<tr><td>loading</td><td><code>rill_machine_load_module</code> (decodes and checks one RMOD module; the first is the entry module), <code>rill_machine_load_module_from</code> (the same, with a label naming where the bytes came from, <code>CONTRACT-HOST-004(8)</code>), <code>rill_machine_unresolved_module</code> (the next referenced module not yet loaded, and which module referenced it)</td></tr>
+<tr><td>loading to ready</td><td><code>rill_machine_select_entry</code> (links and verifies every loaded module, then selects an exported entry, <code>main</code> by default, <code>CONTRACT-HOST-004(9)</code>)</td></tr>
+<tr><td>before running</td><td><code>rill_service_register</code>, <code>rill_service_register_contract</code> (<code>CONTRACT-HOST-005</code>), <code>rill_grant_root</code>, <code>rill_machine_set_budget</code>, <code>rill_machine_seed_random</code> (<code>CONTRACT-HOST-006(5)</code>), <code>rill_machine_set_trace</code>, <code>rill_machine_set_trap_stream</code> (<code>CONTRACT-HOST-015</code>), <code>rill_machine_set_contexts</code> and <code>rill_machine_set_contexts_with_step_shares</code> (where isolates run)</td></tr>
+<tr><td>ready to done</td><td><code>rill_machine_run</code> (once)</td></tr>
+<tr><td>ready to stepping</td><td><code>rill_machine_begin</code>, <code>rill_machine_begin_with_step_limit</code> or <code>rill_machine_begin_with_step_shares</code> (once, <code>HOST-WASM-STEP</code>)</td></tr>
+<tr><td>stepping</td><td><code>rill_machine_step</code> (advance by a budget of charged units), <code>rill_machine_poll</code> (settle owed work)</td></tr>
+<tr><td>stepping to done</td><td><code>rill_machine_exit</code> (once a drive has reported exit or exhaustion)</td></tr>
+<tr><td>stepping, debugging or done</td><td><code>rill_machine_accounting</code> (what the run has used so far, <code>CONTRACT-HOST-009</code>)</td></tr>
+<tr><td>stepping or done, after a fixed-share begin</td><td><code>rill_machine_step_accounting</code> (<code>CONTRACT-HOST-009(5)</code>)</td></tr>
+<tr><td>ready to debugging</td><td><code>rill_debug_begin</code> (once)</td></tr>
+<tr><td>debugging</td><td><code>rill_debug_step</code>, <code>rill_debug_resume</code>, <code>rill_debug_resume_to</code>, <code>rill_debug_breakpoint_add</code>, <code>rill_debug_breakpoint_remove</code>, <code>rill_debug_breakpoint_clear</code>, <code>rill_debug_frame_count</code>, <code>rill_debug_frame</code>, <code>rill_debug_frame_function</code>, <code>rill_debug_slot_count</code>, <code>rill_debug_slot_read</code>, <code>rill_debug_slot_type</code>, <code>rill_debug_value_info</code>, <code>rill_debug_string_read</code>, <code>rill_debug_array_element</code>, <code>rill_debug_object_field</code>, <code>rill_debug_object_field_name</code>, <code>rill_debug_module_state</code>, <code>rill_debug_awaiting_fiber</code>, <code>rill_debug_inspect_fiber</code>, <code>rill_debug_task_info</code>, <code>rill_debug_task_object</code>, <code>rill_debug_unbox</code>, <code>rill_debug_bigint_text</code>, <code>rill_debug_byte_view</code>, <code>rill_debug_byte_element</code>, <code>rill_type_name</code></td></tr>
+<tr><td>debugging to done</td><td><code>rill_debug_exit</code> (once the program has ended)</td></tr>
+<tr><td>ready onward</td><td><code>rill_module_count</code>, <code>rill_module_name</code>, <code>rill_module_digest_get</code>, <code>rill_module_source_path</code>, <code>rill_module_required_grant_count</code>, <code>rill_module_required_grant</code>, <code>rill_machine_providers</code> (<code>CONTRACT-HOST-013</code>), <code>rill_function_count</code>, <code>rill_function_name</code>, <code>rill_function_span_count</code>, <code>rill_function_span</code>, <code>rill_function_disassembly</code></td></tr>
+<tr><td>any, any thread</td><td><code>rill_machine_request_shutdown</code></td></tr>
+<tr><td>done</td><td><code>rill_exit_trap_name</code>, <code>rill_exit_trap_details</code>, <code>rill_exit_message</code>, <code>rill_exit_report</code>, <code>rill_exit_frame</code>, <code>rill_exit_frame_function</code></td></tr>
+</tbody>
+</table>
+<p>The other verbs of <code>caldril_host.h</code> act on something other than a machine's stage: a prepared program and the machines made from it (<code>rill_program_*</code> and <code>rill_machine_create_from_program</code>, <code>CONTRACT-HOST-011</code>), or a service request (<code>rill_request_*</code>, <code>CONTRACT-HOST-005</code>).
+The verbs of <code>caldril_native.h</code> are in <a href="12-host-natives.html">Host natives</a>.</p>
+<p>A verb called in the wrong stage returns <code>RILL_E_STATE</code>.
+The ABI defines no arbitrary-function invocation after startup and no general heap access outside the debugging operations specified below.
+Program memory is readable in exactly one stage and only because the host asked for it: a debugged machine reports its stopped frames' registers and locals (<code>CONTRACT-HOST-008</code>).
+The machine finds no files: the host reads module bytes, answers unresolved references, and reads the source documents a debug span names itself.</p>
+</section>
+<section id="CONTRACT-HOST-002" data-kind="rule">
+<h3>CONTRACT-HOST-002 — initial authority</h3>
+<ol>
+<li id="CONTRACT-HOST-002(1)" data-kind="clause">
+<p>The host binds the root isolate's grants and budget before the run.</p>
+</li>
+<li id="CONTRACT-HOST-002(2)" data-kind="clause">
+<p>A grant names a service kind — one this project defines (<code>RILL_SERVICE_CONSOLE</code> … <code>RILL_SERVICE_SPAWN</code>) or one the host defined — and rights within that service's domain (<code>VM-CAP-001</code>); a second grant for a kind replaces the first.</p>
+</li>
+<li id="CONTRACT-HOST-002(3)" data-kind="clause">
+<p>A host-defined kind has no domain until its contract is registered, so it is granted only after <code>rill_service_register_contract</code>, and a reserved kind falls back to the domain this project defines, which is what answers for <code>Spawn</code>.</p>
+</li>
+<li id="CONTRACT-HOST-002(4)" data-kind="clause">
+<p>A budget sets the root subtree's isolate, fiber, queue capacity, and in-flight request limits (<code>VM-CAP-006</code>).</p>
+</li>
+<li id="CONTRACT-HOST-002(5)" data-kind="clause">
+<p>The machine grants nothing by default.
+The four subtree limits of (4) default to unlimited; the five execution limits of <code>CONTRACT-HOST-006(6)</code> take their portable defaults.</p>
+</li>
+<li id="CONTRACT-HOST-002(6)" data-kind="clause">
+<p>After start, authority moves only through Caldril-visible capability operations.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A low-level embedding may supply its own resource policy, so the C ABI binds no grants and leaves the subtree limits open unless the host sets them.
+A managed caller benefits from bounded defaults without extra setup (<code>CONTRACT-HOST-010</code>).</p>
+</section>
+<section id="CONTRACT-HOST-003" data-kind="rule">
+<h3>CONTRACT-HOST-003 — copied data</h3>
+<ol>
+<li id="CONTRACT-HOST-003(1)" data-kind="clause">
+<p>Every byte buffer a host passes is copied before the call returns.</p>
+</li>
+<li id="CONTRACT-HOST-003(2)" data-kind="clause">
+<p>Text comes back through <code>(buf, cap, len)</code>: the full length goes to <code>*len</code>, and the text is copied with a terminator only when it fits, otherwise the verb returns <code>RILL_E_BUFFER_TOO_SMALL</code>.</p>
+</li>
+<li id="CONTRACT-HOST-003(3)" data-kind="clause">
+<p>Request bytes seen by a service stay valid until the host completes the request, and strings and reply bytes passed to a callback are valid only during that callback.</p>
+</li>
+<li id="CONTRACT-HOST-003(4)" data-kind="clause">
+<p>No VM pointer, heap reference, host handle, or exception crosses the boundary.</p>
+</li>
+<li id="CONTRACT-HOST-003(5)" data-kind="clause">
+<p>A service sees the requesting isolate only as an opaque <code>client</code> token.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-004" data-kind="rule">
+<h3>CONTRACT-HOST-004 — status and diagnostics</h3>
+<ol>
+<li id="CONTRACT-HOST-004(1)" data-kind="clause">
+<p>Every verb that can fail returns a <code>rill_status</code>: <code>RILL_OK</code>, <code>RILL_E_INVALID_ARGUMENT</code>, <code>RILL_E_STATE</code>, <code>RILL_E_MODULE</code>, <code>RILL_E_NOT_FOUND</code>, <code>RILL_E_BUFFER_TOO_SMALL</code>, <code>RILL_E_ENDED</code> or <code>RILL_E_INTERNAL</code>.
+Numbers 8 and 9 are retired and never returned.</p>
+</li>
+<li id="CONTRACT-HOST-004(2)" data-kind="clause">
+<p>After <code>RILL_E_MODULE</code> or <code>RILL_E_NOT_FOUND</code>, <code>rill_machine_diagnostic</code> holds the message.
+<code>rill_machine_load_details</code> gives the same refusal as a UTF-8 JSON object, by the text-copy convention of <code>CONTRACT-HOST-003(2)</code> and in at most 16,384 bytes before the terminator.
+It gives empty text when nothing was refused.
+The object has <code>code</code>, <code>stage</code> and <code>message</code>, and where they are known <code>module</code> (the RMOD identity), <code>origin</code> (the host's label) and <code>data</code>.
+The stage is <code>decode</code>, <code>link</code> or <code>verify</code>; a function that fails verification is <code>verify</code> even when it is checked while decoding.
+A host can act on the codes <code>module-missing</code>, <code>digest-mismatch</code>, <code>dependency-contract-mismatch</code>, <code>unsupported-format-version</code>, <code>native-binding-missing</code>, <code>native-binding-mismatch</code>, <code>grant-missing</code>, <code>entry-missing</code> and <code>entry-unusable</code>.
+Invalid metadata has <code>interface-conformance-invalid</code> or <code>provision-invalid</code>, and every other refusal has <code>module-invalid</code>.
+A module that holds a retired section (<code>RMOD-CUSTOM-001</code>) has <code>module-invalid</code>, and the message names the section.
+<code>data</code> holds the expected and actual values and the names involved, as strings.
+Where the message lists several native problems, it describes the first.
+A string cut to fit ends in <code>...</code>.
+<code>RillException.LoadDetails</code> in .NET and <code>loadDetails</code> on a browser run expose the parsed object.</p>
+</li>
+<li id="CONTRACT-HOST-004(3)" data-kind="clause">
+<p>A run fills a <code>rill_exit_record</code>: status (returned, trapped, or shutdown), the entry's value, the trap code, and a frame count.
+The value is 0 when the entry returns an object, a string or any other reference, which means nothing once the program has ended.
+A program-defined error code (<code>VM-TRAP-014</code>) reports <code>trap_code</code> <code>RILL_TRAP_PROGRAM_CODE</code> (31), and <code>rill_exit_trap_name</code> returns its display name (ABI 2.1).</p>
+</li>
+<li id="CONTRACT-HOST-004(4)" data-kind="clause">
+<p>Each frame reports its module, pc, and source span, and the trap's name, message, and a formatted report can be read afterwards.</p>
+</li>
+<li id="CONTRACT-HOST-004(5)" data-kind="clause">
+<p>No implementation-language exception may escape the ABI boundary; such a failure must be reported as <code>RILL_E_INTERNAL</code>.</p>
+</li>
+<li id="CONTRACT-HOST-004(6)" data-kind="clause">
+<p>Trap text is fixed in form and bounded (ABI 2.2).
+A program chooses its trap message and a program code's display name, and a module names its functions, so <code>rill_exit_message</code>, <code>rill_exit_trap_name</code> and <code>rill_exit_report</code> write that text in one form: a backslash as <code>\\</code>; a byte that is not part of a well-formed UTF-8 sequence, a C0 control or DEL as <code>\xHH</code>; a C1 control (U+0080 to U+009F), U+2028, U+2029 and the bidirectional controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as <code>\u{HHHH}</code>, with uppercase hexadecimal digits; and everything else as it is.
+A message is cut to 4,096 bytes of that text and a name to 256, after the last whole character that fits, and ends <code> [+N bytes]</code>, N counting the original bytes left out.
+So none holds a line break, and a report line is one line.
+A report lists at most 64 frames, the innermost 48 and the outermost 16, with the line <code>  ... N frames omitted</code> between them, and at most 16 task fault notes, followed by <code>... N notes omitted</code>.
+A catalogue trap's name and the machine's own text are written as they are.
+<code>rill_exit_frame</code> and <code>rill_exit_frame_function</code> still report every frame, and the exit record's <code>frame_count</code> counts them all.</p>
+</li>
+<li id="CONTRACT-HOST-004(7)" data-kind="clause">
+<p><code>rill_exit_trap_details</code> uses the text-copy convention of <code>CONTRACT-HOST-003(2)</code>.
+It answers once the machine is done and returns empty text for a non-trap.
+A trap gives a UTF-8 JSON object with <code>frames</code>, <code>name</code>, <code>code</code>, <code>message</code>, <code>joined</code> (<code>CONTRACT-HOST-015(4)</code>), and <code>truncated</code>.
+<code>name</code> and <code>message</code> are the text <code>rill_exit_trap_name</code> and <code>rill_exit_message</code> give, and <code>code</code> is the trap code of the exit record.
+Each frame gives <code>module</code> (its RMOD identity), <code>function</code>, <code>pc</code>, <code>source</code>, and <code>resume</code>.
+A source span gives <code>file</code>, <code>start</code>, and <code>end</code>, or is null.
+<code>resume</code> is null except at an async join, or at the start instruction of a caller still waiting on a handoff (<code>VM-FIBER-006(6)</code>), where it gives <code>pc</code> and <code>source</code> for the continuation.
+Ordering follows <code>VM-DIAG-007(4)</code>.
+At most 64 complete frames are copied, starting at the innermost frame.
+The JSON occupies at most 16,384 bytes, excluding the terminator.
+The name, code and message always fit.
+Omitting a frame sets <code>truncated</code>.
+Native and WebAssembly serialize the same report for the same execution.
+<code>RillExit.TrapDetails</code> in .NET and <code>trapDetails</code> on a browser run expose the parsed fields.
+The browser run omits <code>trapDetails</code> when its VM lacks the query export.</p>
+</li>
+<li id="CONTRACT-HOST-004(8)" data-kind="clause">
+<p>A module is known by the name it encodes, never by the file it came from: renaming a file changes nothing the machine links or runs.
+A host that loads a module with <code>rill_machine_load_module_from</code> or <code>rill_program_load_module_from</code> (ABI 3.3, feature <code>module-origins</code>) also gives a label, UTF-8 text the library copies and uses only in diagnostics.
+A load refusal names the module it concerns by its label as <code> [file '&lt;label&gt;']</code>: an invalid module; a duplicate name, which names both files, the first loaded first; two providers with one key for one provision token (<code>VM-LOAD-020(3)</code>), which names both files; a token import whose kind disagrees with its export (<code>VM-LOAD-009(4)</code>), which names the importer; an import that no loaded module answers, which names the importer; and an import whose pinned digest differs (<code>VM-LOAD-012</code>), which names the importer and the imported file.
+A null or empty label, or a module loaded without one, is named by its module name alone.
+Modules no other module references are loaded and linked like any other, so a host may load every file it holds and then select the entry.</p>
+</li>
+<li id="CONTRACT-HOST-004(9)" data-kind="clause">An entry is selected by name in the entry module: first the exported function whose qualified name is exactly the given one; then, of a TypeScript program, its export of that name; then the only linked export with that relative file-qualified name (<code>RMOD-ORIGINS-001</code>), then the only exported function so named in any file or namespace.
+A linked library export is selectable explicitly.
+It cannot supply the default <code>main</code>.
+Two that fit are refused with <code>entry-unusable</code>, naming both.
+A TypeScript program publishes for each exported function without parameters the function <code>entry:&lt;name&gt;</code>, which runs the program's top-level code and then the export.
+Without a name the entry is <code>main</code>, and a program's exported <code>main</code> never replaces it.
+<code>caldril-run</code>, <code>caldril-trace</code> and <code>caldril-debug</code> take the name as <code>--entry</code>.</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-005" data-kind="rule">
+<h3>CONTRACT-HOST-005 — host services</h3>
+<p><code>rill_service_register_contract</code> binds a host implementation to a service kind, one per kind, before the run; <code>Spawn</code> has no implementation.
+The host passes a <code>rill_service_contract</code> and a <code>rill_service_vtable</code>, both of which the machine copies.</p>
+<p>The contract is the admission table for that kind: it lists the operations the service answers and, for each, the rights a binding must hold to reach it (<code>CONTRACT-SERVICE-002</code>), plus the identity a client binds against and every right a grant for the kind may carry.
+The machine holds no operation table of its own, so a service kind means whatever the host that registered it says it means.
+This grants the host no authority it did not have: it implements the service and issues its grants either way, and the machine still refuses a contract whose operation demands a right outside the contract's own domain, still checks that a binding belongs to the calling isolate, and still consults only the contract of the kind that binding names.
+<code>rill_service_register</code> uses the reserved contract known to that entry point.
+For console it declares version 2 and operations 1 through 6. A host serving console version 3 passes its generated identity, version, rights domain, operation table and waiting operations to <code>rill_service_register_contract</code>.
+The contract's optional tail, <code>waiting_count</code> and <code>waiting_operations</code>, lists the operations that wait (<code>CONTRACT-SERVICE-004(15)</code>).
+A host that passes the struct without the tail declares none, and a published contract keeps its own list.
+A list naming an operation the contract does not have is refused with <code>RILL_E_INVALID_ARGUMENT</code>, as is one that differs from a published contract's (<code>CONTRACT-SERVICE-004(16)</code>).</p>
+<p>The vtable has four entries:</p>
+<ul>
+<li><code>on_request</code>: runs on an isolate thread and must not block.
+From it, the host owns a <code>rill_request</code> handle.</li>
+<li><code>on_cancel</code> (optional): the requester stopped waiting.</li>
+<li><code>on_discarded</code> (optional): receives a response that arrived after its request ended.</li>
+<li><code>release</code> (optional): once the machine and every outstanding request are done with the service, the host may free its userdata.</li>
+</ul>
+<p>The host finishes every request exactly once with <code>rill_request_complete</code>, as a response, a positive contract error, or a drop (the requester traps <code>PeerTerminated</code>).
+It may do so from any thread and at any time, even after the machine is destroyed.
+If the request has ended, <code>rill_request_complete</code> returns <code>RILL_E_ENDED</code> for all three outcomes.
+Only a late response is passed to <code>on_discarded</code>, if the host supplied that callback.
+<code>rill_request_is_ended</code> and <code>rill_request_get_info</code> are thread-safe.
+The request protocol itself is <code>CONTRACT-WORLD-SERVICES</code>.</p>
+</section>
+<section id="CONTRACT-HOST-006" data-kind="rule">
+<h3>CONTRACT-HOST-006 — versioning and features</h3>
+<ol>
+<li id="CONTRACT-HOST-006(1)" data-kind="clause">
+<p><code>rill_abi_version</code> returns <code>major &lt;&lt; 16 | minor</code>.</p>
+</li>
+<li id="CONTRACT-HOST-006(2)" data-kind="clause">
+<p>A host refuses a library whose major version differs from the header's <code>RILL_ABI_VERSION_MAJOR</code> or, for a managed binding, its corresponding constant.
+A change to an existing signature or a breaking change to its behavior increments the major version and resets the minor version to zero.
+Available optional features retain their names when carried into a new major version.</p>
+</li>
+<li id="CONTRACT-HOST-006(3)" data-kind="clause">
+<p>Every struct passed by pointer begins with <code>struct_size</code>, so later minor versions can append fields, and a struct smaller than the version requires is refused with <code>RILL_E_INVALID_ARGUMENT</code> — which is why a new group defines its own structs rather than widening a struct an older host already passes.</p>
+</li>
+<li id="CONTRACT-HOST-006(4)" data-kind="clause">
+<p>Version 2.1 adds the constant <code>RILL_TRAP_PROGRAM_CODE</code> (31) and the optional tail of <code>rill_budget</code> (clause 6), and no verb.
+Version 2.2 adds <code>rill_machine_accounting</code> and <code>rill_module_digest_get</code> with their own structs (<code>CONTRACT-HOST-009</code>) and fixes trap text (<code>CONTRACT-HOST-004(6)</code>); it widens no struct and changes no verb's signature.
+Version 2.3 adds the two required-grant verbs (<code>INTRINSIC-004(4)</code>).
+Version 2.4 counts steps in charged units (<code>HOST-STEP-002</code>) and changes no signature.
+Version 2.5 adds prepared programs and the <code>program</code> feature.
+Version 3.0 changes callback and call-verb signatures to take the context by value (<code>CONTRACT-NATIVES-004(7)</code>).
+It adds <code>native-string-array</code> and <code>rill_native_return_string_array</code> (<code>CONTRACT-NATIVES-008</code>), and <code>program-init</code> and <code>rill_program_initialization</code> (<code>CONTRACT-HOST-012</code>).</p>
+<p>Version 3.1 adds <code>rill_exit_trap_details</code> (<code>CONTRACT-HOST-004(7)</code>).
+A host checks for ABI 3.1 or later in major 3 and the <code>trap-details</code> feature before resolving the query.</p>
+<p>Version 3.2 adds <code>rill_machine_begin_with_step_limit</code>, <code>rill_machine_begin_with_step_shares</code>, <code>rill_machine_set_contexts_with_step_shares</code> and <code>rill_machine_step_accounting</code>.
+A host checks for ABI 3.2 or later in major 3 before resolving these verbs.
+Only a fixed-share drive can report <code>RILL_DRIVE_EXHAUSTED</code>.
+The existing verbs preserve the behavior and layouts of the 3.0 and 3.1 entry points.</p>
+<p>Version 3.3 adds <code>rill_machine_load_module_from</code> and <code>rill_program_load_module_from</code>, which load a module with a diagnostic label (<code>CONTRACT-HOST-004(8)</code>), and the <code>module-origins</code> feature.
+A host checks for ABI 3.3 or later in major 3 and the feature before resolving them.
+No existing verb or struct changes.</p>
+<p>Version 3.5 adds <code>rill_program_providers</code> and <code>rill_machine_providers</code> (<code>CONTRACT-HOST-013</code>) and the <code>provisions</code> feature.
+A host checks for ABI 3.5 or later in major 3 and the feature before resolving them.
+No existing verb or struct changes.</p>
+<p>Version 3.6 added host requests, which version 5.0 retires.
+Version 4.0 retires service kind 6 (<code>CONTRACT-SERVICE-006</code>), so registering or granting it, which earlier versions accepted, is refused with <code>RILL_E_INVALID_ARGUMENT</code>.
+No other verb or struct changes, every verb the 3.x versions added is present, and a host for major 4 or later checks only the major version and the feature name.
+Version 4.1 adds <code>rill_machine_load_details</code>, <code>rill_program_load_details</code> and the <code>load-details</code> feature (<code>CONTRACT-HOST-004(2)</code>), and the name, code and message of the trap details (<code>CONTRACT-HOST-004(7)</code>).
+Version 4.2 adds <code>rill_machine_set_trap_stream</code> and the <code>trap-stream</code> feature (<code>CONTRACT-HOST-015</code>), and <code>joined</code> in the trap details.
+A host checks <code>load-details</code> before resolving the two 4.1 verbs, and <code>trap-stream</code> before the 4.2 verb.
+No existing verb or struct changes.
+Version 4.3 makes a world-service request hold its fiber's turn until the host answers, unless its operation waits (<code>VM-FIBER-013</code>), and makes a repeated <code>rill_machine_request_shutdown</code> end the requests cleanup waits on (<code>HOST-NATIVE-004(2)</code>).
+It adds the optional tail of <code>rill_service_contract</code> (clause 6) and the <code>service-waits</code> feature, and no verb.
+Version 5.0 removes <code>rill_machine_open_inbox</code>, <code>rill_machine_post</code>, <code>rill_machine_withdraw</code>, <code>rill_machine_close_inbox</code>, <code>rill_machine_request_peak</code>, <code>rill_reply_vtable</code>, <code>RILL_E_FULL</code> and the <code>requests</code> feature.
+It also removes <code>rill_read_custom_sections</code>, and <code>compositionRefusal</code> from the trap details and the trap records.
+Within the <code>debug</code> feature it adds <code>rill_debug_resume_to</code>, which <code>VM-DIAG-012(13)</code> describes, and reads of a stopped machine: <code>rill_debug_module_state</code>, <code>rill_debug_awaiting_fiber</code>, <code>rill_debug_inspect_fiber</code>, <code>rill_debug_task_info</code>, <code>rill_debug_unbox</code>, <code>rill_debug_bigint_text</code>, <code>rill_debug_byte_view</code> and <code>rill_debug_byte_element</code>.
+It removes the <code>rill_debug_local_field</code>, <code>rill_debug_local_field_count</code> and <code>rill_debug_local_field_name</code> functions, and <code>store_id</code> and <code>in_memory</code> are always 0.
+No other verb or struct changes.</p>
+</li>
+<li id="CONTRACT-HOST-006(5)" data-kind="clause">
+<p>Optional capabilities are queried by name with <code>rill_has_feature</code>; version 1.1 has <code>caldril-trace</code>, which lets <code>rill_machine_set_trace</code> observe every instruction boundary of the root isolate, and <code>debug</code>, which lets the <code>rill_debug_*</code> verbs drive and read a stopped machine.
+Version 3.4 has <code>native-isolates</code>: native grants for spawned isolates, <code>rill_native_call_isolate</code>, per-isolate library instances and <code>rill_native_call_instance</code> (<code>CONTRACT-NATIVES-001(4)</code>, <code>CONTRACT-NATIVES-004(2)</code>, <code>(8)</code>).
+Version 3.5 has <code>provisions</code>: the linked provider listing (<code>CONTRACT-HOST-013</code>).
+Version 4.1 has <code>load-details</code>: a refused load as data (<code>CONTRACT-HOST-004(2)</code>).
+Version 4.2 has <code>trap-stream</code>: each isolate's trap as data, when it happens (<code>CONTRACT-HOST-015</code>).
+Version 5.1 has <code>random-seed</code>: <code>rill_machine_seed_random</code>, which gives the run the 64-bit seed of its random numbers (<code>INTRINSIC-CORE-008(4)</code>) before the run starts, and returns <code>RILL_E_STATE</code> afterwards.
+A second call replaces the first, and there is no default seed.
+Version 5.2 has <code>debug-task-object</code>: <code>rill_debug_task_object</code>, which reads a promise through its handle (<code>CONTRACT-HOST-008(4)</code>).
+Version 5.3 adds <code>function-origin</code>.
+Given a machine and module and function indices, <code>rill_function_module_name</code> uses the standard text buffer to return the declaring source library (<code>RMOD-ORIGINS-001</code>), or the loaded module name for a local function.
+<code>rill_module_name</code> continues to name the loaded image.
+A host checks the feature before resolving the verb, and no existing verb or struct changes.
+Version 4.3 has <code>service-waits</code>: the waiting operations of a service contract (<code>CONTRACT-HOST-005</code>).
+An earlier library ignores that list, and lets other fibers run during every request the host answers later.</p>
+</li>
+<li id="CONTRACT-HOST-006(6)" data-kind="clause">
+<p>Two structs have an optional tail: <code>rill_budget</code>, and <code>rill_service_contract</code>, whose tail of version 4.3 is the list of waiting operations.
+<code>rill_service_register_contract</code> accepts the contract without its tail or with all of it, and refuses a size between the two.
+Version 2.0 defines its first 20 bytes: <code>struct_size</code> and the four subtree limits of <code>CONTRACT-HOST-002(4)</code>.
+Version 2.1 appends five execution limits, <code>max_call_depth</code>, <code>max_heap_bytes</code>, <code>max_single_allocation_bytes</code>, <code>max_live_allocations</code> and <code>max_native_calls</code>, each selecting its portable default when it is zero or absent.
+<code>rill_machine_set_budget</code> accepts a <code>struct_size</code> only when it ends at a field boundary of the struct the library defines: 20 bytes, or 20 plus whole tail fields up to <code>sizeof(rill_budget)</code>.
+A size that ends inside a field, or past the last field, is refused with <code>RILL_E_INVALID_ARGUMENT</code> and leaves the machine's budget as it was; an accepted size reads no byte beyond itself.
+So <code>RILL_OK</code> means the library read every field the host passed: a limit the host meant to set is never silently dropped, or believed honoured when the library cannot read it; and a host that runs against an older library passes the size that library's version defines.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-007" data-kind="rule">
+<h3>CONTRACT-HOST-007 — profile-selected drive</h3>
+<ol>
+<li id="CONTRACT-HOST-007(1)" data-kind="clause">
+<p>Reference: The selected host profile defines how execution advances and what threading rules apply.</p>
+</li>
+<li id="CONTRACT-HOST-007(2)" data-kind="clause">
+<p>The native run profile's <code>rill_machine_run</code> always runs to an exit.</p>
+</li>
+<li id="CONTRACT-HOST-007(3)" data-kind="clause">
+<p>Profile differences do not change program-visible isolate semantics.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-008" data-kind="rule">
+<h3>CONTRACT-HOST-008 — Explicit debugging and read-only state inspection</h3>
+<ol>
+<li id="CONTRACT-HOST-008(1)" data-kind="clause">
+<p>A machine enters debugging only when the host calls <code>rill_debug_begin</code> on a ready machine, and it never runs afterwards except as the host drives it: <code>rill_debug_step</code> executes one instruction boundary, <code>rill_debug_resume</code> runs until a breakpoint names the next boundary, every fiber rests, or the program ends.</p>
+</li>
+<li id="CONTRACT-HOST-008(2)" data-kind="clause">
+<p>Both report where the machine stands before the instruction they name runs — its module, function, program counter, opcode, source span, fiber, and call depth.
+Run/debug computation equivalence holds under <code>VM-DIAG-003(5)</code>'s time and scheduling conditions; outside them the differences of <code>VM-DIAG-003(6)</code> apply (<code>VM-DIAG-010</code>).</p>
+</li>
+<li id="CONTRACT-HOST-008(3)" data-kind="clause">
+<p>Grants, budget, services, and the entry are fixed exactly as a run fixes them; a debugged machine holds no authority a run would not have held.</p>
+</li>
+<li id="CONTRACT-HOST-008(4)" data-kind="clause">
+<p>While a machine is stopped, the host may read the stopped fiber's frames and those frames' registers and locals (<code>VM-DIAG-011</code>), and read what a slot's handle points at (<code>VM-DIAG-013</code>).
+<code>rill_debug_inspect_fiber</code> has the same verbs read another fiber's frames until the machine is next driven, and <code>rill_debug_module_state</code> gives the handle of a module's state object (<code>VM-DIAG-013(4)</code>).
+<code>rill_debug_task_object</code> reports the state of the promise a handle names, even after the fiber that ran it is gone: running, completed or faulted, the value it gave once that is written, and what it threw.
+A stale, foreign or unbound handle, or one to anything else, reports <code>RILL_E_NOT_FOUND</code> and leaves both outputs as they were.
+This is the only place the ABI reports program state.</p>
+</li>
+<li id="CONTRACT-HOST-008(5)" data-kind="clause">
+<p>A slot carries the raw cell and the module's declared value kind; a reference slot carries a handle, and the value verbs read through it — a string's bytes, an array's elements, and an object's fields.</p>
+</li>
+<li id="CONTRACT-HOST-008(6)" data-kind="clause">
+<p>A nested reference comes back as another handle to be read the same way, never as an address, so the collector's invariants never become the host's concern, and a handle whose value has been collected reports that it is not alive even after its slot is reused.
+Reference cells use VM-VAL-003's tag/index/generation encoding; hosts preserve all 32 bits and resolve them through ABI verbs, never extract an index or fabricate a reference.
+This also applies to <code>rill_value</code> in host natives, including boxed structs and host-object cells.
+Slots retire at the bound in VM-VAL-003(4); a full collection recycles only when no handle remains.
+Every raw cell exported by debugger inspection conservatively pins any heap slot named by its low 32 bits until the debug session is destroyed; this preserves stale-handle invalidity without retaining payloads.
+Native <code>rill_value</code> cells are borrowed only for the callback (which cannot collect), so hosts must keep their own host-object ID/reference rather than retain VM cells across calls.
+<code>rill_machine_result</code> exports a host ID and type witness, never a reusable heap handle.
+The C ABI has no functions to pin or release a cell.</p>
+</li>
+<li id="CONTRACT-HOST-008(7)" data-kind="clause">
+<p>No verb writes a slot or a field, calls a function, or hands out program memory.</p>
+</li>
+<li id="CONTRACT-HOST-008(8)" data-kind="clause">
+<p>A program's own authority is untouched by any of this: the debugger sees state, never capabilities it can use.</p>
+</li>
+<li id="CONTRACT-HOST-008(9)" data-kind="clause">
+<p>Once a drive reports that the program ended, <code>rill_debug_exit</code> collects the same <code>rill_exit_record</code> a straight run would have produced under clause 2's equivalence conditions and leaves the machine done, after which the <code>rill_exit_*</code> verbs answer and the debug verbs return <code>RILL_E_STATE</code>.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="FE45RF1V6Q" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>Signatures and ownership.</strong>
+C functions over opaque <code>rill_machine</code> and <code>rill_request</code> handles, POD structs with <code>struct_size</code>, and callbacks with userdata.
+Bytes in are copied; text out uses the <code>(buf, cap, len)</code> convention.</li>
+<li><strong>Grants.</strong>
+Grants name a service kind and rights; no host handle or pointer names authority.
+Service scopes are outside this version.</li>
+<li><strong>Versioning.</strong>
+A major/minor version number, <code>struct_size</code> prefixes, and named feature queries.</li>
+<li><strong>Mailboxes.</strong>
+Outbound host-owned mailboxes are outside this version.</li>
+<li><strong>Drive result.</strong>
+Native run returns only an exit; step profiles add idle-until-deadline and blocked.</li>
+</ol>
+<section id="HOST-ABI-020" data-kind="rule">
+<h3>HOST-ABI-020 — Product ABI retirement</h3>
+<ol>
+<li id="HOST-ABI-020(1)" data-kind="clause">ABI 2.0 retires the product ABI.
+Generator lookup, generator machine selection, module-generator inspection and their browser equivalents are removed.
+Status 8 is retired and is never returned.</li>
+<li id="HOST-ABI-020(2)" data-kind="clause">Generic entry selection by exported function name remains available.</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-009" data-kind="rule">
+<h3>CONTRACT-HOST-009 — accounting and identity</h3>
+<ol>
+<li id="CONTRACT-HOST-009(1)" data-kind="clause">
+<p><code>rill_machine_accounting</code> reports what a run used, in a <code>rill_accounting</code>: the root isolate's peak logical heap bytes, peak live allocations, native calls and peak call depth, counted as its budgets count them (<code>VM-CAP-008</code>); and the most isolates, fibers, mailbox queue capacity and in-flight requests the root subtree held at once, the resources <code>rill_budget</code>'s first four fields limit.
+Every peak is a high-water mark.
+It answers while a machine steps or is debugged, so a host that stops a run part way still reports it, and once the machine is done; before a drive starts, and while <code>rill_machine_run</code> runs, it returns <code>RILL_E_STATE</code>.</p>
+</li>
+<li id="CONTRACT-HOST-009(2)" data-kind="clause">
+<p>Its <code>steps</code> is the sum of stepped drive reports, with saturation at 2⁶⁴−1, and includes the root and its deferred isolates (<code>HOST-STEP-002</code>).
+<code>RILL_ACCOUNTING_STEPS</code> is set for stepped drives.
+Blocking and debugger drives leave the flag clear and <code>steps</code> zero.</p>
+</li>
+<li id="CONTRACT-HOST-009(3)" data-kind="clause">
+<p><code>rill_module_digest_get</code> reports, for a module of the linked program, the SHA-256 an importing module pins it by (<code>RMOD-DEPENDENCY-001</code>, <code>VM-LOAD-012</code>), and the SHA-256 of exactly the bytes the host loaded.
+A module's name is <code>rill_module_name</code>.
+A digest says which module ran; it is not a signature and says nothing of who made it.</p>
+</li>
+<li id="CONTRACT-HOST-009(4)" data-kind="clause">
+<p>The library writes nothing to the process's streams, and no environment variable changes what it does.
+What the <code>RILL_VM_PROFILE</code> variable used to write to standard error is clause 1's accounting.</p>
+</li>
+<li id="CONTRACT-HOST-009(5)" data-kind="clause">
+<p><code>rill_machine_step_accounting</code> reports the ABI 3.2 machine-wide charge and unreserved credit on a fixed-share drive, including after exit.
+It returns <code>RILL_E_STATE</code> if that drive has not begun.
+The charge includes independent contexts, overdraft, and settled continuations, with saturation at 2⁶⁴−1.
+An independent context can add charges between drive calls.
+Unreserved credit excludes current reservations and consumed credit.
+Releasing a reservation returns its unused credit (<code>HOST-STEP-003(6)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-010" data-kind="rule">
+<h3>CONTRACT-HOST-010 — the .NET hosting library</h3>
+<ol>
+<li id="CONTRACT-HOST-010(1)" data-kind="clause">
+<p><code>Caldril.Hosting</code> (<code>components/caldril-vm/hosting/dotnet</code>) binds the Host ABI verbs for its supported features and adds no authority of its own: the lifecycle, both drives, the budget, world services, host natives with their values and type witnesses (every verb of <code>caldril_native.h</code> but the call's frame ancestry), the typed result, accounting, module names and digests, and prepared programs.
+It requires major version 5 and exposes <code>RillExit.TrapDetails</code> when the <code>trap-details</code> feature is available.
+Where <code>module-origins</code> is available, <code>LoadModuleFile</code> labels each module with its path, and <code>LoadProgramFromFiles(entry, files, export)</code> on a machine or a prepared program loads an entry and an explicit list of files, whatever they are called, with no directory search (<code>CONTRACT-HOST-004(8)</code>).
+Where <code>native-isolates</code> is available, <code>RillRuntime.SupportsNativeIsolates</code> is true, <code>RillNativeCall.IsolateId</code> and <code>RillNativeCall.Instance</code> describe the calling isolate and its library instance, and a library registration may supply per-isolate open, close and finalize hooks (<code>CONTRACT-NATIVES-001(4)</code>).
+It leaves unbound debugging (<code>rill_debug_*</code>), tracing, execution contexts, the call's frame ancestry and the program inspection beyond module names and digests (functions, spans, disassembly, source paths, type names, and individual trap frame accessors); a host that needs them calls the C ABI.</p>
+</li>
+<li id="CONTRACT-HOST-010(2)" data-kind="clause">
+<p>Every machine it creates is bounded before the host says anything: it sets all nine limits of <code>rill_budget</code> at creation, from <code>RillBudget.Default</code>, and none is unlimited.
+The four subtree limits default to 16 isolates, 4,096 fibers, a queue capacity of 65,536 and 1,024 in-flight requests, where the C ABI would leave them unlimited (<code>CONTRACT-HOST-002(5)</code>); the five execution limits default to the machine's own (<code>CONTRACT-HOST-006(6)</code>).
+A host states its own budget with <code>SetBudget(RillBudget)</code>, which passes every field and refuses zero for an execution limit rather than let the C ABI read it as its default.</p>
+</li>
+<li id="CONTRACT-HOST-010(3)" data-kind="clause">
+<p><code>Run(RillRunLimits, CancellationToken)</code> requires ABI major 5. It runs the entry through the stepped drive (<code>HOST-WASM-STEP</code>) in slices of at most <code>SliceSteps</code> units (<code>HOST-STEP-002</code>), and stops it hard at the first of: <code>MaxSteps</code> units in all (default 100,000,000), the count <code>Accounting</code> reports, a wall-clock <code>Deadline</code> from its first step, the host's cancellation, or a stall, when nothing is runnable, no timer is due and no host work is owed.
+The machine reserves the configured total as the root share, including all deferred isolates (HOST-STEP-003(6)).
+A deadline or cancellation is checked between slices and can be overshot by one slice.
+The total can be overshot by the crossing instruction and any owed completions.
+The managed drive maps <code>RILL_DRIVE_EXHAUSTED</code> to <code>RillExitStatus.Stopped</code> with reason <code>StepLimit</code>.
+An exit or trap reached while crossing the total or settling owed work supplies its ordinary outcome (HOST-STEP-002).
+A stopped run reports <code>RillExitStatus.Stopped</code> and its reason, runs no guest code afterwards (no <code>finally</code>, no cleanup) and leaves a machine that reports its accounting and is disposed.
+<code>Run()</code> is the blocking run of <code>HOST-NATIVE-RUN</code>, whose shutdown is cooperative.</p>
+</li>
+<li id="CONTRACT-HOST-010(4)" data-kind="clause">
+<p>Separate machines may run at the same time on separate threads, including machines from one prepared program.
+Every machine has independent execution state and any fixed-share drive has its own total.
+One machine is driven by one thread at a time, which may differ from one call to the next; a drive begun while another is in progress on the same machine, including from inside one of its natives, is refused with <code>InvalidOperationException</code>.
+A native called by the root isolate runs on the thread driving the machine; one called by a spawned isolate runs on that isolate's execution context, concurrently with the others (<code>VM-NATIVE-004(1)</code>).
+<code>RequestShutdown</code>, and a world service's completion of a request, may come from any thread (<code>CONTRACT-HOST-005</code>).</p>
+</li>
+<li id="CONTRACT-HOST-010(5)" data-kind="clause">
+<p>The package carries <code>caldril_host</code> for each platform it was built for under <code>runtimes/&lt;rid&gt;/native</code>, and .NET's default probing loads it from there or from beside the application.
+Nothing else is looked at unless the host names a directory (<code>RillRuntime.UseLibraryDirectory</code>) or opts in to the <code>RILL_HOST_DIR</code> environment variable (<code>RillRuntime.UseEnvironmentDirectory</code>); without that call the variable is not read.
+The package's major and minor version are the Host ABI version it binds.
+Its prerelease label is <code>g</code> and the first 12 hexadecimal digits of the caldril-vm commit it is packed from (for example <code>5.2.0-g2532456c5927</code>), and packing refuses a caldril-vm tree with uncommitted changes, so one version always holds the same library and <code>caldril_host</code>: a package cache that keeps an earlier build can never hand it out under a later build's version.</p>
+</li>
+<li id="CONTRACT-HOST-010(6)" data-kind="clause">
+<p>A native implemented in .NET reports failure by throwing <code>RillNativeException</code>, which traps <code>NativeFailed</code> with its message.
+No managed exception crosses the ABI: any other exception fails the call with a message naming only its type, so the host's own exception text never reaches the program or its trap report, and an exception from a finaliser is discarded.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Finite defaults for all nine budget fields give a host using Caldril.Hosting a bounded machine before it makes any configuration call.
+Setting every field at creation makes that guarantee independent of which limits the C ABI sets on its own.</p>
+<p><strong>Why.</strong>
+The host needs an enforceable end to guest execution.
+Guest cleanup can loop, wait on its own mailbox, invoke a native or start another cleanup.
+Even a bounded allowance would let guest code run past the advertised stop and could expire with cleanup unfinished.
+The bounded drive settles work already owed at its defined boundary and then ends guest execution.
+Cooperative shutdown lets guest code unwind, and host disposal releases host-owned resources.</p>
+</section>
+<section id="CONTRACT-HOST-011" data-kind="rule">
+<h3>CONTRACT-HOST-011 — Prepared programs</h3>
+<ol>
+<li id="CONTRACT-HOST-011(1)" data-kind="clause"><code>rill_program_create</code> creates a program builder.
+<code>rill_program_load_module</code> decodes each module, with the first as the entry module; <code>rill_program_load_module_from</code> does the same with a diagnostic label (<code>CONTRACT-HOST-004(8)</code>).
+<code>rill_program_unresolved_module</code> reports the first unresolved reference and its referrer in the same order as the machine verb.
+<code>rill_program_native_register</code> copies the native library contract and callback pointers.
+<code>rill_program_prepare</code> links and verifies the decoded modules, resolves native contracts, and selects the entry (<code>NULL</code> means <code>main</code>).
+When the program imports natives, every registered library's bind callback runs once.
+Their machine argument is a read-only view for binding and witness queries, valid during the callback.
+A successful preparation makes the program immutable.
+A failed preparation is terminal, and <code>rill_program_diagnostic</code> and <code>rill_program_load_details</code> report the refusal (<code>CONTRACT-HOST-004(2)</code>).</li>
+<li id="CONTRACT-HOST-011(2)" data-kind="clause"><code>rill_machine_create_from_program</code> accepts a prepared program and returns a Ready machine with independent execution state, grants, budgets, services, and native userdata.
+A fixed-share drive on it starts with zero units charged.
+Machine options use the program defaults for a missing options struct or a zero field.
+Its load, entry-selection and native-registration verbs return <code>RILL_E_STATE</code>.
+Read-only module and native queries work on the machine as usual.
+<code>rill_program_release</code> drops the host's reference.
+Live machines retain the verified program.
+Machines that share a program may run concurrently on different threads (<code>HOST-NATIVE-003(4)</code>).</li>
+<li id="CONTRACT-HOST-011(3)" data-kind="clause">The program records the native rights its imports need.
+For each machine made from it, <code>rill_native_grant</code> and <code>rill_native_set_userdata</code> are available before its drive starts.
+Setting userdata replaces the defaults for every call, factory and finalizer of that library on the machine.
+Each drive entry verb (<code>rill_machine_begin</code>, <code>rill_machine_begin_with_step_limit</code>, <code>rill_machine_begin_with_step_shares</code>, <code>rill_machine_run</code>, <code>rill_debug_begin</code>) checks the machine's grants before any guest code runs.
+A shortfall returns <code>RILL_E_MODULE</code> with the ordinary native grant diagnostic and leaves the machine Ready.
+A legacy machine checks native grants at entry selection.</li>
+<li id="CONTRACT-HOST-011(4)" data-kind="clause"><code>rill_program_identity</code> uses the ABI's normal text buffer contract.
+It gives the selected entry as a decimal UTF-8 byte length, a colon, the name and a newline, then one lowercase 64-digit SHA-256 of exact module bytes per line in load order.
+Before successful preparation it returns <code>RILL_E_STATE</code>.
+A cache must also account for the VM build and native contracts it uses.</li>
+<li id="CONTRACT-HOST-011(5)" data-kind="clause">A machine from a prepared program starts with the same execution state as a fresh load of the same bytes and entry.
+It may install a private copy of the prepared initialization state before its entry begins (<code>CONTRACT-HOST-012</code>, <code>VM-ISO-011</code>).
+Under the conditions of <code>VM-DIAG-003(5)</code>, identical host inputs and drive settings give identical results, output, traps and accounting.
+Preparation uses its own allowance.
+A request that installs a snapshot starts its heap accounting from the captured state and debits the captured initializer units to the stepped drive and to its context share when fixed shares apply (<code>OPCODE-007</code>).</li>
+<li id="CONTRACT-HOST-011(6)" data-kind="clause"><code>Caldril.Hosting</code> exposes <code>RillProgram</code> to load, register native contracts, prepare, query identity and create machines.
+Each has the library's finite default budget and holds the managed callback registrations it needs through teardown.
+<code>RillMachine.SetNativeState</code> makes machine-specific state available through <code>RillNativeCall.State</code>.
+A host synchronizes its own shared callback state.</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-012" data-kind="rule">
+<h3>CONTRACT-HOST-012 — Prepare-time module initialization</h3>
+<ol>
+<li id="CONTRACT-HOST-012(1)" data-kind="clause">After linking, verification, native contract binding and entry selection, preparation probes the initializer sequence on an empty heap with the configured GC threshold.
+It stops before the entry's first instruction.
+It supplies no native implementations, grants or services and refuses to dispatch a reached <code>CALL_NATIVE</code>, <code>ISOLATE_SPAWN</code>, or any intrinsic that reads a grant or reaches a service, time, randomness or other host-varying input.
+Initialized state is shared only when nothing host-varying shaped it, as an immutable snapshot each run copies (clause 3), so no run can observe or depend on another.
+The probe admits only reviewed, isolate-local computation intrinsics.
+Fiber scheduling and cancellation, mailbox operations and process exit also end the probe since they affect state beyond the snapshot.
+The refusal names the reached operation and location.
+Unreached effects, including native calls in the entry, do not affect eligibility.
+A trap, a blocked initializer, or failure to finish within the probe's 1,048,576 work units and 64 MiB logical heap leaves initialization to the ordinary run.
+The probe measures ordinary C0 and independently bounds preparation work, including automatic collection.
+It debits per item or byte examined, or reserves the work for a bounded range before scanning or copying it.
+Exhaustion ends the probe immediately and reports the preparation work limit.
+A successful snapshot records the ordinary C0 total.
+That total belongs to the VM build that captured the snapshot.
+The portable default limits for single allocations, live allocations and depth apply within the probe.</li>
+<li id="CONTRACT-HOST-012(2)" data-kind="clause">After successful preparation, <code>rill_program_initialization</code> requires a program, mode output and units output.
+It reports <code>RILL_PROGRAM_INIT_NONE</code> when there are no initializers, <code>RILL_PROGRAM_INIT_SNAPSHOT</code> with their measured charged units when a snapshot was captured, or <code>RILL_PROGRAM_INIT_FRESH</code> with zero units when the probe fell back.
+In the last case <code>rill_program_diagnostic</code> explains what ended the probe.
+The query returns <code>RILL_E_STATE</code> before successful preparation.
+<code>RillProgram.Initialization</code> exposes the mode, units and fallback reason in .NET.
+A snapshot mode describes the prepared program.
+Each drive checks its own conditions for installing a copy.</li>
+<li id="CONTRACT-HOST-012(3)" data-kind="clause">A traced root or a debugger executes the initializer boundaries so the host can see them.
+Initialization runs fresh if the GC threshold differs from preparation, the drive has received cancellation, or the captured resource use exceeds a limit.
+The captured prefix must fit in the first positive slice and in the context’s remaining share on a fixed-share drive (OPCODE-007).
+A short first slice runs the original boundaries and keeps that path for the rest of the isolate.
+Failure to allocate the private copy also leaves the ordinary initializer path intact.
+A successful copy preserves guest handle values, heap metadata, module state and lazy constants.
+Identical guest inputs and budgets preserve results, output, traps and accounting on native and WebAssembly.</li>
+</ol>
+</section>
+<section id="CONTRACT-HOST-013" data-kind="rule">
+<h3>CONTRACT-HOST-013 — Listing linked providers</h3>
+<ol>
+<li id="CONTRACT-HOST-013(1)" data-kind="clause">
+<p>ABI 3.5 adds <code>rill_program_providers</code> and <code>rill_machine_providers</code>, under the feature <code>provisions</code>.
+Each takes a prepared program or a linked machine, the declaring module's name and the token's name, and answers through the standard text buffer contract.
+For a linked token, the declaring module is its source library and its scope is relative to that library (<code>RMOD-ORIGINS-001</code>).
+A program that is not prepared returns <code>RILL_E_STATE</code>.
+A token name that is unknown, ambiguous, or names a symbol rather than a provision token returns <code>RILL_E_NOT_FOUND</code>.
+An unqualified name is ambiguous when the module declares more than one token of that name, of either kind, in different scopes.</p>
+</li>
+<li id="CONTRACT-HOST-013(2)" data-kind="clause">
+<p>The answer is the token's providers in <code>VM-LOAD-020(2)</code> order, as a compact JSON array of objects with <code>module</code>, <code>digest</code> and <code>type</code>, in that order.
+The digest is 64 lowercase hexadecimal digits.
+A scoped name is written <code>scope/name</code>, the namespace segments separated by <code>/</code>; a host may give a token's unqualified name when it is unambiguous.
+A provision token with no providers gives <code>[]</code>.
+The native and WebAssembly libraries return identical UTF-8 bytes for the same program, and the .NET and browser hosts expose the same list.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A host lists providers from the program the loader linked, not from module bytes it read separately, so the list it shows is exactly what can run, and two plugins that both provide a <code>Plate</code> are told apart by module and digest.</p>
+</section>
+<section id="CONTRACT-HOST-015" data-kind="rule">
+<h3>CONTRACT-HOST-015 — Trap stream</h3>
+<ol>
+<li id="CONTRACT-HOST-015(1)" data-kind="clause">ABI 4.2 adds the <code>trap-stream</code> feature.
+<code>rill_machine_set_trap_stream(machine, write, userdata)</code> gives the machine a writer before the run; a null writer removes it, and a call after drive entry returns <code>RILL_E_STATE</code>.
+It applies to every way of driving a machine.
+A program is granted nothing by it and can neither reach the stream nor write to it.</li>
+<li id="CONTRACT-HOST-015(2)" data-kind="clause">The VM writes one record for each isolate that ends in a trap, the root included, whether the isolate is joined, observed by an outcome, or never observed.
+A child that fails before its first instruction has a record with no frames.
+A normal return, a cancellation whose cleanup succeeds, and a host shutdown write none.</li>
+<li id="CONTRACT-HOST-015(3)" data-kind="clause">A message is one UTF-8 JSON object whose first field, <code>type</code>, names its kind.
+The only kind is <code>trap</code>; a host ignores a kind it does not know.
+A trap record has the fields of <code>CONTRACT-HOST-004(7)</code> and its bound of 16,384 bytes, with <code>isolate</code>, the trapped isolate's identifier, and <code>parent</code>, its spawner's, null for the root.
+The identifiers are diagnostics (<code>VM-ISO-008(2)</code>): no operation takes one.</li>
+<li id="CONTRACT-HOST-015(4)" data-kind="clause"><code>joined</code> names the child isolate whose trap caused this one, and is null for every other trap.
+Only the VM sets it, in two cases: a join delivered the child's trap as this trap, or this trap is an unhandled exception whose <code>THROW</code> took the child a four-cell outcome attached (<code>VM-ISO-006(4)</code>).
+Message text and manually raised codes do not set it, and an exception that is caught and not rethrown links nothing.
+A host follows <code>joined</code> from record to record to reach the first cause.</li>
+<li id="CONTRACT-HOST-015(5)" data-kind="clause">A record is written as its isolate ends, before the exit is published, so a child's record precedes everything its parent does with the result, the parent's own record included.</li>
+<li id="CONTRACT-HOST-015(6)" data-kind="clause">The writer may be called on any isolate's thread.
+The VM makes one call at a time for a machine, and the bytes are valid only during the call.
+The writer must not block or call the machine.
+After <code>rill_machine_destroy</code> returns there are no more calls.</li>
+<li id="CONTRACT-HOST-015(7)" data-kind="clause">Writing a record is host work: it allocates nothing in a guest heap, charges no units, and changes neither the program's result nor what another isolate observes.
+If there is no memory for a record, the record may be reduced or lost, and the trap is published all the same.</li>
+</ol>
+<p><strong>Why.</strong>
+Isolates share nothing, so a failure crosses the boundary as text.
+An exit is read only when a parent joins, which may be late or never; the stream reports the failure when it happens, with its source locations.</p>
+</section>
+</section>
+<section id="GJKEM1AW9R" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="8TNYRG0FRG" data-kind="table-row"><td>CONTRACT-HOST-001</td><td><code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code>, <code>HostAbiConformanceTests.TrapsProduceAStructuredExitRecord</code></td><td>structural and executable</td></tr>
+<tr id="C45J3K4YQG" data-kind="table-row"><td>CONTRACT-HOST-002(1)</td><td><code>HostAbiConformanceTests.StartingRunOrDebugFreezesHostAuthority</code></td><td>executable</td></tr>
+<tr id="4DF425QCEY" data-kind="table-row"><td>CONTRACT-HOST-002(2)</td><td><code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code></td><td>executable</td></tr>
+<tr id="R32CB6VDF2" data-kind="table-row"><td>CONTRACT-HOST-002(3)</td><td><code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code></td><td>executable</td></tr>
+<tr id="AB4RRQXA3B" data-kind="table-row"><td>CONTRACT-HOST-002(4)</td><td><code>HostAbiConformanceTests.EachHostBudgetResourceIsEnforced</code></td><td>executable</td></tr>
+<tr id="NXP19SPFEG" data-kind="table-row"><td>CONTRACT-HOST-002(5)</td><td><code>HostAbiConformanceTests.DefaultHostHasNoGrantsAndAllowsFibersAndMailboxesWithoutBudget</code></td><td>executable</td></tr>
+<tr id="8R0VK2YHPD" data-kind="table-row"><td>CONTRACT-HOST-002(6)</td><td><code>HostAbiConformanceTests.StartingRunOrDebugFreezesHostAuthority</code></td><td>executable</td></tr>
+<tr id="JD6FMBG2MS" data-kind="table-row"><td>CONTRACT-HOST-003(1)</td><td><code>HostAbiConformanceTests.LoadedModuleBytesAreCopiedAndRootTraceRunsOnCallingThread</code>, <code>HostAbiConformanceTests.PendingRequestBytesAndOpaqueClientSurviveOtherFiberCallbacks</code></td><td>executable</td></tr>
+<tr id="20WC5B4J96" data-kind="table-row"><td>CONTRACT-HOST-003(2)</td><td><code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code>, <code>module_file_tests::machine load refusals retain diagnostic file labels</code></td><td>structural and executable</td></tr>
+<tr id="28SET50AG5" data-kind="table-row"><td>CONTRACT-HOST-003(3)</td><td><code>HostAbiConformanceTests.PendingRequestBytesAndOpaqueClientSurviveOtherFiberCallbacks</code></td><td>executable</td></tr>
+<tr id="A9F0WQMBQW" data-kind="table-row"><td>CONTRACT-HOST-003(4)</td><td><code>HostAbiConformanceTests.NestedDebugReferencesAreHandlesAndCollectedValuesAreNotReadable</code></td><td>executable</td></tr>
+<tr id="82SXQ47ABA" data-kind="table-row"><td>CONTRACT-HOST-003(5)</td><td><code>HostAbiConformanceTests.PendingRequestBytesAndOpaqueClientSurviveOtherFiberCallbacks</code></td><td>executable</td></tr>
+<tr id="4PVEFAC4BS" data-kind="table-row"><td>CONTRACT-HOST-004(1)</td><td><code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>executable</td></tr>
+<tr id="JF46YDGR5B" data-kind="table-row"><td>CONTRACT-HOST-004(2)</td><td><code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code>, <code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>module_file_tests::a refusal without an actionable link code uses module-invalid</code>, <code>module_file_tests::machine load refusals retain diagnostic file labels</code>, <code>module_file_tests::prepared program load refusals retain diagnostic file labels</code>, <code>ModuleFilesTests.AProviderWithAnIncompatibleTypeReportsBothFingerprints</code>, <code>ModuleFilesTests.InvalidMetadataRetainsItsCode</code>, <code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code>, <code>native_interface_tests::natives: a version mismatch carries both versions</code>, <code>native_interface_tests::natives: refusal at load names everything missing</code>, <code>native_interface_tests::natives: the same module is refused without a grant it needs</code></td><td>structural and executable</td></tr>
+<tr id="9GFP0F56HE" data-kind="table-row"><td>CONTRACT-HOST-004(3)</td><td><code>HostAbiConformanceTests.AnUnjoinedTaskFaultIsTheExitRecordsTrap</code>, <code>HostAbiConformanceTests.AProgramCodeReportsProgramCodeAndItsDisplayName</code>, <code>HostAbiConformanceTests.TrapsProduceAStructuredExitRecord</code>, <code>RunToolEntryTests.ALibrarysExportRunsByItsNameWithOrWithoutItsFile</code></td><td>structural and executable</td></tr>
+<tr id="J61ZR32R3D" data-kind="table-row"><td>CONTRACT-HOST-004(4)</td><td><code>HostAbiConformanceTests.AnUnjoinedTaskFaultIsTheExitRecordsTrap</code>, <code>HostAbiConformanceTests.TrapsProduceAStructuredExitRecord</code></td><td>executable</td></tr>
+<tr id="Z9ZWEHCW6V" data-kind="table-row"><td>CONTRACT-HOST-004(5)</td><td><code>abi_fault_tests::console registration contains allocation failures and can be retried</code></td><td>structural</td></tr>
+<tr id="0TAPAD1QMG" data-kind="table-row"><td>CONTRACT-HOST-004(6)</td><td><code>native_interface_tests::trap text: a program's message and name are escaped and bounded</code>, <code>trap_raise_tests::a trap report lists at most 64 frames and 16 notes, and fixes the names it prints</code></td><td>structural</td></tr>
+<tr id="TJ7WT30RQH" data-kind="table-row"><td>CONTRACT-HOST-004(7)</td><td><code>SteppedDriveTests.ATrappedExitExposesStructuredFrames</code>, <code>trap_raise_tests::a trap report lists at most 64 frames and 16 notes, and fixes the names it prints</code>, <code>trap_raise_tests::trap details keep the exit name and message with JSON escaping and the report bound</code></td><td>structural</td></tr>
+<tr id="DY9M8BHFCS" data-kind="table-row"><td>CONTRACT-HOST-004(8)</td><td><code>module_file_tests::machine load refusals retain diagnostic file labels</code>, <code>module_file_tests::prepared program load refusals retain diagnostic file labels</code>, <code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code></td><td>structural</td></tr>
+<tr id="58EPCSX5F3" data-kind="table-row"><td>CONTRACT-HOST-004(9)</td><td><code>entry_name_tests::a name two exports share is refused with both</code>, <code>entry_name_tests::an entry is named exactly, then as a program's export, then alone</code>, <code>RunToolEntryTests.ALibrarysExportRunsByItsNameWithOrWithoutItsFile</code>, <code>RunToolEntryTests.ANameThatFitsNoOneEntryIsRefusedBeforeAnythingRuns</code>, <code>RunToolEntryTests.AProgramsExportRunsAfterItsTopLevelCode</code></td><td>structural</td></tr>
+<tr id="29X1Z36D4H" data-kind="table-row"><td>CONTRACT-HOST-005</td><td><code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code>, <code>HostAbiConformanceTests.PrintReachesTheHostConsoleService</code>, <code>HostAbiConformanceTests.TheStandardServicesWorkThroughTheirOwnLibrary</code>, <code>ServiceTurnTests.APublishedContractCannotBeRegisteredWithOtherWaits</code></td><td>structural and executable</td></tr>
+<tr id="4RTB43T9QF" data-kind="table-row"><td>CONTRACT-HOST-006(1)</td><td><code>abi_fault_tests::native callback contexts expire and their counters saturate per machine</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>structural and executable</td></tr>
+<tr id="GJ6BDZFBB8" data-kind="table-row"><td>CONTRACT-HOST-006(2)</td><td><code>native_interface_tests::the 3.0 stepped drive still reports only its own step work</code></td><td>structural</td></tr>
+<tr id="2N0E52XKY1" data-kind="table-row"><td>CONTRACT-HOST-006(3)</td><td><code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>executable</td></tr>
+<tr id="F0F0F4JC99" data-kind="table-row"><td>CONTRACT-HOST-006(4)</td><td><code>HostAbiConformanceTests.AProgramCodeReportsProgramCodeAndItsDisplayName</code>, <code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>executable</td></tr>
+<tr id="16CYSVSY32" data-kind="table-row"><td>CONTRACT-HOST-006(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AZ0D2WVJJF" data-kind="table-row"><td>CONTRACT-HOST-006(6)</td><td><code>BudgetTests.EveryLimitIsFiniteByDefaultAndEachOneSetIsTheMachines</code>, <code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code></td><td>structural and executable</td></tr>
+<tr id="AC4WTMEEE8" data-kind="table-row"><td>CONTRACT-HOST-007(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="1A9RQEH645" data-kind="table-row"><td>CONTRACT-HOST-007(2)</td><td><code>HostAbiConformanceTests.LoadedModuleBytesAreCopiedAndRootTraceRunsOnCallingThread</code></td><td>executable</td></tr>
+<tr id="HQDJD52DQ1" data-kind="table-row"><td>CONTRACT-HOST-007(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="6QEJXQMNE0" data-kind="table-row"><td>CONTRACT-HOST-008(1)</td><td><code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code></td><td>executable</td></tr>
+<tr id="8W74T2VM8P" data-kind="table-row"><td>CONTRACT-HOST-008(2)</td><td><code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code></td><td>executable</td></tr>
+<tr id="K5YEDGX1DD" data-kind="table-row"><td>CONTRACT-HOST-008(3)</td><td><code>HostAbiConformanceTests.StartingRunOrDebugFreezesHostAuthority</code></td><td>executable</td></tr>
+<tr id="GPP210YA20" data-kind="table-row"><td>CONTRACT-HOST-008(4)</td><td><code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code></td><td>executable</td></tr>
+<tr id="4CYZ797RJN" data-kind="table-row"><td>CONTRACT-HOST-008(5)</td><td><code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code></td><td>executable</td></tr>
+<tr id="5V3QD0V7SN" data-kind="table-row"><td>CONTRACT-HOST-008(6)</td><td><code>HostAbiConformanceTests.NestedDebugReferencesAreHandlesAndCollectedValuesAreNotReadable</code>, <code>vm_debug_tests::debugger exported handle pins its slot past generation exhaustion</code>, <code>vm_gc_tests::host held opaque identity pins retirement until last release</code></td><td>structural and executable</td></tr>
+<tr id="9EWK2HRBWE" data-kind="table-row"><td>CONTRACT-HOST-008(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="4KX1D88PDF" data-kind="table-row"><td>CONTRACT-HOST-008(8)</td><td><code>HostAbiConformanceTests.StartingRunOrDebugFreezesHostAuthority</code></td><td>executable</td></tr>
+<tr id="2C1N19YT51" data-kind="table-row"><td>CONTRACT-HOST-008(9)</td><td><code>HostAbiConformanceTests.DebuggingStepsBreaksAndReadsFrames</code></td><td>executable</td></tr>
+<tr id="CONTRACT-HOST-008(10)" data-kind="table-row"><td>CONTRACT-HOST-008(10)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CONTRACT-HOST-008(11)" data-kind="table-row"><td>CONTRACT-HOST-008(11)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CONTRACT-HOST-008(12)" data-kind="table-row"><td>CONTRACT-HOST-008(12)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CONTRACT-HOST-008(13)" data-kind="table-row"><td>CONTRACT-HOST-008(13)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CONTRACT-HOST-008(14)" data-kind="table-row"><td>CONTRACT-HOST-008(14)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M87WGC227E" data-kind="table-row"><td>HOST-ABI-020(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="D22Q5DA1AZ" data-kind="table-row"><td>HOST-ABI-020(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="9E6T9V2B5B" data-kind="table-row"><td>CONTRACT-HOST-009(1)</td><td><code>native_interface_tests::accounting: a run reports its steps, peaks and native calls through the ABI</code></td><td>structural</td></tr>
+<tr id="AS927Q7RHP" data-kind="table-row"><td>CONTRACT-HOST-009(2)</td><td><code>native_interface_tests::accounting: a run reports its steps, peaks and native calls through the ABI</code>, <code>native_interface_tests::the 3.0 stepped drive still reports only its own step work</code>, <code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>SteppedDriveTests.AHardStopEndsARunTheProgramWillNotEndAndCountsItsSteps</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
+<tr id="N4SXAFDCSZ" data-kind="table-row"><td>CONTRACT-HOST-009(3)</td><td><code>native_interface_tests::accounting: a run reports its steps, peaks and native calls through the ABI</code>, <code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code></td><td>structural</td></tr>
+<tr id="RA8HVA1EZA" data-kind="table-row"><td>CONTRACT-HOST-009(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Q40G70JJGD" data-kind="table-row"><td>CONTRACT-HOST-009(5)</td><td><code>native_interface_tests::a finished unjoined context holds its credit until drive exit</code>, <code>native_interface_tests::independent contexts reserve credit before start and return unused credit at join</code></td><td>structural</td></tr>
+<tr id="MBS6FPY5D6" data-kind="table-row"><td>CONTRACT-HOST-010(1)</td><td><code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code>, <code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code>, <code>SteppedDriveTests.AShareSelectorRefusesBothLegacyDrivesAndAllowsARetryWithLimits</code></td><td>structural</td></tr>
+<tr id="8K5HMZWD6D" data-kind="table-row"><td>CONTRACT-HOST-010(2)</td><td><code>BudgetTests.EveryLimitIsFiniteByDefaultAndEachOneSetIsTheMachines</code></td><td>structural</td></tr>
+<tr id="TZPH5R5RS8" data-kind="table-row"><td>CONTRACT-HOST-010(3)</td><td><code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>SteppedDriveTests.AHardStopEndsARunTheProgramWillNotEndAndCountsItsSteps</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
+<tr id="SME6RHVGHD" data-kind="table-row"><td>CONTRACT-HOST-010(4)</td><td><code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code>, <code>ThreadTests.SeparateMachinesOnSeparateThreadsComputeAlike</code></td><td>structural</td></tr>
+<tr id="VQCZ7AJS0A" data-kind="table-row"><td>CONTRACT-HOST-010(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CY9MRQ2C2Q" data-kind="table-row"><td>CONTRACT-HOST-010(6)</td><td><code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code></td><td>structural</td></tr>
+<tr id="PT4PZ1QXDR" data-kind="table-row"><td>CONTRACT-HOST-011</td><td><code>GeneratorContractTests.AHostRunsAGeneratorByItsKeyInAnIsolate</code></td><td>unattributed</td></tr>
+<tr id="KDARXS50T7" data-kind="table-row"><td>CONTRACT-HOST-011(1)</td><td><code>module_file_tests::prepared program load refusals retain diagnostic file labels</code>, <code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code>, <code>PreparedProgramTests.ASecondMachineUsesThePreparedProgramAndChecksItsOwnGrants</code></td><td>structural</td></tr>
+<tr id="X75KYZMPFD" data-kind="table-row"><td>CONTRACT-HOST-011(2)</td><td><code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>PreparedProgramTests.ConcurrentMachinesAndALaterMachineGetPrivateInitializedObjects</code>, <code>PreparedProgramTests.TwoThreadsRunOneProgramWithIndependentMachineState</code></td><td>structural</td></tr>
+<tr id="3GM3670WBF" data-kind="table-row"><td>CONTRACT-HOST-011(3)</td><td><code>PreparedProgramTests.ASecondMachineUsesThePreparedProgramAndChecksItsOwnGrants</code></td><td>structural</td></tr>
+<tr id="VHD3KKSPYB" data-kind="table-row"><td>CONTRACT-HOST-011(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="6K859PZEY7" data-kind="table-row"><td>CONTRACT-HOST-011(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NNW792WM82" data-kind="table-row"><td>CONTRACT-HOST-011(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CS4N4TANFC" data-kind="table-row"><td>CONTRACT-HOST-012(1)</td><td><code>module_initialization_tests::preparation names the scheduling operation it refuses, and where</code>, <code>preparation_failure_probe</code>, <code>PreparedProgramTests.AutomaticCollectionCanExhaustThePreparationWorkAllowance</code>, <code>PreparedProgramTests.AWeakMapBuiltInAnInitializerIsCopiedForEachMachine</code>, <code>PreparedProgramTests.NativeInInitializerRunsOnlyInTheMachine</code></td><td>structural and executable</td></tr>
+<tr id="APNYQ8Y239" data-kind="table-row"><td>CONTRACT-HOST-012(2)</td><td><code>preparation_failure_probe</code>, <code>PreparedProgramTests.AutomaticCollectionCanExhaustThePreparationWorkAllowance</code>, <code>PreparedProgramTests.NativeInInitializerRunsOnlyInTheMachine</code>, <code>PreparedProgramTests.SnapshotMatchesFreshOutputAccountingAndLimits</code></td><td>structural and executable</td></tr>
+<tr id="0G28K2ND3A" data-kind="table-row"><td>CONTRACT-HOST-012(3)</td><td><code>PreparedProgramTests.AWeakMapBuiltInAnInitializerIsCopiedForEachMachine</code>, <code>PreparedProgramTests.SnapshotMatchesFreshOutputAccountingAndLimits</code></td><td>structural</td></tr>
+<tr id="GNRR22YNVK" data-kind="table-row"><td>CONTRACT-HOST-013(1)</td><td><code>ProviderTests.CanListProvidersOnThePreparedProgram</code></td><td>structural</td></tr>
+<tr id="ANVGJ27NCZ" data-kind="table-row"><td>CONTRACT-HOST-013(2)</td><td><code>ProviderTests.CanListProvidersOnThePreparedProgram</code></td><td>structural</td></tr>
+<tr id="WAFNM7962G" data-kind="table-row"><td>CONTRACT-HOST-015(1)</td><td><code>TrapStreamTests.APreparedMachineDoesNotReadProvenanceFromGuestText</code>, <code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code></td><td>structural</td></tr>
+<tr id="5H7ZZKVMVH" data-kind="table-row"><td>CONTRACT-HOST-015(2)</td><td><code>IsolateAndServiceTests.Stage6IsolateCancellationFinishesSiblingCleanupBeforeReportingTrap</code>, <code>IsolateTests.AnUncaughtFailureHasTheChildsMessageAndTheChildsOwnRecord</code>, <code>TrapStreamTests.SteppingReportsObservedAndUnobservedTrapsWhileTheRootStillRuns</code>, <code>TrapStreamTests.ThreadedTrapsReachTheManagedHandlerOnceEvenIfItThrows</code></td><td>structural</td></tr>
+<tr id="SY7QT1YJE9" data-kind="table-row"><td>CONTRACT-HOST-015(3)</td><td><code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code></td><td>structural</td></tr>
+<tr id="CZMM5B08DK" data-kind="table-row"><td>CONTRACT-HOST-015(4)</td><td><code>error_code_isolate_tests::an outcome links a trapped child to the caller's next throw only when asked</code>, <code>IsolateTests.ACaughtFailureLinksNothing</code>, <code>IsolateTests.AnUncaughtFailureHasTheChildsMessageAndTheChildsOwnRecord</code>, <code>IsolateTests.NestedRunsLinkAtEachLevel</code>, <code>IsolateTests.TheLinkStaysWithTheErrorUntilItIsCaught</code>, <code>TrapStreamTests.APreparedMachineDoesNotReadProvenanceFromGuestText</code>, <code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code></td><td>structural</td></tr>
+<tr id="4CPN5ETZZX" data-kind="table-row"><td>CONTRACT-HOST-015(5)</td><td><code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code>, <code>TrapStreamTests.SteppingReportsObservedAndUnobservedTrapsWhileTheRootStillRuns</code></td><td>structural</td></tr>
+<tr id="8N7E9ABCNJ" data-kind="table-row"><td>CONTRACT-HOST-015(6)</td><td><code>TrapStreamTests.ThreadedTrapsReachTheManagedHandlerOnceEvenIfItThrows</code></td><td>structural</td></tr>
+<tr id="62YSWMWD65" data-kind="table-row"><td>CONTRACT-HOST-015(7)</td><td><code>abi_fault_tests::a trap stream falls back when it cannot allocate a record</code>, <code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

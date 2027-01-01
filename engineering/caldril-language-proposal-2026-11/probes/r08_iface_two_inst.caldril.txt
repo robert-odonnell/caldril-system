@@ -1,0 +1,3 @@
+interface Conv<T> { fn to() -> T; }
+class C implements Conv<i32>, Conv<string> { fn to() -> i32 { return 1; } }
+fn main() -> i32 { return 0; }

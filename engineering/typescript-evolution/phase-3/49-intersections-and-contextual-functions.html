@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Intersections and contextual functions</title>
+<article id="NA8TN1TBN7" data-kind="log">
+<h1>Intersections and contextual functions</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="4B4M4TJ3VS" data-kind="section">
+<h2>Readonly members of intersections</h2>
+<p>In <code>Selection &amp; { kind: "aggregate" }</code>, the discriminant eliminates the other union members.
+The checker keeps the aggregate member's literal type but clears its merged property's readonly flag because the second constituent permits writes.
+That follows TypeScript's <code>createUnionOrIntersectionProperty</code>.</p>
+<p>For profile rule R3, lowering checks the constituent declarations as well as the merged property.
+A readonly declaration in any constituent makes the intersection member readonly.
+The narrowed aggregate therefore enters the parameter with the same shape.
+Named and indexed writes through the parameter are refused even if they would store the same discriminant.
+Other members retain their own write permissions.</p>
+</section>
+<section id="GWA72QWWYR" data-kind="section">
+<h2>A function body that never returns</h2>
+<p>The checker distinguishes <code>never</code> from <code>void</code>.
+A standalone closure that returns <code>never</code> has a void result in its VM signature.
+A call site expecting a number has a result slot.
+The VM validates that signature before the call, so the stored closure cannot serve at that site under the same-closure rule.</p>
+<p>An arrow or function expression creates a closure at the point where it is written.
+Lowering retains the checker's <code>never</code> until it chooses that closure's result slot.
+A throwing body can use the contextual result directly.
+Its declared parameters still govern its body and section 10 governs any ignored trailing arguments.
+For a body that returns a call of type <code>never</code>, lowering evaluates the call and traps if execution unexpectedly continues.
+The special case applies while constructing a contextual closure.
+Named functions retain the existing rule for returning a void-carried call.</p>
+</section>
+<section id="BKYDBSC7B1" data-kind="section">
+<h2>The token and the factory</h2>
+<p>For the exact call at <code>di-container/main.ts:78</code>, TypeScript 5.9.3 resolves the first parameter as <code>Token&lt;{ send: (to: string) =&gt; string }&gt;</code>.
+The port follows the same two-pass argument check.
+A parameterless factory with a context-sensitive returned literal contributes a return-only signature during the first pass.
+Deferring its callback parameters therefore does not by itself fix the method representation.</p>
+<p>Lowering recognizes the fresh literal's own checker type in the resolved call signature.
+An earlier argument of the same generic class has already fixed that type argument's representation.
+When the literal's members match its checked types, lowering translates the literal type to that shape.
+This choice applies to the instantiated parameters, the factory's result and the result seen by its consumer.
+A later write to the inferred method is refused.
+A factory returning an existing property-form object still requires a structural conversion and is subject to the method/property rule.</p>
+<p>The container's next refusal is independent.
+Passing <code>this</code> as a <code>Resolver</code> requires a structural method slot for <code>resolve&lt;T&gt;</code>.
+Section 3.1 specifies a fixed signature for these slots.
+The diagnostic at that conversion identifies the generic method and the supported generic function property form.</p>
+</section>
+<section id="ZFXRMB3RWE" data-kind="section">
+<h2>Readonly result payloads</h2>
+<p>In <code>result-option</code>, a narrower error becomes the readonly payload of a wider <code>Result</code>.
+Both outer types carry the payload in the same slot.
+The payload's own views must also admit the same reads.
+Lowering checks the declared field types, optionality, generic carriers and write permissions.
+It descends through readonly fields and checks each source union arm against its destination.
+The narrower result can then be read without copying the object.
+No setter gains permission to change a field's type.</p>
+</section>
+<section id="VHAZSHP8B7" data-kind="section">
+<h2>Corpus result</h2>
+<p>On the conversions branch, 115 of 120 programs pass, up from 113 at <code>0df05318</code>.
+<code>query-engine</code> and <code>toy-typecheck</code> print their expected output.
+<code>di-container</code> reaches the generic structural method described above.
+<code>result-option</code> reaches <code>option.ts:77</code>, where lowering treats the exported <code>lookup&lt;K, V&gt;</code> as a stored generic function that needs collection key equality.
+Both uses are namespace-qualified direct calls.
+The generic-keys stream owns that distinction.
+The corpus programs and their expected output are unchanged.</p>
+<p>The frontend passed 1,583 tests, including all 121 corpus checks.
+Native and WASM stdout matched byte for byte on all 748 retained modules.
+The four new positive fixtures also matched Node 24.22.3 with <code>--experimental-strip-types</code>.</p>
+</section>
+</article>

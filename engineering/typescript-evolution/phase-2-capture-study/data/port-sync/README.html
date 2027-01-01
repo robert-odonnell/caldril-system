@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Shared bindings synchronised by Port request/response: results</title>
+<article id="M101DFASVZ" data-kind="log">
+<h1>Shared bindings synchronised by Port request/response: results</h1>
+<blockquote>
+<p><strong>Superseded.</strong>
+A design tried during the capture study and not adopted.
+See the study's <a href="../../README.html#NN68XT0GVN">Outcome</a> for what replaced it.</p>
+</blockquote>
+<p>Branch <code>capture-study-proto</code> (local, not pushed) in <code>capture-study/caldril-proto</code>, commits <code>69455d5</code>, <code>4c15420</code>, <code>e902e0a</code>, <code>2a8aa10</code>, <code>3a1e1f5</code>, <code>396f524</code> on top of <code>71087b6</code>.
+<strong>Toolchain to use: <code>capture-study/bin-dev3</code></strong> (<code>caldril-compile</code> wrapper, <code>caldril-run</code>, <code>libcaldril_host.so</code>, <code>std</code> -&gt; <code>caldril-proto/bin/std-dev3</code>, <code>wasm</code> -&gt; <code>caldril-proto/bin/wasm-dev3</code>).
+<code>port/mkstd.sh</code> rebuilds that std from <code>caldril-proto/std</code>; <code>port/mkwasm.sh</code> rebuilds the WASM VM and bundle.
+<code>bin-dev2</code> shares the same compiler binary, which now resolves <code>std-dev3</code>; its own <code>std</code> link still points at the old std, so do not use <code>bin-dev2</code> with the mechanism on.</p>
+<p>Every result below was run with <code>RILL_CELL_COPY=0</code> (the earlier VM copy-in/copy-out off).
+No timing was taken; costs are counts.</p>
+<section id="8JDNX16GBR" data-kind="section">
+<h2>Summary</h2>
+<ul>
+<li>The mechanism is an ordinary Caldril class, <code>Std.Capture&lt;T&gt;</code> (<code>std/capture.caldril</code>), usable by hand.
+The compiler instantiates it for shared reference-capture locals with a 252-line HIR rewrite.
+No MIR is generated for the protocol, no opcode was added, and the VM does no graph walk at spawn.</li>
+<li><code>a2-async-callback</code> prints <code>axy</code> natively and under WASM (it trapped <code>CrossStoreRef</code> before).</li>
+<li>Task-boundary probes (32 earlier + 2 new): <strong>26 of 34 agree with Node</strong> with the mechanism on, 17 with it off.
+Native and WASM output is identical in every probe.
+The 8 differences are classified below: 0 by principle, 6 existing behaviour, 1 prototype limit (function-typed binding), 1 refused as before.</li>
+<li>Synchronous probes: 39 of 48 agree (38 before; <code>v02</code> is newly accepted).
+None that agreed regressed.
+With <code>RILL_CELL_PORT=0</code> all 80 earlier probes give exactly the earlier <code>copy-off</code> results.</li>
+<li>Nine hand-written Caldril programs use the class directly, with identical output natively and under WASM, including an isolate child updating its parent's bindings, a closed mailbox, a finished owner, a faulting child and an owner that never serves.</li>
+<li>Isolates work end to end, by hand (<code>h5</code>) and compiler-lowered from Caldril source with the study switch (<code>harness/manual/i2-isolate-let-mut.caldril</code>): number, string, array of class instances and a cyclic structure, natively and under WASM.</li>
+<li>Compiler tests: 2165 run, 16 fail, the same names as the baseline list.
+VM tests: native 465, portable 32, CTest 8/8, all pass.</li>
+<li>Seven intrinsics were added and one existing intrinsic was fixed.
+They are listed under "Work the Port tooling needs".</li>
+</ul>
+</section>
+<section id="DTN892N433" data-kind="section">
+<h2>The class, in Caldril</h2>
+<p><code>std/capture.caldril</code> (519 lines) has two parts, marked in the source.</p>
+<p><strong>Storage</strong> is the class itself: the value, and the owner's direct get and set.
+This is the cell.</p>
+<pre><code data-lang="caldril">export class Capture&lt;T&gt; {
+  mut value: T;
+  mut owner: CaptureOwner;     // link to the synchronisation part
+  mut id: i32;                 // binding id in the owner's registry
+
+  fn get() -&gt; T {
+    let owner = this.owner;
+    if (owner.fiber == @fiber_current_id() &amp;&amp; owner.isolate == @isolate_current_id()) {
+      return this.value;                                   // owner: direct
+    }
+    if (owner.isolate == @isolate_current_id()) {
+      // another task of the owner's isolate: read the owner's value once nothing is queued for it
+      while (owner.inbox.length() != 0 &amp;&amp; @mailbox_pending(owner.inbox[0]) &gt; 0) {
+        Bindings.expect(Bindings.client(owner).sync(), "sync");
+      }
+      return this.value;
+    }
+    // another isolate holds a copy: ask the owner and refresh the copy
+    let response = Bindings.expect(Bindings.client(owner).read(this.id), "read");
+    this.value = @cast&lt;T&gt;(BindingWire.decode(BindingService.decodeRead(response)));
+    return this.value;
+  }
+
+  fn set(value: T) -&gt; T {
+    let owner = this.owner;
+    if (owner.fiber == @fiber_current_id() &amp;&amp; owner.isolate == @isolate_current_id()) {
+      this.value = value;                                  // owner: direct
+      return value;
+    }
+    // not the owner: ask it to apply the value, and wait until it has
+    Bindings.expect(
+      Bindings.client(owner).update(this.id, BindingWire.encode(@to_object&lt;T&gt;(value))), "update");
+    if (owner.isolate != @isolate_current_id()) { this.value = value; }   // an isolate's own copy
+    return value;
+  }
+
+  fn accept(value: object) -&gt; i32 {          // owner side of `update`: validate the type, then store
+    if (value != null &amp;&amp; !@type_test&lt;T&gt;(value)) { return BindingService.errorTypeMismatch(); }
+    this.value = @cast&lt;T&gt;(value);
+    return 0;
+  }
+  fn boxed() -&gt; object { return @to_object&lt;T&gt;(this.value); }
+}</code></pre>
+<p><strong>Synchronisation</strong> is everything else in the file:</p>
+<ul>
+<li><code>CaptureOwner</code>: isolate id, fiber id, a sender capability for the owner's mailbox (empty until the owner opens it), a <code>retired</code> flag.
+Scalars and one capability, so it crosses an isolate transfer.</li>
+<li><code>BindingHost</code>: one per owning task, held in the task's fiber-local slot.
+The mailbox, the registry (binding id -&gt; two closures made where <code>T</code> is known: <code>accept</code> and <code>boxed</code>), and <code>handle(op, request)</code>, which is the server of the binding service.</li>
+<li><code>BindingWire</code>: the value encoding.</li>
+<li><code>Bindings</code>: <code>host</code>, <code>open</code>, <code>drain</code>, <code>serveNext</code>, <code>retire</code>, <code>client</code>, <code>expect</code>, <code>joinIsolate</code>, and the free functions <code>capture&lt;T&gt;(v)</code>, <code>captureUnset&lt;T&gt;()</code>, <code>drainBindings()</code>, <code>awaitTask&lt;T&gt;(task)</code>.</li>
+</ul>
+<p>The client is <code>std/binding_service.caldril</code>, generated by <code>Caldril.ServiceGen</code> from <code>port/contract/binding.json</code>.
+The transport is <code>Port.request</code> / <code>Port.serve</code> in <code>std/port.caldril</code>, which know nothing about bindings.</p>
+<section id="DY661Z1F67" data-kind="section">
+<h3>One hand-written program (<code>port/hand/h3-two-children.caldril</code>)</h3>
+<pre><code data-lang="caldril">using Std;
+async fn child(tag: string, rounds: i32, add: fn(string) -&gt; void) -&gt; i32 {
+  let mut i: i32 = 0;
+  while (i &lt; rounds) { add(tag); Fib.yield(); i = i + 1; }
+  return 0;
+}
+async fn run() -&gt; i32 {
+  let log = capture&lt;string&gt;("");
+  let total = capture&lt;i32&gt;(0);
+  let add = fn(t: string) -&gt; void { log.set(log.get().concat(t)); total.set(total.get() + 1); };
+  let a = child("a", 3, add);
+  let b = child("b", 3, add);
+  await a;
+  await b;
+  Console.println(log.get());        // abaabb
+  @print_i32(total.get());           // 6
+  @print_i32(Bindings.served());     // 17: 12 updates and 5 syncs
+  return 0;
+}
+fn main() -&gt; i32 { return run().get(); }</code></pre>
+</section>
+<section id="G00TQ2NNZM" data-kind="section">
+<h3>Hand-written programs (<code>port/hand/</code>, run by <code>port/run-hand.sh</code>, output in <code>port/hand-results.txt</code>)</h3>
+<p>All nine give identical output natively and under WASM.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Shows</th><th>Output</th></tr>
+</thead>
+<tbody>
+<tr><td><code>h1-one-task</code></td><td>two closures and the owner share one binding in one task</td><td><code>21</code>, served <code>0</code> (no mailbox is created)</td></tr>
+<tr><td><code>h2-async-callback</code></td><td>callback in an async callee sets a string, a number, a class instance, an array of class instances, a cyclic structure</td><td><code>axy</code>, <code>py</code>, <code>2</code>, <code>pxpy</code>, <code>ayby</code>, <code>cycle kept</code>, <code>count 3</code>, served <code>10</code></td></tr>
+<tr><td><code>h3-two-children</code></td><td>two children update one binding</td><td><code>abaabb</code>, <code>6</code>, served <code>17</code></td></tr>
+<tr><td><code>h4-nested</code></td><td>a grandchild writes the grandparent's and the parent's bindings</td><td><code>top:m0i1i2</code>, <code>mid:m1m2</code></td></tr>
+<tr><td><code>h5-isolate</code></td><td>an isolate child reads and updates three parent bindings (string, number, class instance)</td><td><code>a-xy</code>, <code>n 42</code>, <code>a-x!</code>, served <code>9</code></td></tr>
+<tr><td><code>h6-owner-gone</code></td><td>owner not serving; wrong type; unknown id; garbage request; mailbox closed</td><td><code>ServiceFailed</code> at once; errors <code>2</code>, <code>1</code>, <code>4</code>; value unchanged <code>ab</code>; <code>ServiceFailed</code> after close</td></tr>
+<tr><td><code>h7-faulting-child</code></td><td>child writes twice and faults</td><td><code>axy</code> stays applied; child status <code>4</code> (faulted)</td></tr>
+<tr><td><code>h8-never-served</code></td><td>owner alive, parked in <code>Fib.join</code>, never serves</td><td>writer gets <code>ServiceFailed</code> (deadline exceeded) after 1,000,000 turns; run ends</td></tr>
+<tr><td><code>h9-owner-finished</code></td><td>holder outlives the owner task</td><td>read returns the promoted copy <code>6</code>; write fails <code>ServiceFailed</code> (cancelled)</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="460ZMNW2N6" data-kind="section">
+<h2>What the compiler emits</h2>
+<p>"This TypeScript compiles as if you had written this Caldril":</p>
+<pre><code data-lang="ts">async function work(log: (s: string) =&gt; void): Promise&lt;void&gt; { log("x"); log("y"); }
+async function run(): Promise&lt;string&gt; {
+  let s = "a";
+  await work(t =&gt; { s = s + t; });
+  return s;
+}</code></pre>
+<pre><code data-lang="caldril">async fn work(log: fn(string) -&gt; void) -&gt; void { log("x"); log("y"); }
+async fn run() -&gt; string {
+  let s = Std.capture("a");
+  await work(fn(t: string) -&gt; void { s.set(s.get() + t); });   // the poll loop of this await calls Std.drainBindings()
+  return s.get();
+}</code></pre>
+<p>The rewrite (<code>CaptureClassRewriter.cs</code>, on HIR, before type checking):</p>
+<table>
+<thead>
+<tr><th>Source</th><th>Becomes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>let s = init</code></td><td><code>let s = Std.capture(init)</code> (<code>Std.capture&lt;T&gt;(init)</code> when annotated)</td></tr>
+<tr><td><code>let s: T</code></td><td><code>let s = Std.captureUnset&lt;T&gt;()</code></td></tr>
+<tr><td><code>s</code></td><td><code>s.get()</code></td></tr>
+<tr><td><code>s = v</code></td><td><code>s.set(v)</code></td></tr>
+<tr><td><code>s op= v</code></td><td><code>s.set(s.get() op v)</code></td></tr>
+<tr><td><code>++s</code>, <code>s++</code></td><td><code>s.set(s.get() + 1)</code>, <code>s.set(s.get() + 1) - 1</code></td></tr>
+<tr><td><code>await e</code></td><td>the same await, with <code>Std.drainBindings()</code> called on every poll of the awaited task</td></tr>
+</tbody>
+</table>
+<p>It applies to the locals the existing analysis selects (reference-capture, captured by a lambda, assigned after declaration).
+Closures capture the <code>Capture</code> handle by value.
+The await drain is emitted only in a module that declares such a binding or mentions <code>Std.capture</code>.</p>
+<p>MIR of the a2 callback (<code>caldril-compile dump mir</code>): one read and one write, each one call into the class.</p>
+<pre><code>f8 origin=lambda#14
+  t2  = load field(t1, 0)                      ; the captured Capture&lt;string&gt;
+  t5  = call template import#4 receiver=t4     ; Std.Capture&lt;string&gt;.get
+  t6  = unpack t5 as string
+  t8  = intrinsic StringConcat [t6, t7]
+  t9  = pack t8 as string
+  t10 = call template import#6 receiver=t2 args=[t9]   ; Std.Capture&lt;string&gt;.set</code></pre>
+<p>In the awaiting function the poll block begins with <code>call import import#3</code> (<code>Std.drainBindings</code>).</p>
+</section>
+<section id="GVE61EYKQS" data-kind="section">
+<h2>The protocol as built</h2>
+<p><strong>Identity.</strong>
+A task is (isolate id, fiber id).
+<code>Capture.get</code>/<code>set</code> compare the owner's pair with <code>@isolate_current_id()</code> and <code>@fiber_current_id()</code>.
+The fiber id intrinsic existed; the isolate id is new.</p>
+<p><strong>Authority.</strong>
+The owner creates one mailbox with all four rights and keeps it.
+What a <code>Capture</code> carries is <code>Port.sender(mailbox)</code>: send and delegate.
+Delegate is granted because a closure over the binding may be handed to a further task or isolate, and the isolate transfer refuses a capability without it.
+Receive and close never leave the owner.
+Attenuation only clears bits, so a holder cannot obtain receive or close; an isolate child gets the capability re-minted without them by the existing transfer.
+Closing the mailbox (<code>Bindings.retire</code>) is the revocation: later sends return false.</p>
+<p><strong>Contract</strong> (<code>port/contract/binding.json</code>, id 1438546462, version 1):</p>
+<table>
+<thead>
+<tr><th>Operation</th><th>op</th><th>Request</th><th>Response</th></tr>
+</thead>
+<tbody>
+<tr><td><code>update</code></td><td>1</td><td><code>binding: i32</code>, <code>value: bytes</code></td><td>none</td></tr>
+<tr><td><code>read</code></td><td>2</td><td><code>binding: i32</code></td><td><code>value: bytes</code></td></tr>
+<tr><td><code>sync</code></td><td>3</td><td>none</td><td>none</td></tr>
+</tbody>
+</table>
+<p>Errors: <code>unknownBinding</code> 1, <code>typeMismatch</code> 2, <code>bindingGone</code> 3, <code>badRequest</code> 4. VM outcomes reused from <code>ServiceWire</code>: <code>busy</code> -2 (send returned false), <code>cancelled</code> -4 (the owner stopped), <code>deadlineExceeded</code> -5.</p>
+<p><strong>Value field</strong> (<code>BindingWire</code>): <code>[kind: i32][value]</code>.</p>
+<table>
+<thead>
+<tr><th>Tier</th><th>Kinds</th><th>Encoding</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>null 0, i32 1, i64 2, f64 3, bool 4, string 5, bytes 6</td><td><code>ServiceWire</code> fields</td></tr>
+<tr><td>2</td><td>(generated sequential codecs for records and lists)</td><td>not built; see Limits</td></tr>
+<tr><td>3</td><td>graph 9: class instance, array, tuple, anything else</td><td>the isolate transfer encoding (<code>@transfer_encode</code>), carried as bytes</td></tr>
+</tbody>
+</table>
+<p><strong>Message layout.</strong>
+A request is sent with <code>Port.sendWith(ownerSender, frame, [replySender])</code>.
+The reply capability travels beside the payload, never in it.</p>
+<pre><code>request frame :  [op: i32][request id: i32][request fields ...]
+response frame:  [request id: i32][outcome: i32][response fields ...]      outcome 0 = success</code></pre>
+<p>The first update of a2 (<code>s = "ax"</code>, binding 1, first request of the writer), 22 bytes, and its answer, 8 bytes:</p>
+<pre><code>01 00 00 00   op = update
+01 00 00 00   request id
+01 00 00 00   binding
+06 00 00 00   length of value
+05 00 00 00   kind = string
+61 78         "ax"
+
+01 00 00 00   request id
+00 00 00 00   outcome = success</code></pre>
+<p><strong>Who does what.</strong></p>
+<ol>
+<li>Non-owner <code>set</code>: build the request, <code>Port.request</code>, check the result (<code>Bindings.expect</code>, which traps <code>ServiceFailed</code> with a message naming the outcome).</li>
+<li><code>Port.request</code> waits by polling: look in the reply mailbox, call the task's waiting hook, yield.
+This is the rendezvous.
+I chose polling over parking in <code>Port.receive</code> for three reasons: the waiter can notice that the owner has stopped (<code>@fiber_status</code>) and end with <code>cancelled</code>; it keeps serving its own mailbox meanwhile, so two tasks that write each other's bindings do not deadlock; and a wait that nothing would end is bounded (<code>Bindings.patience()</code>, 1,000,000 scheduler turns, then <code>deadlineExceeded</code>).</li>
+<li>Owner drain (<code>Bindings.drain</code> -&gt; <code>Port.serve</code> -&gt; <code>BindingHost.handle</code>): take each message, check the binding id is one it registered and that it has not retired, decode the value into its own store, check the value has the binding's type (<code>@type_test&lt;T&gt;</code>), store, answer on the delegated capability.</li>
+<li>Non-owner <code>get</code> in the same isolate reads the owner's object directly, after waiting (with <code>sync</code>) until the owner's mailbox is empty.
+Without that wait two writers lose updates: each reads the old value while the other's update is queued.
+With it, <code>t2</code> and <code>s02</code> agree with Node.</li>
+</ol>
+<p><strong>Where the owner drains.</strong>
+In the poll loop of <code>await</code> (compiler-emitted), in <code>Fib.yield</code> (through a per-task idle hook), in <code>awaitTask</code>, in <code>Bindings.joinIsolate</code>, and while it waits for its own requests.
+Not in <code>Fib.join</code>, <code>Task.get</code> or <code>Port.receive</code>: those park.</p>
+<p><strong>Registry and mailboxes.</strong>
+Fiber-local (<code>@fiber_local_get</code>/<code>set</code>), created with the task's first <code>Capture</code>.
+The mailbox is created at the task's first drain or by <code>Bindings.open()</code>, not per binding and not per write.</p>
+</section>
+<section id="02BDWCGR78" data-kind="section">
+<h2>Counts</h2>
+<table>
+<thead>
+<tr><th>Case</th><th>Mailboxes</th><th>Authority entries</th><th>Messages</th></tr>
+</thead>
+<tbody>
+<tr><td>Synchronous program, any number of shared bindings</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>a2 (one child, two writes)</td><td>2: owner inbox, child reply box</td><td>4 by construction: two created, two senders</td><td>4: 2 <code>update</code> requests, 2 answers</td></tr>
+<tr><td>Two children, two bindings, four callback calls (<code>port/scratch/c-t2.caldril</code>)</td><td>3: owner inbox, one reply box per child</td><td>6</td><td>24: 8 <code>update</code> and 4 <code>sync</code> requests, 12 answers</td></tr>
+</tbody>
+</table>
+<p>Per task: at most one inbox (if it owns a binding and ever drains) and one reply box (if it ever writes a foreign binding).
+A reply capability attached to a request mints nothing new after the first, because <code>AuthorityTable::mint</code> deduplicates on target and rights.
+Mailboxes are not closed when a task ends unless it calls <code>Bindings.retire()</code>.</p>
+<p>Allocations per shared binding created: 6 (the <code>Capture</code>, a registry entry, two closures and their environments) against 1 for a generated cell.
+Owner-side access: one call and two intrinsic calls per read or write, against one field access for a generated cell.</p>
+</section>
+<section id="6BTGKG6B95" data-kind="section">
+<h2>Files changed (<code>git diff --stat 71087b6</code>)</h2>
+<pre><code> compiler/contracts/IntrinsicLifecycle.json         |  13 +-
+ .../Lowering/ConstructionAndRuntimeLowerer.cs      |  13 +-
+ .../Caldril.Compiler.Mir/Lowering/MirCompiler.cs      |   9 +-
+ .../Hir/CaptureClassRewriter.cs                    | 252 ++++++++++
+ .../Caldril.Compiler.Semantics/Hir/HirCompiler.cs     |   8 +
+ .../Caldril.Compiler.Semantics/Hir/HirLowerer.cs      |  11 +
+ .../csharp/Caldril.Compiler.Semantics/Hir/HirModel.cs |   7 +-
+ .../TypeChecking/BodyTyping.cs                     |  13 +
+ .../TypeChecking/CallResolver.cs                   |  54 ++-
+ .../csharp/Caldril.Rmod.Assembler/IntrinsicCatalog.cs |  13 +-
+ .../Contracts/IntrinsicLifecycleTests.cs           |   4 +-
+ .../Driver/CaptureStudyPortTests.cs                |  54 +++
+ .../Driver/ProjectManifestParserTests.cs           |   2 +-
+ .../Driver/StandardLibraryFrontendTests.cs         |   6 +-
+ .../Semantics/TypeCheckingSignatureTests.cs        |   2 +-
+ std/binding_service.caldril                           |  65 +++
+ std/capture.caldril                                   | 519 +++++++++++++++++++++
+ std/fiber.caldril                                     |  58 +++
+ std/port.caldril                                      | 160 +++++++
+ std/prelude.caldril                                   |  31 ++
+ std/stdlib.rproj                                   |   2 +
+ vm/src/runtime/vm/intrinsic_abi.h                  |  14 +-
+ vm/src/runtime/vm/intrinsics/box_intrinsics.h      |  13 +
+ vm/src/runtime/vm/intrinsics/fiber_intrinsics.h    |  47 ++
+ vm/src/runtime/vm/intrinsics/isolate_intrinsics.h  |  73 +++
+ vm/src/runtime/vm/isolate/bootstrap_transfer.cpp   |  84 +++-
+ vm/src/runtime/vm/isolate/bootstrap_transfer.h     |  21 +
+ vm/src/runtime/vm/opcodes/call_ops.h               |   7 +
+ vm/src/runtime/vm/vm_exec.cpp                      |   2 +
+ vm/src/runtime/vm/vm_fibers.h                      |   4 +
+ 30 files changed, 1535 insertions(+), 26 deletions(-)</code></pre>
+<p>Where the logic lives: 802 lines of Caldril in std (capture 519, binding client 65, Port 160, Fib 58), about 370 lines of compiler (252 of them the rewrite), about 250 lines of VM.
+The generated-cells prototype put its mechanism in about 160 lines of <code>MirCompiler.cs</code> plus type-checker and emitter changes; here the MIR lowering changed by 22 lines (the await drain hook and a reference reclassification).</p>
+<p>Compiler changes other than the rewrite:</p>
+<ul>
+<li><code>HirExpression.Await.Drain</code>, typed in <code>TypeAwait</code>, lowered at the top of the poll block.</li>
+<li><code>CallResolver</code>: an argument for a parameter whose type parameter the receiver or an explicit type argument already closed, differing only by nullability (<code>Point</code> for <code>T = Point?</code>, or <code>null</code>), is no longer an inference conflict; it crosses the generic ABI reclassified.
+Gated on <code>RILL_CELL_PORT != 0</code>.</li>
+<li><code>BodyTyping</code>: a struct-typed shared binding is refused at its declaration.</li>
+</ul>
+</section>
+<section id="9VY6PEXRHX" data-kind="section">
+<h2>Probes</h2>
+<p>Harness results: <code>harness/results-port-on.jsonl</code>, <code>results-port-off.jsonl</code>, <code>results-port-on-vmcopy.jsonl</code> (mechanism on with the VM copy left at its default), logs <code>logs-port-*.txt</code>.
+<code>results.jsonl</code> was restored from <code>results-before-port.jsonl</code>.
+<code>port/compare.py A.jsonl B.jsonl ...</code> prints them side by side.</p>
+<table>
+<thead>
+<tr><th>Set</th><th>on</th><th>off (<code>RILL_CELL_PORT=0</code>)</th><th>earlier <code>copy-off</code></th></tr>
+</thead>
+<tbody>
+<tr><td>All 82 probes</td><td>65 equivalent, 9 refused, 4 diverge, 4 crash</td><td>55, 10, 3, 14</td><td>55, 10, 3, 12 (80 probes)</td></tr>
+<tr><td>34 task-boundary</td><td>26 equivalent</td><td>17</td><td>17 of 32</td></tr>
+<tr><td>48 synchronous</td><td>39 equivalent</td><td>38</td><td>38</td></tr>
+</tbody>
+</table>
+<p>Off is identical to the earlier <code>copy-off</code> on the 80 common probes, output for output.
+With the VM copy left on, only <code>b03</code> changes (the VM copy carries its fallback cell).</p>
+<section id="DMGAJA27EA" data-kind="section">
+<h3>Task-boundary probes</h3>
+<p>Earlier modes are the VM copy prototype (<code>join</code>, <code>yield</code>, <code>y+r</code> = yield+resume).
+"=" means the same output as Node.
+Tier is the value tier of the bindings written from another task.</p>
+<table>
+<thead>
+<tr><th>Probe</th><th>Node</th><th>port on</th><th>off</th><th>join</th><th>yield</th><th>y+r</th><th>Tier</th><th>Class</th></tr>
+</thead>
+<tbody>
+<tr><td>a1-async</td><td><code>13 abb</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>none crosses</td><td></td></tr>
+<tr><td>a2-async-callback</td><td><code>axy</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1 string</td><td></td></tr>
+<tr><td>a3-async-callback-scalar</td><td><code>3 2</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1 number</td><td></td></tr>
+<tr><td>a4-async-callback-reference-read</td><td><code>bc 2</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b01-callback-writes-class-instance</td><td><code>13 4 0 false</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>3</td><td></td></tr>
+<tr><td>b02-callback-writes-array</td><td><code>2,4,6,100, z,n1,n2,n3, 4</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1 and 3</td><td></td></tr>
+<tr><td>b03-callback-writes-closure</td><td><code>11</code></td><td>CrossStoreRef</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>none</td><td>D</td></tr>
+<tr><td>b04-two-bindings</td><td><code>3:&lt;1&gt;&lt;2&gt;</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b05-nested-tasks</td><td><code>o1;i1;i2;o2; 4 3</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b06-closure-in-object</td><td><code>k1k2! 2</code></td><td>=</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b07-object-field-and-closure</td><td><code>11 2</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b08-closures-in-array</td><td><code>13</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b09-caller-in-with-result</td><td><code>11,12,13, 13</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b10-never-awaited-parent-alive</td><td><code>5</code></td><td>=</td><td>=</td><td><code>0</code></td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b11-async-method-this-with-callback</td><td><code>j1;j12; 3 j12 1 3</code></td><td>CrossStoreRef</td><td>CrossStoreRef</td><td>=</td><td>=</td><td>=</td><td>1</td><td>E</td></tr>
+<tr><td>b12-awaited-by-another-task</td><td><code>5 5 1</code></td><td>=</td><td>=</td><td><code>0 5 1</code></td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>b13-two-tasks-two-variables</td><td><code>1 2 2 1</code></td><td>=</td><td>=</td><td><code>1 2 0 0</code></td><td><code>1 2 0 0</code></td><td>=</td><td>1</td><td></td></tr>
+<tr><td>f1-child-throws</td><td><code>7 yes</code></td><td>join trap</td><td>join trap</td><td>join trap</td><td>join trap</td><td>join trap</td><td>1</td><td>E</td></tr>
+<tr><td>f2-await-twice</td><td><code>7 2</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>p01-callback-writes-instance-array (new)</td><td><code>1t1;2t2;3t3; 3 t3</code></td><td>=</td><td>CrossStoreRef</td><td>not run</td><td>not run</td><td>not run</td><td>3</td><td></td></tr>
+<tr><td>p02-callback-writes-cyclic (new)</td><td><code>qaqbqc true true true</code></td><td>=</td><td>CrossStoreRef</td><td>not run</td><td>not run</td><td>not run</td><td>3</td><td></td></tr>
+<tr><td>s01-parent-writes-while-child-suspended</td><td><code>1 1011</code></td><td>=</td><td>=</td><td><code>0 11</code></td><td><code>1 11</code></td><td>=</td><td>1</td><td></td></tr>
+<tr><td>s02-two-children-alternating</td><td><code>303</code></td><td>=</td><td>=</td><td><code>300</code></td><td><code>300</code></td><td>=</td><td>1</td><td></td></tr>
+<tr><td>s03-child-reads-only-parent-writes</td><td><code>107 7</code></td><td>=</td><td>=</td><td><code>101 7</code></td><td><code>101 7</code></td><td>=</td><td>none</td><td></td></tr>
+<tr><td>s04-reference-mutated-after-yield</td><td><code>2 false 3 0</code></td><td><code>1 false 3 0</code></td><td>CrossStoreRef</td><td><code>0 true 3 0</code></td><td><code>1 false 3 0</code></td><td><code>1 false 3 0</code></td><td>3</td><td>E</td></tr>
+<tr><td>s05-nested-chain-with-yields</td><td><code>111 1111</code></td><td>=</td><td>=</td><td>=</td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>s06-growing-array-across-yields</td><td><code>true 0,1,2,3,</code></td><td>=</td><td>CrossStoreRef</td><td><code>false …</code></td><td>=</td><td>=</td><td>3</td><td></td></tr>
+<tr><td>t1-call-then-write-then-await</td><td><code>3 100</code></td><td><code>0 103</code></td><td><code>0 103</code></td><td><code>0 3</code></td><td><code>0 3</code></td><td><code>0 103</code></td><td>1</td><td>E</td></tr>
+<tr><td>t2-two-children</td><td><code>1002010020</code></td><td>=</td><td>=</td><td><code>2020</code></td><td><code>2020</code></td><td>=</td><td>1</td><td></td></tr>
+<tr><td>t3-never-awaited</td><td><code>5</code></td><td><code>0</code> then trap</td><td>same</td><td>same</td><td>same</td><td>same</td><td>1</td><td>E</td></tr>
+<tr><td>t4-parent-reads-while-child-suspended</td><td><code>1 11</code></td><td>=</td><td>=</td><td><code>0 11</code></td><td>=</td><td>=</td><td>1</td><td></td></tr>
+<tr><td>t5-promise-all</td><td><code>3 2</code></td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td></td><td>refused</td></tr>
+<tr><td>t6-both-call</td><td><code>101 1102</code></td><td><code>100 1102</code></td><td><code>100 1102</code></td><td><code>100 1002</code></td><td><code>100 1002</code></td><td><code>100 1102</code></td><td>1</td><td>E</td></tr>
+<tr><td>t7-closure-outlives-child</td><td><code>11</code></td><td>=</td><td>=</td><td>CrossStoreRef</td><td>CrossStoreRef</td><td>CrossStoreRef</td><td>1</td><td></td></tr>
+</tbody>
+</table>
+<p>Classification of the 8 differences with the mechanism on:</p>
+<table>
+<thead>
+<tr><th>Probe</th><th>Class</th><th>Cause and defined Caldril result</th></tr>
+</thead>
+<tbody>
+<tr><td>b03</td><td>D, prototype limit</td><td>The binding has a function type, which cannot close a template argument (<code>CMP-GENERICS-004</code>). The compiler prints a note and keeps a generated cell, which is not synchronised; the callee's write of a closure it built is then refused by the existing write barrier. Defined: <code>CrossStoreRef</code>.</td></tr>
+<tr><td>b11</td><td>E</td><td>Not a binding. An async method assigns a string it built to a field of <code>this</code>, an object of its caller. The mechanism covers bindings, not object fields. The VM copy modes covered it with object write-back.</td></tr>
+<tr><td>f1</td><td>E</td><td>A child fault is not catchable at the await (<code>LANG-ASYNC-008</code>).</td></tr>
+<tr><td>s04</td><td>E</td><td>Final values agree. <code>mid</code> is <code>1</code> not <code>2</code> because a Caldril <code>await</code> takes more scheduler turns than a JavaScript one.</td></tr>
+<tr><td>t1, t6</td><td>E</td><td>Lazy start: the callee has not run when the caller first reads. Same output as with the mechanism off.</td></tr>
+<tr><td>t3</td><td>E</td><td>The parent's store dies while the task is pending; the worker traps <code>InvalidHandle</code>.</td></tr>
+<tr><td>t5</td><td>refused</td><td><code>Promise.all</code> is not in the subset.</td></tr>
+</tbody>
+</table>
+<p>No difference is classified (P).
+Two behaviours do follow from the principle and are not hit by a probe:</p>
+<ul>
+<li>A write from a non-owner costs scheduler turns (the round trip).
+<code>harness/manual/x3-fiber-faults-unjoined</code> prints <code>11</code> where direct writes printed <code>111</code>: the fiber's second write is still in flight when the parent reads.</li>
+<li>An owner parked in <code>Fib.join</code> or <code>Task.get</code> does not serve.
+<code>harness/manual/x2-fiber-cancelled</code> then ends with the writer's <code>ServiceFailed</code> instead of <code>111</code>.</li>
+</ul>
+</section>
+<section id="131VBQFNYK" data-kind="section">
+<h3>Caldril-source cases with the study switch (<code>harness/manual/</code>, <code>RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1</code>)</h3>
+<table>
+<thead>
+<tr><th>Case</th><th>port off</th><th>port on</th></tr>
+</thead>
+<tbody>
+<tr><td>r1-let-mut</td><td><code>2 22 22</code></td><td>same</td></tr>
+<tr><td>r2-struct</td><td>refused (struct)</td><td>refused: "cannot have a struct type (Std.Capture&lt;T&gt; limit)"</td></tr>
+<tr><td>r3-defer-try</td><td><code>7 1107 1107 1108</code></td><td>same</td></tr>
+<tr><td>r4-generic</td><td>refused (type parameter)</td><td><code>2</code>: accepted</td></tr>
+<tr><td>r5-wide</td><td><code>5 3 1</code></td><td>same</td></tr>
+<tr><td>x1-fiber-join-twice-and-unjoined</td><td><code>42 42 7 2</code></td><td>same</td></tr>
+<tr><td>x2-fiber-cancelled</td><td><code>11 111</code></td><td><code>11</code>, then join trap from the writer's <code>ServiceFailed</code></td></tr>
+<tr><td>x3-fiber-faults-unjoined</td><td><code>111</code></td><td><code>11</code></td></tr>
+<tr><td>i2-isolate-let-mut (new)</td><td>not applicable</td><td><code>42 42 axy 1 ax</code>, <code>cycle kept</code>, served <code>12</code>; same under WASM</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="YFRKGWZY5M" data-kind="section">
+<h2>What each type does</h2>
+<table>
+<thead>
+<tr><th>Binding type</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>number, boolean, string, <code>i32</code>, <code>i64</code>, <code>array&lt;u8&gt;</code></td><td>tier 1, <code>ServiceWire</code> fields</td></tr>
+<tr><td>class instance, array, tuple, nullable class, structures with sharing or cycles</td><td>tier 3. A copy crosses with its shape intact; identity does not. Objects the owner already had are copied again when a value that reaches them is sent back</td></tr>
+<tr><td>closure value inside a transferred graph</td><td>the transfer copies the closure and its environment. A <code>Capture</code> inside it arrives as a copy that still names the original owner and id; see Limits</td></tr>
+<tr><td>function type, union type, nullable scalar (<code>number | null</code>)</td><td>the class cannot be instantiated. Where the declaration's syntax shows it, the compiler prints <code>note [...]: shared binding 'x' cannot use Std.Capture&lt;T&gt; (reason); it keeps a compiler-generated cell, which is not synchronised across tasks</code> and keeps the cell. A write from another task is then the earlier behaviour: a scalar is written directly, a reference traps <code>CrossStoreRef</code></td></tr>
+<tr><td>the same types where only inference shows them</td><td>compile-time error <code>RILL0419</code> (outside the template envelope) at the declaration</td></tr>
+<tr><td>struct</td><td>compile-time error at the declaration</td></tr>
+<tr><td>loop-head <code>let</code> that is fresh per iteration</td><td>keeps a generated cell (the class has no per-iteration copy)</td></tr>
+<tr><td>host object</td><td><code>@transfer_encode</code> traps <code>InvalidTransfer</code>; the owner is not involved</td></tr>
+</tbody>
+</table>
+</section>
+<section id="WV34DD36QX" data-kind="section">
+<h2>Faults and lifetime</h2>
+<table>
+<thead>
+<tr><th>Situation</th><th>What happens</th></tr>
+</thead>
+<tbody>
+<tr><td>Owner has never drained (no mailbox)</td><td><code>ServiceFailed</code> at once: "its owner is not serving requests"</td></tr>
+<tr><td>Owner's mailbox closed (<code>Bindings.retire</code>) or full</td><td>send returns false; <code>busy</code>; <code>ServiceFailed</code></td></tr>
+<tr><td>Owner task finished or faulted, same isolate, <code>Capture</code> still reachable</td><td><code>@fiber_status</code> shows it stopped; <code>cancelled</code>; <code>ServiceFailed</code>. Reads return the holder's copy</td></tr>
+<tr><td>Owner task finished, <code>Capture</code> in its dead store</td><td><code>InvalidHandle</code> at the first touch (<code>VM-STORE-006</code>), as before the mechanism</td></tr>
+<tr><td>Owner alive, never drains</td><td><code>deadlineExceeded</code> after 1,000,000 turns of the writer; <code>ServiceFailed</code>; the run ends (<code>h8</code>)</td></tr>
+<tr><td>Wrong type, unknown id, unreadable request</td><td><code>typeMismatch</code>, <code>unknownBinding</code>, <code>badRequest</code>; the owner's value is unchanged and the owner does not trap</td></tr>
+<tr><td>Writer faults part-way</td><td>earlier writes stay applied: each was applied when it was answered (<code>h7</code>)</td></tr>
+<tr><td>Writer cancelled while waiting</td><td>not tested. The wait yields each turn, so the VM's cancellation check at yield applies; nothing in the class looks at a cancel token</td></tr>
+<tr><td>Owner in another isolate has stopped</td><td>not detected; the writer ends with <code>deadlineExceeded</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="SK4736085C" data-kind="section">
+<h2>Work the Port tooling needs</h2>
+<p>Intrinsics added (ids 164-170; prelude, <code>IntrinsicCatalog.cs</code>, <code>IntrinsicLifecycle.json</code>, <code>intrinsic_abi.h</code>, <code>call_ops.h</code>).
+None is specific to bindings.</p>
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>What Caldril could not express</th><th>Handler</th><th>Replaceable by Caldril later?</th></tr>
+</thead>
+<tbody>
+<tr><td><code>@fiber_local_get() -&gt; object</code>, <code>@fiber_local_set(object)</code></td><td>a place for per-task state. A root-store table cannot reference an object in a task's store</td><td>20 lines, plus one GC root</td><td>No; it is a VM facility. A per-task mailbox delivered by the VM would remove the need</td></tr>
+<tr><td><code>@fiber_status(i32) -&gt; i32</code></td><td>whether a task can still run, so a waiter is released when the owner stops</td><td>22 lines</td><td>No</td></tr>
+<tr><td><code>@isolate_current_id() -&gt; i32</code></td><td>telling the owner's isolate from one that holds a copy</td><td>8 lines</td><td>No</td></tr>
+<tr><td><code>@mailbox_pending(Cap&lt;Mailbox&gt;) -&gt; i32</code></td><td>whether requests are still queued for the owner</td><td>17 lines</td><td>Yes, if reads became requests; then every non-owner read costs a round trip</td></tr>
+<tr><td><code>@transfer_encode(object) -&gt; array&lt;u8&gt;</code>, <code>@transfer_decode(array&lt;u8&gt;) -&gt; object</code></td><td>a typed object graph as a message payload</td><td>40 lines of handlers, 105 lines in <code>bootstrap_transfer.*</code></td><td>No</td></tr>
+</tbody>
+</table>
+<p>Changes to the transfer code (<code>bootstrap_transfer.cpp</code>): a value envelope (header flag 1) whose root is any reference or null, with no entry closure and no argument bytes; the decoder takes a destination store and allocates there.
+Capabilities inside a value are still re-minted without receive and close, and still need delegate.
+Type ids are raw runtime ids, so both sides must run the same loaded program.
+A production version should write this generalisation into <code>VM-ISO-002</code> and the <code>VM-PORT</code> clauses, give the decoder an expected root type instead of leaving the check to <code>@type_test</code> afterwards, and let a mailbox message carry the graph without a second copy through an <code>array&lt;u8&gt;</code>.</p>
+<p>Existing defect found and fixed: <code>@cast&lt;f64&gt;</code> and <code>@cast&lt;i64&gt;</code> of a boxed value returned only the low 32 bits (<code>box_intrinsics.h</code>).
+Generic code that unboxes through <code>@cast&lt;T&gt;</code> needs the whole cell.</p>
+<p>Added to std, general:</p>
+<table>
+<thead>
+<tr><th>Piece</th><th>Missing before</th><th>Added</th><th>Production</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Port.request(cap, op, bytes, deadline) -&gt; result</code></td><td>request/response over mailboxes with service outcomes</td><td>polling rendezvous, request ids, <code>busy</code> on a failed send, a per-task waiting hook</td><td>VM correlation and admission as for <code>@service_request</code>; a real deadline. The deadline here counts scheduler turns because <code>@time_sleep_ms</code> needs a clock grant in this tree (<code>SleepNeedsNoClockGrant</code> is one of the 16 baseline failures)</td></tr>
+<tr><td><code>Port.serve</code>, <code>Port.serveNext</code>, <code>Port.answer</code>, <code>Port.tryReceiveMessage</code></td><td>a serving loop that answers on the delegated capability</td><td>as named</td><td>dispatch by contract; a handler fault should become an outcome</td></tr>
+<tr><td><code>Port.pending</code></td><td>queue length</td><td>wraps the intrinsic</td><td></td></tr>
+<tr><td><code>Fib.current</code>, <code>Fib.status</code>, <code>Fib.state</code>, <code>Iso.current</code>, idle hook in <code>Fib.yield</code></td><td>task identity and per-task state</td><td>as named</td><td></td></tr>
+<tr><td>Client generation</td><td><code>Caldril.ServiceGen</code> emits clients for host services only</td><td>the generated file is edited in three places: <code>Cap&lt;Mailbox&gt;</code>, <code>Port.request</code>, no <code>@service_bind</code></td><td>a generator option for a Caldril-served service</td></tr>
+</tbody>
+</table>
+<p>Not done: reclaiming authority entries (none are leaked per request, but a task's two mailboxes stay until <code>retire</code> or isolate exit); closing a task's mailboxes automatically when its fiber stops.</p>
+<p><code>@service_request</code> addressing a Caldril-served service would need: a capability kind whose target is a Caldril task's endpoint instead of a host service kind; the VM queueing the request on that endpoint with its existing correlation, in-flight budget and bounded queue (<code>isolate/budget.*</code>, <code>VM-CAP-006</code>); an intrinsic for the server to take a request and complete it; and <code>@service_bind</code> checking the contract id and version against what the serving task registered.
+With that, the binding client would be the generated file unedited, and binding with the id/version check is worthwhile because a compiled module and the std that serves it can be of different versions.</p>
+</section>
+<section id="VKGHT2TQB6" data-kind="section">
+<h2>Path to production</h2>
+<p>The owner's plan: capture stays the compiler-generated cell; synchronisation is delivered by the VM as a service.
+The class is the reference for the second part.</p>
+<ul>
+<li><strong>Storage, maps onto the generated-cells lowering unchanged.</strong>
+<code>Capture&lt;T&gt;.value</code> and the owner branch of <code>get</code> and <code>set</code>: 8 lines.
+That is field 0 of the generated cell and the <code>TrySymbolPlace</code> lowering of <code>cells-results.md</code>.
+The cell needs two more things from the class: the owner link (isolate id, fiber id, capability) and the binding id.</li>
+<li><strong>The service the VM would deliver.</strong>
+Operations <code>update(binding, value)</code>, <code>read(binding)</code>, <code>sync()</code>; errors <code>unknownBinding</code>, <code>typeMismatch</code>, <code>bindingGone</code>, <code>badRequest</code>; outcomes <code>busy</code>, <code>cancelled</code>, <code>deadlineExceeded</code>; value field <code>[kind][ServiceWire scalar or transfer graph]</code>.
+Authority: a send-only, delegable capability naming the owner's endpoint, receive and close kept by the owner.
+Budgets: one bounded queue per owning task; at most one request in flight per writer.
+The apply runs on the owner's fiber, in the owner's store, at its drain points, so the owner is still the only writer of its cell.</li>
+<li><strong>What the compiler would emit against it.</strong>
+In a closure body, per access to a captured cell: the owner test, then either the direct field access or one service request.
+In the await poll loop: the drain.
+Per cell: its type's apply and read entries (here two closures; in the VM, the cell's layout is enough).</li>
+<li><strong>What exists in the class only because the VM does not deliver the service.</strong>
+The mailbox pair and <code>Port.request</code>/<code>Port.serve</code>; the fiber-local <code>BindingHost</code> and its registry of closures; the polling wait, its turn budget and the <code>@fiber_status</code> check; <code>@mailbox_pending</code> and <code>sync</code>; <code>Bindings.open</code> before an isolate spawn; <code>Bindings.joinIsolate</code>; the <code>object</code> boxing of every value sent.</li>
+</ul>
+</section>
+<section id="FH878Y08TG" data-kind="section">
+<h2>Limits</h2>
+<ul>
+<li>Lost atomicity across tasks.
+A read-modify-write by a non-owner is a read and a request.
+A reader waits for requests already queued, which fixes the two-writer case, but a callback that reads two bindings can be suspended at the second read.
+The owner's own read-modify-write is not ordered against an update already in flight.</li>
+<li>Copies of a <code>Capture</code>.
+When a closure that captured a binding crosses as a value (tier 3) or is promoted with a task result, its <code>Capture</code> is copied.
+The copy keeps the owner and id, so writes still reach the original, but the owner reading through such a copy reads the copy's value.
+<code>h9</code> relies on the promoted copy for reads after the owner has finished.</li>
+<li>Tier 2 (compiler-generated sequential codecs for records and lists) is not built.
+Class instances and arrays use the transfer encoding instead, which needs no codec and has no nesting limit.</li>
+<li>The registry never forgets a binding; a long-lived task that creates bindings in a loop grows it.</li>
+<li>The await drain is emitted per module.
+A task that owns bindings but awaits in a module with none does not drain there.</li>
+<li>A <code>FiberState</code> or <code>Capture</code> created inside a <code>with</code> store dies with it.</li>
+<li>A cross-isolate writer polls with yields, so it spins while it waits.</li>
+<li><code>Fib.join</code>, <code>Task.get</code> and <code>Port.receive</code> are not drain points.</li>
+<li>The fallback for types outside the template envelope leaves those bindings unsynchronised.
+The alternative the brief names, stamping a per-type specialisation of the class, was not attempted.</li>
+<li><code>RILL_CELL_PORT</code> is read by the compiler only; the std always contains the class.</li>
+</ul>
+</section>
+<section id="QZT2BHSSQY" data-kind="section">
+<h2>Tests</h2>
+<ul>
+<li>Compiler: <code>logs/compiler-tests-port.log</code>.
+2165 tests, 16 failures matching the baseline.
+Two tests added (<code>CaptureStudyPortTests</code>).
+Five pins were updated because intrinsics and std files were added: intrinsic count 128 -&gt; 135 and last id 163 -&gt; 170 (two files), the std manifest file list, and the std contract counts (types 52 -&gt; 60, callables 359 -&gt; 418, template roots 37 -&gt; 52).</li>
+<li>VM: <code>logs/vm-tests-port.log</code>.
+Native 465/465, portable 32/32, CTest 8/8.
+No VM test was added for the new intrinsics; they are exercised by the hand-written programs and probes on both VMs.</li>
+</ul>
+</section>
+</article>

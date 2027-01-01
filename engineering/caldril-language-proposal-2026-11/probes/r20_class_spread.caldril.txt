@@ -1,0 +1,2 @@
+class Cfg { mut w: i32 = 1; mut h: i32 = 2; }
+fn main() -> i32 { let a: Cfg = { w = 5 }; let b = { ...a, h = 9 }; return b.w + b.h; }

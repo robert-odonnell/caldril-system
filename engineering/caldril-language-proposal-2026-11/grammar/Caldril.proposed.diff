@@ -1,0 +1,247 @@
+--- Caldril.ebnf	2026-11-29 00:29:38.894736807 +0000
++++ Caldril.proposed.ebnf	2026-11-29 02:33:25.610134919 +0000
+@@ -86,6 +86,12 @@
+     "mut": Mut;
+   }
+ 
++  // PROPOSED: `base` names the base class in a constructor's base initializer.
++  ContextualBase @soft($Identifier)
++  {
++    "base": BaseKw;
++  }
++
+   // Active contextual cast/alias markers, each a keyword only before a
+   // type/name.
+   ContextualCast @soft($Identifier)
+@@ -197,6 +203,7 @@
+     "&=": AmpersandEqual;
+     "||": OrOr;
+     "??": QuestionQuestion;
++    "??=": QuestionQuestionEqual;
+     "|=": PipeEqual;
+     "^=": CaretEqual;
+   }
+@@ -219,7 +226,9 @@
+       $EndOfInput
+     ;
+ 
+-  UsingDecl = "using", DirectiveQualifiedIdent, ";" ;
++  UsingDecl = "using", [ UsingAlias ], DirectiveQualifiedIdent, ";" ;
++  // PROPOSED: `using Path = Std.NodePath;` names a namespace.
++  UsingAlias @guard { @sequence($Identifier, "=") } = $Identifier, "=" ;
+   NamespaceDecl = "namespace", DirectiveQualifiedIdent, ";" ;
+   DirectiveQualifiedIdent
+     = $Identifier, { ".", $Identifier }@loop
+@@ -227,7 +236,7 @@
+ 
+   TopLevelDecl @recover(
+       ";", "}",
+-      "export", "intrinsic", "async", "fn", "token", "error", "type", "const",
++      "export", "intrinsic", "async", "fn", "token", "error", "type", "const", "let",
+       "class", "struct", "record", "interface", "enum")
+     = [ "export" ], Declaration
+     ;
+@@ -247,6 +256,7 @@
+     | "record", RecordBody
+     | "type", TypeAliasBody
+     | "const", ConstantBody
++    | "let", ModuleVariableBody
+     | "async", "fn", FuncBody
+     | "enum", EnumBody
+     | "token", TokenBody
+@@ -301,6 +311,9 @@
+   // Module constants. The annotation keeps the exported type explicit.
+   ConstantBody = $Identifier, ":", Type, "=", Expr, ";" ;
+ 
++  // PROPOSED: per-isolate module state, `let mut hits: i32 = 0;`.
++  ModuleVariableBody = MutModifier, $Identifier, ":", Type, "=", Expr, ";" ;
++
+   // Named callables are fully annotated. Generic parameters remain declaration-only.
+   FuncBody
+     = $Identifier, [ GenericParams ], "(", [ DeclaredParamList ], ")", "->", Type, Block
+@@ -310,7 +323,10 @@
+     = $Identifier, [ GenericParams ], "(", [ DeclaredParamList ], ")", "->", Type, ";"
+     ;
+ 
+-  GenericParams = "<", $Identifier, { ",", $Identifier }@loop, ">" ;
++  // PROPOSED: a parameter may state what its arguments must be.
++  GenericParams @split(angle) = "<", GenericParam, { ",", GenericParam }@loop, ">" ;
++  GenericParam = $Identifier, [ ":", Constraint ] ;
++  Constraint = NamedType, { "&", NamedType }@loop ;
+ 
+   DeclaredParamList @recover(",", ")")
+     = DeclaredParam, { ",", DeclaredParam }@loop
+@@ -321,7 +337,7 @@
+ 
+   // `mut` modifies only a name or a tuple pattern that follows it; anywhere
+   // else it is itself a name.
+-  MutModifier @guard { @sequence("mut", $Identifier) || @sequence("mut", "[") } = "mut" ;
++  MutModifier @guard { @sequence("mut", $Identifier) || @sequence("mut", "[") || @sequence("mut", "{") } = "mut" ;
+ 
+   // Active: one non-generic base plus zero or more implemented interfaces.
+   ClassBody
+@@ -331,7 +347,7 @@
+       "{", { ClassMember }@loop, "}"
+     ;
+ 
+-  BaseType = QualifiedIdent ;
++  BaseType = NamedType ;
+ 
+   // Modifier slots are canonical and non-repeating. Combination legality remains semantic.
+   ClassMember
+@@ -341,13 +357,14 @@
+ 
+   ClassBehaviorDecl
+     = [ "public" ],
+-      ( "static", ( "const", ClassStaticConstantRest | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest )
++      ( "static", ( "const", ClassStaticConstantRest | MutModifier, ClassStaticVariableRest | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest )
+       | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest
+       | "constructor", ConstructorRest
+       )
+     ;
+ 
+   ClassStaticConstantRest = $Identifier, ":", Type, "=", Expr, ";" ;
++  ClassStaticVariableRest = $Identifier, ":", Type, "=", Expr, ";" ;
+ 
+   MethodDispatchModifier = "virtual" | "override" ;
+ 
+@@ -356,8 +373,10 @@
+     ;
+ 
+   ConstructorRest
+-    = "(", [ DeclaredParamList ], ")", Block
++    = "(", [ DeclaredParamList ], ")", [ BaseInitializer ], Block
+     ;
++  // PROPOSED: `constructor(n: i32) : base(n) { }`.
++  BaseInitializer = ":", "base", "(", [ ArgList ], ")" ;
+ 
+   // Class storage has three non-overlapping forms. A field may be named `mut`,
+   // which two tokens tell from the modifier.
+@@ -377,7 +396,7 @@
+   StructField = $Identifier, ":", Type ;
+ 
+   RecordBody
+-    = $Identifier, "(", [ RecordFieldList ], ")", ";"
++    = $Identifier, [ GenericParams ], "(", [ RecordFieldList ], ")", ";"
+     ;
+ 
+   RecordFieldList
+@@ -386,7 +405,8 @@
+   RecordField = $Identifier, ":", Type ;
+ 
+   InterfaceBody
+-    = $Identifier, [ GenericParams ], "{", { InterfaceMethodDecl }@loop, "}"
++    = $Identifier, [ GenericParams ], [ ":", Type, { ",", Type }@loop ],
++      "{", { InterfaceMethodDecl }@loop, "}"
+     ;
+ 
+   // A sealed native interface: only the host implements it, and
+@@ -425,7 +445,7 @@
+     = $Identifier, [ GenericParams ], "(", [ DeclaredParamList ], ")", "->", Type, ";"
+     ;
+ 
+-  TypeAliasBody = $Identifier, "=", Type, ";" ;
++  TypeAliasBody = $Identifier, [ GenericParams ], "=", Type, ";" ;
+   TokenBody = $Identifier, ":", "Token", "<", Type, ">", ";" ;
+   // A module's own error code, with the class its throws carry, if any
+   // (LANG-TRAP-009): `error ParseFailed(ParseError);`.
+@@ -478,28 +498,36 @@
+     | "continue", ";"
+     | IfStmt
+     | "while", "(", Expr, ")", Body
+-    | "foreach", "(", $Identifier, "in", Expr, ")", Body
++    | "foreach", "(", Pattern, "in", Expr, ")", Body
+     | ForStmt
+     | SwitchStmt
+     | TryStmt
+     | "throw", [ QualifiedIdent, [ "(", Expr, ")" ] ], ";"
+     | DeferStmt
+     | WithStmt
++    | LocalFuncDecl
+     | ExprStmt
+     ;
+ 
++  // PROPOSED: a function declared in a block; `fn (` is still a lambda.
++  LocalFuncDecl @guard { @sequence("fn", $Identifier) } = "fn", FuncBody ;
++
+   // A statement that starts with `{` is a block, never a record literal.
+   ExprStmt @guard { !@any("{") } = Expr, ";" ;
+ 
+   // Active variable heads: inferred/typed let, mutable let, and const. A
+   // let or const may bind a fixed tuple's elements by position.
+   VariableHead
+-    = "let", [ MutModifier ], ( $Identifier | TuplePattern ), [ ":", Type ]
+-    | "const", ( $Identifier | TuplePattern ), [ ":", Type ]
++    = "let", ( "ref", MutModifier, $Identifier | [ MutModifier ], Pattern ), [ ":", Type ]
++    | "const", Pattern, [ ":", Type ]
+     | "token", $Identifier, [ ":", Type ]
+     ;
+ 
+-  TuplePattern = "[", $Identifier, { ",", $Identifier }@loop, "]" ;
++  // PROPOSED: patterns nest, and a record pattern mirrors a record literal.
++  Pattern = $Identifier | TuplePattern | RecordPattern ;
++  TuplePattern = "[", Pattern, { ",", Pattern }@loop, "]" ;
++  RecordPattern = "{", FieldPattern, { ",", FieldPattern }@loop, [ "," ], "}" ;
++  FieldPattern = $Identifier, [ "=", Pattern ] ;
+ 
+   // Guarded so that `token x` declares wherever an expression could also
+   // start with the name `token`.
+@@ -534,7 +562,7 @@
+     ;
+ 
+   SwitchLabel
+-    = "case", Expr, ":"
++    = "case", ( "is", Type | Expr ), ":"
+     | "default", ":"
+     ;
+ 
+@@ -565,7 +593,7 @@
+ @op Expr
+ {
+   // Active assignment and compound assignment, all right-associative.
+-  @right 10: "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=";
++  @right 10: "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "??=";
+ 
+   // `c ? a : b`; its last result is a whole expression, so a conditional
+   // nests to the right.
+@@ -606,6 +634,13 @@
+     @split(angle, @any("<") && @try(TypeArgs, "("))
+   };
+ 
++  // PROPOSED: `id<i32>` not followed by a call names one instantiation as a
++  // value. It commits only before a token no operand can begin with.
++  @suffix 120: TypeArgsValueSuffix @virtual @guard @limit(64)
++  {
++    @split(angle, @any("<") && @try(TypeArgs, ( ")" | "]" | "}" | "," | ";" | ":" )))
++  };
++
+   Atom @atom @recover(",", ")", ";", ":", "]", "}")
+     = $StringLiteral
+     | $FloatLiteral
+@@ -630,7 +665,8 @@
+   InterpolatedString
+     = $InterpolatedHead, Expr, { $InterpolatedMiddle, Expr }@loop, $InterpolatedTail
+     ;
+-  ArrayElementList = Expr, { ",", Expr }@loop, [ "," ] ;
++  ArrayElementList = ArrayElement, { ",", ArrayElement }@loop, [ "," ] ;
++  ArrayElement = [ "..." ], Expr ;
+   // `new` constructs where a type name follows it, and is a name otherwise.
+   NewExpr @guard { @sequence("new", $Identifier) }
+     = "new", NamedType, "(", [ ArgList ], ")", [ ObjectInitializer ]
+@@ -643,7 +679,7 @@
+   LambdaParamList @recover(",", ")")
+     = LambdaParam, { ",", LambdaParam }@loop
+     ;
+-  LambdaParam @recover(",", ")") = $Identifier, [ ":", Type ] ;
++  LambdaParam @recover(",", ")") = [ "ref", [ MutModifier ] ], $Identifier, [ ":", Type ] ;
+ 
+   MemberSuffix = ".", $Identifier ;
+   OptionalSuffix = "?.", ( $Identifier | "[", Expr, "]" | "(", [ ArgList ], ")" ) ;
+@@ -652,6 +688,7 @@
+   IndexSuffix = "[", Expr, "]" ;
+   ObjectInitializer = "{", [ FieldInit, { ",", FieldInit }@loop ], "}" ;
+   TypeArgsCallSuffix = TypeArgs, "(", [ ArgList ], ")" ;
++  TypeArgsValueSuffix = TypeArgs ;
+ 
+   IsTypeSuffix = "is", Type ;
+   AsTypeSuffix = "as", Type ;

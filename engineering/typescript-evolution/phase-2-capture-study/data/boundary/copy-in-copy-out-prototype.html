@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Copy-in / copy-out of generated cells at the task boundary: results</title>
+<article id="E53Z7437A6" data-kind="log">
+<h1>Copy-in / copy-out of generated cells at the task boundary: results</h1>
+<blockquote>
+<p><strong>Superseded.</strong>
+A design tried during the capture study and not adopted.
+See the study's <a href="../../README.html#NN68XT0GVN">Outcome</a> for what replaced it.</p>
+</blockquote>
+<p>Branch <code>capture-study-proto</code> (local, not pushed) in <code>capture-study/caldril-proto</code>, commits <code>b12c3a6</code>, <code>ea21bfe</code>, <code>54c529a</code>, <code>71087b6</code> on top of <code>7b70306</code>.
+Toolchain to use: <strong><code>capture-study/bin-dev2</code></strong> (<code>caldril-compile</code> wrapper, <code>caldril-run</code> and <code>libcaldril_host.so</code> from <code>vm/out/build/linux-gcc/Release</code>, <code>wasm</code> -&gt; <code>caldril-proto/bin/wasm-dev2</code>, <code>std</code> -&gt; the packaged std, which did not need recompiling).
+<code>bin-dev/</code> is untouched and still works with the old VM.</p>
+<section id="WPGZWF8DJP" data-kind="section">
+<h2>Summary</h2>
+<ul>
+<li>The mechanism works end to end, natively and under WASM, with identical output on both in every probe and every mode (280 pinned results, 0 mismatches).</li>
+<li><code>a2</code> (callback inside an async callee assigns a string it built to the caller's variable) prints <code>axy</code>; before it trapped <code>CrossStoreRef</code>.
+The same holds for a class instance, arrays, a closure the callback built, two bindings, a closure held in an object, an async method whose <code>this</code> holds a callback, and a callback passed through two async calls.</li>
+<li>Three modes run from one build: <code>RILL_CELL_SYNC=join</code> (default), <code>yield</code>, <code>yield+resume</code>.
+<code>RILL_CELL_COPY=0</code> turns the mechanism off.</li>
+<li>Of the 32 task-boundary probes: 16 agree with Node in <code>join</code>, 20 in <code>yield</code>, 25 in <code>yield+resume</code>, 17 with the mechanism off.
+Every difference is classified below.
+I count 0 prototype defects among the probe differences in <code>join</code> and <code>yield+resume</code>; the limits I know of that no probe hits are listed under "Limits".</li>
+<li>No regression: the 37 probes that agreed before still agree in all four configurations.</li>
+<li>VM tests: native 465 pass (454 baseline + 11 new), portable 32 pass, CTest 8/8.
+One existing test was changed because it pinned layout kind 4 as invalid.</li>
+<li>Compiler tests: 2163 run, 16 fail, the same 16 names as the baseline list.</li>
+<li>Transport: mailboxes were <strong>not</strong> used.
+The update list is kept in the fiber record.
+A mailbox carries only bytes and would need a codec for arbitrary values.</li>
+<li>Timing was dropped on the owner's instruction.
+Costs are given as counts read from the VM's counters.</li>
+</ul>
+</section>
+<section id="8XH247VBH0" data-kind="section">
+<h2>Design as built</h2>
+<section id="4QGWTG9P2V" data-kind="section">
+<h3>Recognising a cell</h3>
+<p>One new value of the CLASSES layout kind byte: <code>4</code> = heap object that is a generated capture cell (beside <code>3</code> = record).
+The emitter sets <code>ModuleTypeLayout.IsCell</code> on each cell layout; the VM reader sets <code>RmodModuleTypeLayout.isCell</code>; the loader projects it to <code>VmClassLayout.isCell</code> and sets <code>LoadedProgram.hasCellClasses</code>.
+Type names are not available at run time (only field names, for the debugger), so a name prefix was not an option.
+<code>RILL_CELL_MARK=0</code> at compile time leaves cells unmarked.</p>
+</section>
+<section id="QYMGR56XJ5" data-kind="section">
+<h3>Copy-in (at <code>FiberSpawn</code> and <code>FiberSpawnWithCancel</code>, on the spawner's fiber)</h3>
+<p><code>adoptCellsAtSpawn</code> (<code>fiber_intrinsics.h</code>) runs <code>cellCopyIn</code> (<code>memory/cell_boundary.cpp</code>) when the program has at least one cell class and the mode is not off.</p>
+<ol>
+<li>Walk the graph reachable from the worker closure (class layouts, arrays, interface boxes, result carriers, value layouts; strings are leaves), recording reverse edges.
+This is the generic layout walk of isolate transfer, re-implemented leniently.</li>
+<li>Every node that reaches a cell is selected.
+Nothing else is touched.</li>
+<li>The promotion copier, generalised to take a target store and a "which handles to copy" policy, clones exactly the selected nodes into the child's store.
+Its memo keeps aliasing and cycles: one parent cell maps to one child cell per task; shared sub-graphs stay shared.</li>
+<li>The fiber's entry local is the cloned closure.
+Objects that reach no cell stay shared by handle.</li>
+<li>For each cloned cell the fiber record gets a pair (parent cell, child cell, type, snapshots).
+This list is the task's update authority.</li>
+</ol>
+<p>What is cloned on the path: closure environments, class instances, arrays, boxes.
+Ordinary class instances on the path also get a pair and are written back slot by slot (only the slots the child changed), because otherwise an object that merely holds a callback would silently become private to the child (<code>b07</code>, <code>b11</code>).
+<code>RILL_CELL_OBJECTS=0</code> restricts write-back to cells.
+Arrays on the path are cloned but not written back.</p>
+</section>
+<section id="58N09KDASW" data-kind="section">
+<h3>Copy-out and apply</h3>
+<ul>
+<li>At <code>FiberStop::Finished</code>, before the store is torn down (<code>syncFiberCellsAtStop</code>, <code>vm_fibers.cpp</code>), each pair whose child value differs from the last synchronised value yields a typed update.
+Reference values are copied by the promotion copier into <strong>the parent cell's store</strong>, not the root store.
+Objects that store may already reference are kept by handle, so parent-owned objects keep their identity; every clone made at copy-in maps back to its original, so a closure the child built over its cell comes back as a closure over the parent's cell (<code>b03</code>).
+Field types are validated by the copier's existing witness checks.</li>
+<li><code>join</code> mode: the updates wait in the fiber record (GC-rooted through <code>appendFiberIdentities</code>).
+They are applied in <code>FiberJoinHandler</code> when the joiner is the spawner, once (<code>applied</code> flag).
+A spawner that was already parked in the join is woken without re-executing the intrinsic, so in that case the apply happens at the wake, in the scheduler.</li>
+<li>Checks at apply (<code>cellApply</code>): the pair index exists in this task's list, parent handle and type match the recorded pair, the parent cell is alive (handle generation and store), slot count matches, and each reference would pass the write barrier.
+A failing update is dropped and counted; nothing traps.</li>
+<li>Faulted, trapped or hard-cancelled child: the record is discarded, no apply.</li>
+<li>Never joined: nothing is applied in <code>join</code> mode; the pending values are released with the fiber table.</li>
+</ul>
+</section>
+<section id="B8KGT2XA0T" data-kind="section">
+<h3>Modes</h3>
+<ul>
+<li><code>join</code>: as above.</li>
+<li><code>yield</code>: additionally, at every <code>Yielded</code> or <code>Blocked</code> stop of the child the same copy-out runs and is applied immediately by the scheduler.
+A budget slice (<code>Stepped</code>) is not a sync point, so visibility does not depend on the step budget.</li>
+<li><code>yield+resume</code>: as <code>yield</code>; before the child next runs (and before its first run) its cells are refreshed from the parent's cells (<code>refreshFiberCellsBeforeRun</code>).
+A value that reaches cells not seen before goes through copy-in again.</li>
+</ul>
+<p>Where it happens: the three scheduler loops in <code>vm_fibers.cpp</code> call <code>refreshFiberCellsBeforeRun</code> before <code>runFiber</code> and <code>syncFiberCellsAtStop</code> after it.
+The parent is not running at that moment; the VM writes on its behalf.
+The child never holds a parent cell handle.
+Order is fixed by the FIFO scheduler and is the same in the WASM step drive (all probes agree).</p>
+</section>
+<section id="Q5J66WJ6FY" data-kind="section">
+<h3>Other choices</h3>
+<ul>
+<li>Scalars follow the same rule as references.</li>
+<li><code>Task.value</code>/<code>done</code> writes are untouched.</li>
+<li>Native Caldril programs have no cell classes, so <code>hasCellClasses</code> is false and spawn takes one branch more.</li>
+<li>Tasks with no pair carry a null pointer; yield and resume cost one pointer test.</li>
+</ul>
+</section>
+</section>
+<section id="T4S8JHZ5K8" data-kind="section">
+<h2>Files changed (<code>git diff --stat 7b70306</code>)</h2>
+<pre><code> compiler/.../Caldril.Compiler.Emit/RmodV6Emitter.cs        |   7 +-
+ compiler/.../Modules/ModuleRuntimeMetadata.cs           |   4 +-
+ compiler/.../Modules/RmodV6ContractSchema.cs            |   2 +
+ compiler/.../Modules/RmodV6ModuleDecoder.cs             |   4 +-
+ compiler/.../Modules/RmodV6Serializer.cs                |   4 +-
+ vm/CMakeLists.txt                                       |   4 +-
+ vm/src/runtime/vm/intrinsics/fiber_intrinsics.h         |  38 +-
+ vm/src/runtime/vm/memory/cell_boundary.cpp              | 456 ++++
+ vm/src/runtime/vm/memory/cell_boundary.h                | 115 +
+ vm/src/runtime/vm/memory/promotion.cpp                  |  78 +-
+ vm/src/runtime/vm/memory/promotion.h                    |  29 +
+ vm/src/runtime/vm/module_format.cpp                     |   4 +
+ vm/src/runtime/vm/module_image.cpp                      |   3 +
+ vm/src/runtime/vm/module_image.h                        |   3 +
+ vm/src/runtime/vm/vm_exec.cpp                           |   1 +
+ vm/src/runtime/vm/vm_fibers.cpp                         |  80 +-
+ vm/src/runtime/vm/vm_fibers.h                           |   5 +
+ vm/tests/native/cell_boundary_tests.cpp                 | 414 ++++
+ vm/tests/native/module_format_tests.cpp                 |  12 +-
+ 19 files changed, 1243 insertions(+), 20 deletions(-)</code></pre>
+<p>No opcode, no spec file, no std change.
+<code>vm/CMakeLists.txt</code> also exports Emscripten's <code>ENV</code> so the switches reach the WASM VM.
+Outside the repository: <code>harness/wasm-run.mjs</code> forwards <code>RILL_CELL_*</code> variables (no other harness change), <code>harness/probes/50-task-boundary/</code> (32 probes), <code>harness/pin-check.py</code>, <code>harness/task-boundary-pinned.json</code>, <code>harness/modes.sh</code>, <code>harness/manual/x1..x3*.caldril</code>.</p>
+</section>
+<section id="0E8X30F3ZB" data-kind="section">
+<h2>Probes</h2>
+<p><code>harness/probes/50-task-boundary/</code>: <code>a1..a4</code> (from <code>manual/</code>), <code>t1..t7</code>, <code>f1</code>, <code>f2</code> (from <code>boundary/experiments/</code>), <code>b01..b13</code> and <code>s01..s06</code> (new).
+Changes needed for <code>tsc</code>: <code>a1..a4</code> ended in <code>console.log(run().get())</code>, replaced by <code>console.log(await run())</code>; every file got a final <code>export {};</code> because top-level <code>await</code> needs a module.
+No logic was altered.</p>
+<p>Full harness, 80 probes (48 earlier and 32 new).</p>
+<table>
+<thead>
+<tr><th>configuration</th><th>equivalent</th><th>refused</th><th>diverges</th><th>crash</th><th>results file</th></tr>
+</thead>
+<tbody>
+<tr><td>before (saved)</td><td>37 of 47</td><td>9</td><td>1</td><td>0</td><td><code>results-cells-before-copy.jsonl</code></td></tr>
+<tr><td>mechanism off</td><td>55</td><td>10</td><td>3</td><td>12</td><td><code>results-copy-off.jsonl</code></td></tr>
+<tr><td><code>join</code></td><td>54</td><td>10</td><td>13</td><td>3</td><td><code>results-copy-join.jsonl</code> (= <code>results.jsonl</code>)</td></tr>
+<tr><td><code>yield</code></td><td>58</td><td>10</td><td>9</td><td>3</td><td><code>results-copy-yield.jsonl</code></td></tr>
+<tr><td><code>yield+resume</code></td><td>63</td><td>10</td><td>4</td><td>3</td><td><code>results-copy-yield-resume.jsonl</code></td></tr>
+</tbody>
+</table>
+<p>Outside <code>50-task-boundary</code> nothing changed: the same 9 refusals and <code>w14</code> (number formatting) as in <code>cells-results.md</code>.</p>
+<section id="TW42PRQXK8" data-kind="section">
+<h3>Task-boundary probes, every mode</h3>
+<p>Native and WASM printed the same in every cell.
+Bold = same as Node.
+<code>[...]</code> = trap.</p>
+<table>
+<thead>
+<tr><th>probe</th><th>Node</th><th>off</th><th>join</th><th>yield</th><th>yield+resume</th></tr>
+</thead>
+<tbody>
+<tr><td>a1-async</td><td><code>13 abb</code></td><td><strong>13 abb</strong></td><td><strong>13 abb</strong></td><td><strong>13 abb</strong></td><td><strong>13 abb</strong></td></tr>
+<tr><td>a2-async-callback</td><td><code>axy</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>axy</strong></td><td><strong>axy</strong></td><td><strong>axy</strong></td></tr>
+<tr><td>a3-async-callback-scalar</td><td><code>3 2</code></td><td><strong>3 2</strong></td><td><strong>3 2</strong></td><td><strong>3 2</strong></td><td><strong>3 2</strong></td></tr>
+<tr><td>a4-async-callback-reference-read</td><td><code>bc 2</code></td><td><strong>bc 2</strong></td><td><strong>bc 2</strong></td><td><strong>bc 2</strong></td><td><strong>bc 2</strong></td></tr>
+<tr><td>b01-callback-writes-class-instance</td><td><code>13 4 0 false</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>13 4 0 false</strong></td><td><strong>13 4 0 false</strong></td><td><strong>13 4 0 false</strong></td></tr>
+<tr><td>b02-callback-writes-array</td><td><code>2,4,6,100, z,n1,n2,n3, 4</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>2,4,6,100, z,n1,n2,n3, 4</strong></td><td><strong>2,4,6,100, z,n1,n2,n3, 4</strong></td><td><strong>2,4,6,100, z,n1,n2,n3, 4</strong></td></tr>
+<tr><td>b03-callback-writes-closure</td><td><code>11</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>11</strong></td><td><strong>11</strong></td><td><strong>11</strong></td></tr>
+<tr><td>b04-two-bindings</td><td><code>3:&lt;1&gt;&lt;2&gt;</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>3:&lt;1&gt;&lt;2&gt;</strong></td><td><strong>3:&lt;1&gt;&lt;2&gt;</strong></td><td><strong>3:&lt;1&gt;&lt;2&gt;</strong></td></tr>
+<tr><td>b05-nested-tasks</td><td><code>o1;i1;i2;o2; 4 3</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>o1;i1;i2;o2; 4 3</strong></td><td><strong>o1;i1;i2;o2; 4 3</strong></td><td><strong>o1;i1;i2;o2; 4 3</strong></td></tr>
+<tr><td>b06-closure-in-object</td><td><code>k1k2! 2</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>k1k2! 2</strong></td><td><strong>k1k2! 2</strong></td><td><strong>k1k2! 2</strong></td></tr>
+<tr><td>b07-object-field-and-closure</td><td><code>11 2</code></td><td><strong>11 2</strong></td><td><strong>11 2</strong></td><td><strong>11 2</strong></td><td><strong>11 2</strong></td></tr>
+<tr><td>b08-closures-in-array</td><td><code>13</code></td><td><strong>13</strong></td><td><strong>13</strong></td><td><strong>13</strong></td><td><strong>13</strong></td></tr>
+<tr><td>b09-caller-in-with-result</td><td><code>11,12,13, 13</code></td><td><strong>11,12,13, 13</strong></td><td><strong>11,12,13, 13</strong></td><td><strong>11,12,13, 13</strong></td><td><strong>11,12,13, 13</strong></td></tr>
+<tr><td>b10-never-awaited-parent-alive</td><td><code>5</code></td><td><strong>5</strong></td><td>0</td><td><strong>5</strong></td><td><strong>5</strong></td></tr>
+<tr><td>b11-async-method-this-with-callback</td><td><code>j1;j12; 3 j12 1 3</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td><strong>j1;j12; 3 j12 1 3</strong></td><td><strong>j1;j12; 3 j12 1 3</strong></td><td><strong>j1;j12; 3 j12 1 3</strong></td></tr>
+<tr><td>b12-awaited-by-another-task</td><td><code>5 5 1</code></td><td><strong>5 5 1</strong></td><td>0 5 1</td><td><strong>5 5 1</strong></td><td><strong>5 5 1</strong></td></tr>
+<tr><td>b13-two-tasks-two-variables</td><td><code>1 2 2 1</code></td><td><strong>1 2 2 1</strong></td><td>1 2 0 0</td><td>1 2 0 0</td><td><strong>1 2 2 1</strong></td></tr>
+<tr><td>f1-child-throws</td><td><code>7 yes</code></td><td>[trap InvalidIntrinsic: join failed: fiber faulted (AssertFai]</td><td>[trap InvalidIntrinsic: join failed: fiber faulted (AssertFai]</td><td>[trap InvalidIntrinsic: join failed: fiber faulted (AssertFai]</td><td>[trap InvalidIntrinsic: join failed: fiber faulted (AssertFai]</td></tr>
+<tr><td>f2-await-twice</td><td><code>7 2</code></td><td><strong>7 2</strong></td><td><strong>7 2</strong></td><td><strong>7 2</strong></td><td><strong>7 2</strong></td></tr>
+<tr><td>s01-parent-writes-while-child-suspended</td><td><code>1 1011</code></td><td><strong>1 1011</strong></td><td>0 11</td><td>1 11</td><td><strong>1 1011</strong></td></tr>
+<tr><td>s02-two-children-alternating</td><td><code>303</code></td><td><strong>303</strong></td><td>300</td><td>300</td><td><strong>303</strong></td></tr>
+<tr><td>s03-child-reads-only-parent-writes</td><td><code>107 7</code></td><td><strong>107 7</strong></td><td>101 7</td><td>101 7</td><td><strong>107 7</strong></td></tr>
+<tr><td>s04-reference-mutated-after-yield</td><td><code>2 false 3 0</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td>0 true 3 0</td><td>1 false 3 0</td><td>1 false 3 0</td></tr>
+<tr><td>s05-nested-chain-with-yields</td><td><code>111 1111</code></td><td><strong>111 1111</strong></td><td><strong>111 1111</strong></td><td><strong>111 1111</strong></td><td><strong>111 1111</strong></td></tr>
+<tr><td>s06-growing-array-across-yields</td><td><code>true 0,1,2,3,</code></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td>false 0,1,2,3,</td><td><strong>true 0,1,2,3,</strong></td><td><strong>true 0,1,2,3,</strong></td></tr>
+<tr><td>t1-call-then-write-then-await</td><td><code>3 100</code></td><td>0 103</td><td>0 3</td><td>0 3</td><td>0 103</td></tr>
+<tr><td>t2-two-children</td><td><code>1002010020</code></td><td><strong>1002010020</strong></td><td>2020</td><td>2020</td><td><strong>1002010020</strong></td></tr>
+<tr><td>t3-never-awaited</td><td><code>5</code></td><td>0 [trap InvalidHandle: invalid object handle]</td><td>0 [trap InvalidHandle: invalid object handle]</td><td>0 [trap InvalidHandle: invalid object handle]</td><td>0 [trap InvalidHandle: invalid object handle]</td></tr>
+<tr><td>t4-parent-reads-while-child-suspended</td><td><code>1 11</code></td><td><strong>1 11</strong></td><td>0 11</td><td><strong>1 11</strong></td><td><strong>1 11</strong></td></tr>
+<tr><td>t5-promise-all</td><td><code>3 2</code></td><td>refused RILL0403</td><td>refused RILL0403</td><td>refused RILL0403</td><td>refused RILL0403</td></tr>
+<tr><td>t6-both-call</td><td><code>101 1102</code></td><td>100 1102</td><td>100 1002</td><td>100 1002</td><td>100 1102</td></tr>
+<tr><td>t7-closure-outlives-child</td><td><code>11</code></td><td><strong>11</strong></td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td>[trap CrossStoreRef: illegal cross-store reference]</td><td>[trap CrossStoreRef: illegal cross-store reference]</td></tr>
+</tbody>
+</table>
+</section>
+<section id="TQ0T422AVP" data-kind="section">
+<h3>Classification of every difference from Node</h3>
+<p>(P) = follows from the principle; the Caldril result is defined and pinned.
+(E) = existing behaviour of the async machinery, independent of this mechanism.
+(D) = prototype defect.</p>
+<table>
+<thead>
+<tr><th>probe</th><th>modes</th><th>class</th><th>cause and defined Caldril result</th></tr>
+</thead>
+<tbody>
+<tr><td>b10</td><td>join</td><td>P</td><td>No apply without a join. The un-awaited task's write stays in its own cell: <code>0</code>.</td></tr>
+<tr><td>b12</td><td>join</td><td>P</td><td>Applied at the <strong>spawner's</strong> join only. Another task awaiting it applies nothing: <code>0 5 1</code>.</td></tr>
+<tr><td>b13</td><td>join, yield</td><td>P</td><td>Copy-in snapshot: each task reads the other's variable as it was at its own spawn: <code>1 2 0 0</code>.</td></tr>
+<tr><td>s01</td><td>join</td><td>P</td><td>Write-back at join, last write wins: the child's <code>11</code> replaces the parent's <code>1000</code>: <code>0 11</code>.</td></tr>
+<tr><td>s01</td><td>yield</td><td>P</td><td>Lost update: the resumed child adds to its stale <code>1</code> and its next sync overwrites the parent's <code>1001</code>: <code>1 11</code>.</td></tr>
+<tr><td>s02</td><td>join, yield</td><td>P</td><td>Each child works on its snapshot; last join (or last sync) wins: <code>300</code>.</td></tr>
+<tr><td>s03</td><td>join, yield</td><td>P</td><td>Copy-in snapshot: the child does not see the parent's later write: <code>101 7</code>. The parent keeps <code>7</code> because an unwritten cell produces no update.</td></tr>
+<tr><td>s04</td><td>join</td><td>P</td><td>Nothing is visible before the join: <code>0 true 3 0</code>.</td></tr>
+<tr><td>s04</td><td>yield, yield+resume</td><td>E</td><td>Final values agree. <code>mid</code> is <code>1</code> not <code>2</code> because a Caldril <code>await</code> takes more scheduler turns than a JavaScript one; the parent reads earlier.</td></tr>
+<tr><td>s06</td><td>join</td><td>P</td><td>Nothing is visible before the join: <code>false 0,1,2,3,</code>.</td></tr>
+<tr><td>t1</td><td>all, off too</td><td>E</td><td>Lazy start: the callee has not run when the parent reads. Then join/yield: the child's <code>3</code> wins over <code>100</code> (<code>0 3</code>); yield+resume: the first run starts from the parent's current <code>100</code> (<code>0 103</code>, same as off).</td></tr>
+<tr><td>t2</td><td>join, yield</td><td>P</td><td>As s02: <code>2020</code>.</td></tr>
+<tr><td>t4</td><td>join</td><td>P</td><td>Nothing is visible before the join: <code>0 11</code>.</td></tr>
+<tr><td>t6</td><td>join, yield</td><td>P</td><td>The child's final value replaces the parent's own <code>+100</code>: <code>100 1002</code>. In yield+resume only <code>mid</code> differs (E, lazy start).</td></tr>
+<tr><td>t7</td><td>join, yield, yield+resume</td><td>P</td><td>The child stores its closure (a copy in its own store) into a parent-owned object: a write outside its boundary, refused by the existing write barrier (<code>CrossStoreRef</code>). With the mechanism off it "works" because the child holds the parent's closure. Candidate for a compile-time refusal: an async function storing a function-typed parameter into a longer-lived object.</td></tr>
+<tr><td>t3</td><td>all, off too</td><td>E</td><td>The parent's store dies while the task is pending; the worker then traps writing <code>Task.done</code>/<code>value</code> into the dead task object. Before the mechanism it trapped earlier, reading its environment. Not caused by a pending update.</td></tr>
+<tr><td>f1</td><td>all, off too</td><td>E</td><td>A child fault is not catchable (<code>LANG-ASYNC-008</code>).</td></tr>
+<tr><td>t5</td><td>all</td><td>refused</td><td><code>Promise.all</code> is not in the subset.</td></tr>
+</tbody>
+</table>
+<p>(D) among the probes: none in <code>join</code> or <code>yield+resume</code>.
+In <code>yield</code> the lost update (s01, s02, t2, t6) is a consequence of the mode itself; see the owner's question below.</p>
+<p>Shapes where a refusal might serve a TypeScript author better than a silent (P) difference: a task whose call is not immediately awaited while the caller keeps using the same variable (t1, t2, t6, s01, s02, b10, b13 in <code>join</code>).
+The compiler can see "async call result stored, not awaited at the call" together with "the argument closure writes a cell the caller reads or writes before the await". Not implemented.</p>
+</section>
+<section id="F7QY30AG1T" data-kind="section">
+<h3>Caldril-source fiber cases (<code>harness/manual/x*.caldril</code>, <code>RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1</code>)</h3>
+<table>
+<thead>
+<tr><th>case</th><th>off</th><th>join</th><th>yield</th><th>yield+resume</th></tr>
+</thead>
+<tbody>
+<tr><td>x1: read before join; after join; parent writes then joins again; an un-joined fiber's variable</td><td><code>42 42 7 2</code></td><td><code>1 42 7 1</code></td><td><code>42 42 7 2</code></td><td><code>42 42 7 2</code></td></tr>
+<tr><td>x2: fiber writes, loops until its cancel token is set, writes, returns; joined</td><td><code>11 111</code></td><td><code>1 111</code></td><td><code>11 111</code></td><td><code>11 111</code></td></tr>
+<tr><td>x3: fiber writes, yields, writes, throws; never joined</td><td><code>111</code></td><td><code>1</code></td><td><code>11</code></td><td><code>11</code></td></tr>
+</tbody>
+</table>
+<p>x1 shows apply-once (the second join does not overwrite the parent's <code>7</code>) and no apply without a join. x2 is a cooperative cancel, which is a normal finish, so it applies. x3 shows the cost of the yield modes: the write made before the yield is already in the parent's variable when the task faults (<code>11</code>), where <code>join</code> leaves <code>1</code>. That conflicts with <code>CMP-TS-006(7)</code> ("a failing async body leaves no partially built values behind").</p>
+</section>
+</section>
+<section id="DSQQT3D1JP" data-kind="section">
+<h2>The owner's question: re-copy on resume?</h2>
+<p>Yes, if write-back happens at yields.
+Evidence (dirty tracking on unless stated):</p>
+<table>
+<thead>
+<tr><th>probe</th><th>join</th><th>yield</th><th>yield+resume</th><th>Node</th></tr>
+</thead>
+<tbody>
+<tr><td>s01 parent writes while child suspended</td><td><code>0 11</code></td><td><code>1 11</code></td><td><code>1 1011</code></td><td><code>1 1011</code></td></tr>
+<tr><td>s02 two children alternating</td><td><code>300</code></td><td><code>300</code></td><td><code>303</code></td><td><code>303</code></td></tr>
+<tr><td>t2 two children, trace</td><td><code>2020</code></td><td><code>2020</code></td><td><code>1002010020</code></td><td><code>1002010020</code></td></tr>
+<tr><td>t6 parent also calls the closure</td><td><code>100 1002</code></td><td><code>100 1002</code></td><td><code>100 1102</code></td><td><code>101 1102</code></td></tr>
+<tr><td>s03 child only reads</td><td><code>101 7</code></td><td><code>101 7</code></td><td><code>107 7</code></td><td><code>107 7</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><code>yield</code> without re-copy loses updates: a resumed child computes from its stale value and its next sync overwrites the newer one.
+It is no better than <code>join</code> on these shapes and gives up atomicity.</li>
+<li><code>yield+resume</code> removes the lost update completely under the cooperative scheduler: between a resume (refresh) and the next yield (write-back) no other fiber runs, so every read-modify-write is on the current value.
+The refresh must also precede the first run, or two children started together both start from the spawn-time value (I hit exactly that: s02 gave <code>302</code> until it was added).</li>
+<li>Dirty tracking (write back only what the child changed since the last sync; implemented by comparing with a per-pair snapshot, default on, <code>RILL_CELL_DIRTY=0</code> turns it off).
+Without it a child that only reads writes its stale value over the parent's: s03 becomes <code>101 1</code> in every mode, and yield+resume degrades to the <code>yield</code> results (s01 <code>1 11</code>, s02 <code>300</code>, t2 <code>2020</code>, b13 <code>0 2 0 0</code>).
+With it but without re-copy, read-only children are harmless but read-modify-write is still lost.
+So dirty tracking is necessary in every mode and not sufficient without re-copy.</li>
+<li>A descendant's write-back makes the middle task's cell dirty while it is suspended.
+On resume the prototype first carries that outward and then refreshes; refreshing first lost the grandchild's writes (<code>b05</code> printed <code>o1;o2;</code> until fixed).</li>
+</ul>
+<p>Reference values:</p>
+<ul>
+<li>At each yield a value the child allocated is copied into the parent cell's store.
+With re-copy the child's cell then takes the parent's copy, and later syncs find nothing to do (unit test "refresh on resume ... adopts the carried copy"; counters below).</li>
+<li>After that the child mutates the parent's object in place.
+Scalar field writes go through (s04 final <code>3</code>).
+Storing a child-allocated reference into it traps <code>CrossStoreRef</code>, as for any parent object.</li>
+<li>Without re-copy the child keeps its own object.
+An in-place mutation does not change the cell's slot, so the prototype treats a slot that points at a child-owned object as always dirty in <code>yield</code> mode and copies it again at every yield (unit test "without re-copy a value the child still owns is carried again").
+The parent therefore sees a fresh copy, with a new identity, at each yield.</li>
+<li>Chains: a yield writes back one level; the middle task's own yield carries it on.
+<code>b05</code> and <code>s05</code> agree with Node in all three modes.</li>
+</ul>
+<p>Recommendation: <strong><code>join</code> as the rule, <code>yield+resume</code> only if concurrent-shape compatibility is wanted; never <code>yield</code> alone.</strong>
+<code>join</code> is the principle as stated, is atomic per task (a faulting task publishes nothing), costs one pass per task, and its differences are confined to shapes where a task is not awaited at once.
+<code>yield+resume</code> reproduces shared-variable results on every probe that shared memory handles, but it publishes partial state of a task that later fails, does work at every scheduling point, and is shared-memory semantics by another route.
+If <code>join</code> is chosen, the un-awaited shapes should be diagnosed.</p>
+</section>
+<section id="C23VGMFYM3" data-kind="section">
+<h2>Tests</h2>
+<ul>
+<li><code>vm/tests/native/cell_boundary_tests.cpp</code>, 11 cases: copy-in isolation and aliasing; no cell, no clone; cycle through a cell; copy into the parent's store, apply, second apply writes nothing, child store already dead; unwritten cell keeps the parent's later value (and the stale overwrite with dirty tracking off); a closure built over a child cell returns over the parent's cell; dead parent store, wrong type and unrecorded pair are dropped without a trap; nested tasks one level at a time; refresh on resume; re-carry without re-copy; object slot write-back.</li>
+<li><code>harness/pin-check.py</code>: re-runs the 32 probes and the three <code>.caldril</code> cases in four configurations on both VMs against <code>task-boundary-pinned.json</code>: 280 results, 0 mismatches.
+This is what pins the (P) results, including fault, cooperative cancel, no await and double join, which the C++ tests do not reach.</li>
+<li>Native 465/465, portable 32/32, CTest 8/8 (<code>logs/vm-tests-copyout.log</code>).
+The WASM portable test binary was not run.</li>
+<li><code>module_format_tests.cpp</code>: the case that expected kind 4 to be rejected now expects it to decode as a cell and uses 5 as the invalid value.</li>
+<li>Compiler: <code>Failed: 16, Passed: 2147, Total: 2163</code>; failing names identical to <code>compiler-test-failures.txt</code> (<code>logs/compiler-tests-copyout.log</code>, <code>logs/copyout-failed-names.txt</code>).
+Run at <code>54c529a</code>; the last commit touched only <code>vm_fibers.cpp</code>.</li>
+<li>Not covered by any test: the hard <code>Cancelled</code> stop (isolate cancellation) and a failing copy-out (the code path traps <code>TypeMismatch</code> at the spawner's join).</li>
+</ul>
+</section>
+<section id="0Z914QZNAA" data-kind="section">
+<h2>Cost, as counts (no timing)</h2>
+<p>Counters come from one run each with <code>RILL_CELL_STATS=1</code> on the programs in <code>capture-study/copyout-bench/</code> (2,000 async calls each).
+A timed run was started before the instruction to drop timing and was stopped; no timings are reported.</p>
+<table>
+<thead>
+<tr><th>case</th><th>nodes walked per call</th><th>objects cloned per call</th><th>pairs per call</th><th>updates per call</th></tr>
+</thead>
+<tbody>
+<tr><td>(a) no cell class in the program</td><td>0 (walk skipped)</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>(a2) cells exist elsewhere, none reachable</td><td>3</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>(b) one cell</td><td>4</td><td>3 (worker env, closure, cell)</td><td>1</td><td>1</td></tr>
+<tr><td>(c) closure over 10 cells</td><td>13</td><td>12</td><td>10</td><td>10</td></tr>
+<tr><td>(d) 10,000-node graph with one cell</td><td>10,005</td><td>4 (env, holder object, closure, cell)</td><td>2</td><td>1</td></tr>
+<tr><td>(d0) same graph, no cell reachable</td><td>10,004</td><td>0</td><td>0</td><td>0</td></tr>
+</tbody>
+</table>
+<ul>
+<li>The walk is the whole graph reachable from the worker closure, at every spawn, with a hash-map entry and a reverse-edge list per node.
+Case (d) is the weak point: cost is proportional to what is reachable, not to what is cloned.
+A production version needs a per-class "can reach a function-typed or cell field" bit computed at load time to prune the walk, or a compiler-provided summary per async call site.</li>
+<li>Per task with pairs: one <code>TaskCells</code> record (two hash maps, two snapshot vectors per pair).</li>
+<li>Copy-out: one pass over the pairs, a slot comparison each; a reference value is deep-copied only when it lives in the child's store.</li>
+<li>Per yield (child holding K cells, 2,000 suspensions): <code>join</code> 1 pass in total; <code>yield</code> 2,001 passes and up to K updates each (K = 1, 10, 100 gave 1,999 / 19,990 / 199,900 applied updates); <code>yield+resume</code> 4,002 passes (one at the yield, one before the resume) plus a K-slot comparison for the refresh.
+K = 0: no record, nothing runs.</li>
+<li>Growing value (array reassigned with one more element at each of n suspensions): <code>join</code> copies it once; <code>yield</code> and <code>yield+resume</code> copy the whole array at every yield (n updates, about n²/2 element copies); <code>yield+resume</code> adds n refreshes and n one-node walks.</li>
+</ul>
+</section>
+<section id="7EWCEWZRKE" data-kind="section">
+<h2>Limits and remaining differences</h2>
+<ol>
+<li>Arrays on the path to a cell are cloned and not written back: a child that replaces or appends an element of such an array (an array of callbacks) changes its private copy only.</li>
+<li>Object slot write-back is per 32-bit slot.
+If parent and child both change the same 64-bit field between syncs, halves can mix.</li>
+<li>A cloned object has a different identity inside the child than the same object reached by a route that is not cloned (a module constant, for example).</li>
+<li>Copies inherit promotion's caveats: a <code>Map</code>/<code>Set</code> with identity keys needs <code>rehash()</code> (<code>STD-COLL</code>).</li>
+<li>A value written to a cell that lives in a strict ancestor of the spawner's store but refers to an original in a deeper store is copied rather than mapped back.</li>
+<li>A completed <code>Task</code> whose value reaches a cell, passed as an argument, is cloned like any object.</li>
+<li>In <code>join</code> mode a task awaited only by other tasks never applies (b12); by rule, but easy to hit.</li>
+<li>Under the WASM step drive, budget slices rotate fibers (existing behaviour).
+Cell sync ignores slices, so cross-task visibility is slice-independent; fiber order under slicing is whatever it was.</li>
+<li>t3 and f1 (existing), t7 (by principle) as classified above.</li>
+<li>Parent cell handles in the pair list are not GC roots; a collected cell is detected by handle generation and its update dropped.</li>
+</ol>
+</section>
+<section id="AA2TTMFDF1" data-kind="section">
+<h2>Isolates</h2>
+<p>Not implemented; it is not small.
+What exists: the bootstrap transfer already copies captured cells into the child isolate (copy-in).
+What is missing, precisely:</p>
+<ol>
+<li>A record of pairs.
+The encoder's alias memo (<code>internReference</code>) knows parent handle -&gt; node index; keeping (parent cell handle, node index) for cell-marked nodes on the parent's isolate handle record is a few lines.
+The child keeps node index -&gt; its cell handle from the decoder's node table.</li>
+<li>A typed way back.
+Join returns <code>array&lt;u8&gt;</code>.
+The envelope format can carry the values (it already encodes strings, arrays and class objects by layout), but it needs a second root kind ("cell updates": a list of node index + slots), an encode call at child exit, a decode call at the parent's <code>IsolateJoin</code> that allocates in the joiner's store, and a rule for the bytes result travelling beside it.</li>
+<li>Identity.
+Objects the parent already owns cannot be referred to by handle from another heap, so unchanged sub-objects need back-references by node index of the original envelope; otherwise every returned value is a full copy.</li>
+<li>Capabilities in returned values must be re-minted in the parent, with the delegate check reversed.</li>
+<li>No yield modes: there is no shared scheduler point, so only join-time write-back is meaningful.</li>
+</ol>
+<p>Isolates are not reachable from TypeScript today, so this is design reach.</p>
+</section>
+<section id="0HWNJ67A23" data-kind="section">
+<h2>What a production version must add</h2>
+<ul>
+<li>Module format: the cell mark in the RMOD CLASSES schema (<code>02-rmod.html</code>, version rule), <code>RmodV6Serializer</code>, <code>RmodV6ModuleDecoder</code>, <code>ModuleRuntimeMetadata</code>, <code>ModuleVerifier</code> (a cell must be a heap object with no dispatch table and no CLOSURES entry; not checked now), <code>TypeContractFingerprintBuilder</code> if layout kind enters the fingerprint, the VM reader, the loader projection and its layout-identity string, derived layouts.</li>
+<li>Spec clauses: the boundary rule itself (a task writes only its own store; shared bindings cross by copy-in and a checked write-back), in <code>VM-STORE</code>/<code>VM-FIBER</code>; the apply point and its checks at <code>FiberJoin</code>; what is cloned and what is written back; no apply after fault or cancel; <code>CMP-TS-006(7)</code> rewritten; <code>LANG-ASYNC</code> text for the un-awaited case; the chosen mode.</li>
+<li>The copier: today the promotion class is reused through two extra entry points and a policy switch; it should become a store-to-store copier in its own right, with promotion as one policy.</li>
+<li>Walk pruning (above), and budget accounting for clones and pending values, which the prototype does not charge specially.</li>
+<li>The apply for a spawner parked in its join happens in the scheduler; a production version should decide whether that is acceptable or re-enter the join.</li>
+<li>Environment switches (<code>RILL_CELL_*</code>) and the stats counter are study-only and must go.</li>
+<li>Diagnostics for the shapes listed under "Classification".</li>
+</ul>
+</section>
+</article>

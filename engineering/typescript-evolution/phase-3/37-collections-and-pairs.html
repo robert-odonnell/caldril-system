@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generic collections, entry pairs and finite records</title>
+<article id="3JYQ9ZSR05" data-kind="log">
+<h1>Generic collections, entry pairs and finite records</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>A Map or Set can cross a generic call and retain the identity of the table, its keys and its values.
+This stream builds on the ordered hash table in note 29 and the representations in note 35. It uses the existing VM template and array instructions.</p>
+<section id="8SVB2XGYK3" data-kind="section">
+<h2>Table layout and calls</h2>
+<p>A program defines a generic Map class, a generic Set class and a generic entry class on demand.
+A table stores an array of nullable entry references.
+Each live entry contains a K field and a V field.
+The Set uses a boolean value.
+Deletion clears the reference, which releases both fields.
+The table retains its insertion numbers through compaction and clear.
+Updating an existing key replaces only the entry's value.</p>
+<p>The entry class gives every K and V a typed field without requiring a default value of either type.
+The VM stamps the field layout for each instantiation.
+A closed operation calls a closed helper.
+An operation whose signature refers to the caller's parameters calls a helper template, forwarding the caller's type arguments.
+In a free helper, class parameters and method parameters occupy consecutive function parameter slots.</p>
+<p>A reference and its nullable form share a VM runtime type ID.
+The loader carries the nullability alongside that ID when substituting arguments into a field, callable or dispatch recipe.
+For example, a field of type <code>Map&lt;T, T&gt;</code> inside <code>Store&lt;string | null&gt;</code> has the same instantiated layout as a direct <code>Map&lt;string | null, string | null&gt;</code>.
+The callable cache distinguishes those argument uses.</p>
+<p>A key with a statically known carrier uses that carrier's equality and hash.
+A bare type parameter enters the nullable object carrier with the existing checked generic boxing operation.
+The table uses the same equality and hash dispatch as it uses for a union.
+Strings compare by content, object and view keys by identity, NaNs form one key and the first inserted zero retains its sign.</p>
+<p>A linked Caldril record or interface lacks the profile's key equality.
+The compiler follows key parameters through generic calls and checks their concrete arguments after lowering the callers.
+A Caldril class instance can be a key and a Caldril record can be a value.</p>
+<p>For an exported generic, every importer sees the declared constraint.
+A primitive or callable bound guarantees key equality even across projects.
+A source diagnostic identifies an exported key parameter whose equality requirement the library contract cannot convey.</p>
+</section>
+<section id="QWAB4SF7ES" data-kind="section">
+<h2>Pairs and snapshots</h2>
+<p>Entry pairs use the profile's dense fixed-tuple array.
+This preserves positional reads, array identity, destructuring and spreading into fixed parameters.
+A separate pair class would need a second implementation of those operations.
+Each snapshot allocates one outer array and one fresh pair for every live entry.
+The pair holds the original key and value.
+Assigning into the pair changes only that array.</p>
+<p>The checker supplies the type of each position.
+Distinct unconstrained type parameters share a nullable object slot and use the instantiated types when read.
+In a generic result the allocated array retains its original slot type, including when two parameters are later instantiated at the same primitive.
+A local alias keeps that allocation.
+A parameter or field requiring another concrete array layout is subject to array invariance.</p>
+<p>A direct loop over a Map or its entries advances through live entries.
+A loop that destructures its head can read the two fields directly.
+A stored result of entries(), a spread or an unmapped Array.from makes a snapshot.
+Object.entries accepts the profile's open string dictionary and snapshots the table in insertion order.</p>
+</section>
+<section id="3Y12D1T9H6" data-kind="section">
+<h2>Finite records</h2>
+<p>A Record over a finite set of literal keys has a fixed shape with one required property per key.
+It can therefore share the existing structural view, property access and assignment rules.
+An index expression selects among the declared slots.
+The compiler checks the index type, evaluates the receiver and index once and traps if a runtime key falls outside the set.
+A computed property in a literal must designate a single fixed key.
+Its evaluation precedes its value.</p>
+<p>The inventory corpus uses a numeric enum for the keys.
+Its members have numeric runtime values and fixed property names.
+Closed string-literal unions use the same layout and dispatch with string comparison.
+Record&lt;string, V&gt; continues to use a dictionary.</p>
+</section>
+<section id="SM7J9H9ZG0" data-kind="section">
+<h2>Corpus and test expectations</h2>
+<p>The bank-account, event-system, inventory, lru-cache and trie programs now run to their expected output.
+This brings the corpus from 10 to 15 passing programs out of 30. The map-set program now reaches the call to <code>filter</code> on <code>T[]</code> at <code>main.ts</code> line 54.</p>
+<p>Execution tests replace five previous expectations that compilation would fail.
+The cases cover generic Map construction, spreading a Map, spreading its entries, binding a whole entry in a loop and calling Array.from on a Map without a mapper.
+Separate checks exercise invalid finite keys, mutable collection widening, incompatible tuple storage and linked keys without equality.</p>
+</section>
+</article>

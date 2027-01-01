@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Driver and tools</title>
+<article id="CMP-DRIVER" data-kind="specification">
+<h1>Driver and tools</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Driver and tools</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.10</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CMP-PIPELINE</li><li>CMP-SOURCE</li></ul></td></tr>
+</table>
+<p>This chapter specifies the outer boundary of the compiler: writing a compiled module and its debug-name sidecar to disk, the command-line tools <code>caldril-compile</code> and <code>caldril-index</code>, and the in-process compiler.
+<code>CMP-PIPELINE</code> owns the order of the phases, and <code>CMP-SOURCE</code> the source set, the references and the diagnostics.</p>
+<section id="ZEMSSG1B86" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    CLI["caldril-compile compile / fix"] --&gt; Compiler["TypeScript compiler\n(CMP-PIPELINE)"]
+    Host["A host process"] --&gt; InProcess["TypeScriptProgramCompiler\n(CMP-DRIVER-008)"] --&gt; Compiler
+    Compiler --&gt; Result["Diagnostics, and a module when there is no error"]
+    Result --&gt; Exit["Exit code (CMP-DRIVER-004)"]
+    Result --&gt;|a module and an output path| Writer["Atomic replacement (CMP-DRIVER-001)"]
+    Writer --&gt; Disk[".rmod, then .rdbg"]</code></pre>
+</section>
+<section id="P1ZEWH9RTC" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-DRIVER-001" data-kind="rule">
+<h3>CMP-DRIVER-001 — Atomic publication</h3>
+<ol>
+<li id="CMP-DRIVER-001(1)" data-kind="clause">Publishing a module replaces its file atomically: the image is fully serialized in memory before the destination is touched, then written to a private temporary file beside it.</li>
+<li id="CMP-DRIVER-001(2)" data-kind="clause">Only once the temporary file is complete is it renamed onto the destination.</li>
+<li id="CMP-DRIVER-001(3)" data-kind="clause">A failure before the replacement leaves an existing destination unchanged.
+A leftover temporary file is always removed.</li>
+</ol>
+</section>
+<section id="CMP-DRIVER-003" data-kind="rule">
+<h3>CMP-DRIVER-003 — The compile command</h3>
+<ol>
+<li id="CMP-DRIVER-003(1)" data-kind="clause">
+<p>The <code>compile</code> command writes the module when the program has no error.
+With <code>--metadata</code> it stops after checking.
+The command writes one source row per input as a JSON array on standard output, reports diagnostics on standard error and publishes no file.
+References follow <code>CMP-SOURCE-005</code>.
+The <code>--source-root</code> option names the root that an entry file's relative imports stay in and that its stored source names are relative to (<code>CMP-SOURCE-003(4)</code>).
+The default is the entry file's directory.
+Each row contains the following fields.
+The closure visits the source first, then its relative imports depth first, once per path.</p>
+<ul>
+<li><code>path</code> and <code>closure</code>: absolute input paths for the host, including resolved type-only imports and re-exports.
+RMOD references have no source row.</li>
+<li><code>exports</code>: records with <code>export</code> (the public spelling) and <code>identity</code> (the named declaration reached through aliases and re-exports).
+A project declaration is identified by its slash-separated source name followed by a dot and its declared name, for example <code>src/model.ts.Shape</code>.
+A declaration in a referenced module uses its import scope.
+An export with no named declaration, such as <code>export default 42</code>, has a null identity.</li>
+<li><code>defaultExport</code> and <code>defaultName</code>: whether the source exports <code>default</code>, and its declaration identity or null.
+The profile supplies no synthesized callable name for an expression.</li>
+<li><code>classes</code>: the file's named top-level class declarations, each with <code>identity</code> and the boolean <code>abstract</code> modifier.</li>
+<li><code>diagnostics</code>: the diagnostics located in the closure, with <code>severity</code>, <code>code</code>, <code>message</code>, physical <code>path</code>, <code>start</code>, <code>length</code> and optional <code>externalCode</code>.
+Checking errors produce a failing exit status and the available rows.
+A file that cannot be parsed has no discovered declarations or outgoing imports.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="CMP-DRIVER-004" data-kind="rule">
+<h3>CMP-DRIVER-004 — Stable exit codes</h3>
+<ol>
+<li id="CMP-DRIVER-004(1)" data-kind="clause">Every <code>caldril-compile</code> outcome maps to one of four stable exit codes: success (0), compilation-failed (1; diagnostics carry errors), usage-error (2; a malformed invocation, rejected before the compiler runs), or internal-error (4; the compiler violated its own invariants).</li>
+</ol>
+</section>
+<section id="CMP-DRIVER-005" data-kind="rule">
+<h3>CMP-DRIVER-005 — Debug-name sidecar</h3>
+<ol>
+<li id="CMP-DRIVER-005(1)" data-kind="clause">
+<p>The shared backend derives names from the executable program and emitted indices.
+A module compiled with <code>caldril-compile compile --debug</code> is accompanied by a <code>.rdbg</code> sidecar beside it, named by replacing the requested output's extension, carrying the names that the module itself does not: emission addresses a local by its slot, and an ordinary class records where each field sits but never what it was called, so both survive only in the compiler.
+<code>--debug</code> also keeps every variable in its slot, so the module's bytes differ from a release build's.
+Without it and without <code>--names</code> nothing is written, and the module's bytes do not depend on names.</p>
+</li>
+<li id="CMP-DRIVER-005(2)" data-kind="clause">
+<p>The sidecar is text.
+Its first line is <code>rdbg 3</code>, its second is <code>module &lt;name&gt;</code>, and its third is <code>bytes &lt;digest&gt;</code>: the SHA-256 of the module's bytes, in lower-case hexadecimal.</p>
+</li>
+<li id="CMP-DRIVER-005(3)" data-kind="clause">
+<p>Then come the type records: one <code>type &lt;name&gt;</code> line per aggregate the module declares, each followed by one indented <code>field &lt;ordinal&gt; &lt;name&gt;</code> line per named field, in the order the type's layout gives them — the same order the module's own field records take.</p>
+</li>
+<li id="CMP-DRIVER-005(4)" data-kind="clause">
+<p>A type is named the way the VM's loader names it: its module, its namespace, its name, and, for a generic type, its arity after a backtick, so a debugger holding a runtime type can find its fields without knowing how types were numbered.</p>
+</li>
+<li id="CMP-DRIVER-005(5)" data-kind="clause">
+<p>A generic type is named once, by the definition its fields were declared on, rather than once per instantiation.</p>
+</li>
+<li id="CMP-DRIVER-005(6)" data-kind="clause">
+<p>The function records follow: one <code>fn &lt;index&gt; &lt;name&gt;</code> line per function of the module, in the module's own function order, each followed by one indented line per named variable: <code>arg</code>, <code>mut</code> or <code>let</code>, its place, its source name, and the ranges of code in which it holds a value.
+A place is a local slot, followed by <code>.&lt;field&gt;</code> for each field to read in turn from the object the slot holds.
+A range is <code>&lt;start&gt;-&lt;end&gt;</code> in code offsets, its end excluded; no range means the whole function.
+At any instruction at most one variable of a name is in range.</p>
+</li>
+<li id="CMP-DRIVER-005(7)" data-kind="clause">
+<p>Unnamed slots, such as a compiler temporary, are absent.
+A generic body is stamped at load time and has no module function index.
+When the frontend states its variables, it is recorded after the functions as <code>generic &lt;start&gt; &lt;name&gt;</code>, by its name and the source offset its code starts at.
+Two bodies that agree in both are left out.</p>
+</li>
+<li id="CMP-DRIVER-005(8)" data-kind="clause">
+<p>A request with no output path publishes nothing, sidecar included.</p>
+</li>
+<li id="CMP-DRIVER-005(9)" data-kind="clause">
+<p>The debug-name sidecar is published after the module, and never blocks publication: a module is complete without it, and it runs the same.
+A reader that finds none, one whose digest is not that of the loaded module, or one it cannot parse in full uses no name from it and reports which module has no names and why (<code>VM-DIAG-011</code>, <code>VM-DIAG-013</code>).</p>
+</li>
+<li id="CMP-DRIVER-005(10)" data-kind="clause">
+<p>The version line moves with the format rather than with each record added, so a reader that knows an older version declines the whole sidecar instead of reading half of one.</p>
+</li>
+<li id="CMP-DRIVER-005(11)" data-kind="clause">
+<p>Between the types and the functions, a <code>file &lt;field&gt; &lt;stage&gt; &lt;path&gt;</code> record names each source file whose top-level variables the module's state holds: the state's field for the file's module object, that object's field that counts the declarations run, and the stored source name.
+Each variable follows as an indented <code>let</code> or <code>mut</code>, its field, the count at which it is declared, <code>.&lt;field&gt;</code> for the flag that says it is assigned when it has one, and its name.
+A static field is named <code>&lt;Class&gt;.&lt;name&gt;</code>.
+A top-level <code>const</code> arrow that is only ever called is named by its function record alone.</p>
+</li>
+<li id="CMP-DRIVER-005(12)" data-kind="clause">
+<p>Under a variable or a field, <code>type &lt;text&gt;</code>, indented by four spaces, gives the type the source gives it; it is left out where that type names a type parameter.
+Under an optional member's field, <code>present &lt;field&gt; &lt;mask&gt;</code>, indented the same, gives the field and the bits that say the member is there.
+Under <code>fn</code> and <code>generic</code>, indented by two spaces, <code>name &lt;text&gt;</code> is what the source calls the function where that differs from its own name, <code>span &lt;start&gt;-&lt;end&gt;</code> is the bytes of its source, and <code>adapter</code> marks a function that only runs another.
+The file also names the fields of the runtime library's classes that a debugger reads.
+A release module depends on none of these.</p>
+</li>
+<li id="CMP-DRIVER-005(13)" data-kind="clause"><code>caldril-compile compile --names</code> writes the sidecar of the release module, whose bytes are those of a build without it.
+It names types, fields and functions, and gives each function's <code>name</code>, <code>span</code> and <code>adapter</code>.
+It names no variable of a function, because a release build shares and drops their slots, and has a <code>file</code> record only where the release module itself holds what the record needs.
+<code>--names</code> and <code>--debug</code> exclude each other.
+A toolchain package carries this sidecar for the TypeScript runtime library, beside the library's module.</li>
+</ol>
+<p><strong>Why.</strong>
+The compiler knows source local and field names that execution no longer needs.
+Keeping them in a sidecar keeps them out of the binary format, its reader and its verifier, and out of every runtime image.
+Text makes the indexed mappings inspectable, and a debugger can do without the file.</p>
+</section>
+<section id="CMP-DRIVER-006" data-kind="rule">
+<h3>CMP-DRIVER-006 — Generic publication</h3>
+<ol>
+<li id="CMP-DRIVER-006(1)" data-kind="clause">The driver publishes generic nominal witnesses.
+It does not discover product generators or accept product selection options.</li>
+</ol>
+</section>
+<section id="CMP-DRIVER-008" data-kind="rule">
+<h3>CMP-DRIVER-008 — The in-process TypeScript compiler</h3>
+<ol>
+<li id="CMP-DRIVER-008(1)" data-kind="clause"><code>TypeScriptProgramCompiler</code> compiles TypeScript programs inside the calling process.
+It is constructed once from the TypeScript runtime library and the references, verifies each of them then, and reuses them for every compilation.
+A compilation takes its sources as logical paths and text, and reads no file.
+It compiles at the level given at construction, level 4 by default.
+A reference that is not a TypeScript library is refused at construction.
+A runtime library that references a module is refused at construction.</li>
+<li id="CMP-DRIVER-008(2)" data-kind="clause">A compilation ends with exactly one outcome: succeeded, with the module's RMOD bytes; refused, with its errors; limit exceeded; or cancelled.
+A limit or a cancellation is an outcome, never an exception, and produces no module.</li>
+<li id="CMP-DRIVER-008(3)" data-kind="clause">The limits are the total source size, the error cap, an allocation budget for the compilation, and the work and depth limits the checker, the profile's type walks and the type system apply to every compilation.
+The allocation budget counts the bytes the compilation allocates in total, not its live memory: that bounds its work as well as its memory, and belongs to the compilation alone, where the live heap is the whole process's and moves with each collection.
+The count includes the runtime's own allocations on the thread, so it varies slightly from run to run: work that ends very close to the budget can be refused in one run and accepted in another.
+A refusal is always reported, and what is accepted does not depend on the count.
+Analysis for an index gives each project source a budget of its own; a source that reaches it, or another limit, is refused and stays in the program as an empty file, and none of its partial work reaches the others' answers.
+Parsing and binding are each source's own and are done once, so a refusal there costs only that source's work; a refusal while checking, which all sources share, checks the others again on the trees already parsed and bound.
+Every other compilation of TypeScript source, <code>caldril-compile</code>'s included, applies the same default allocation budget when its caller gives none; <code>caldril-compile</code>'s <code>--allocation-limit &lt;bytes&gt;</code> gives one, and <code>--allocation-limit unlimited</code> lifts it, as the caller's explicit choice.
+A type that reaches the work or depth limit of a profile type walk is refused as out of profile, at the use or declaration that started the walk.
+Errors past the cap are counted, not reported, and the result says how many there were.</li>
+<li id="CMP-DRIVER-008(4)" data-kind="clause">A compilation observes its cancellation token and its allocation budget at checkpoints throughout parsing, binding, checking, lowering and emission.
+Between two checkpoints a stage does at most work linear in the size of the sources, such as scanning one token, and never work that grows faster.</li>
+<li id="CMP-DRIVER-008(5)" data-kind="clause">One instance is safe to use from several threads at once: compilations share only the immutable inputs given at construction.
+The same sources compiled against the same inputs give the same bytes.</li>
+<li id="CMP-DRIVER-008(6)" data-kind="clause">Each diagnostic carries its code, severity, refusal kind (<code>CMP-SOURCE-006(4)</code>), message, notes and fixes, and, where its span is known, its source path, line, column, start and length, counted as <code>CMP-SOURCE-009(4)</code> counts them.</li>
+<li id="CMP-DRIVER-008(7)" data-kind="clause"><code>caldril-index index --project-root &lt;directory&gt;</code> resolves a module specifier that is not relative to one of the listed sources, through the <code>package.json</code> and tsconfig files inside that directory, by TypeScript's documented rules for <code>paths</code>, <code>baseUrl</code>, <code>extends</code>, package names and <code>exports</code>.
+Without the option no configuration is read, and compilation never reads any: <code>CMP-SOURCE-005(5)</code> resolves its imports.
+Only those configuration files are read, never a file outside the directory, an installed package or a source that is not listed.
+Where a package publishes built output, a path under a tsconfig's declared <code>outDir</code> or <code>declarationDir</code> stands for the source at the same place under its <code>rootDir</code>.
+A specifier that names a file which is not listed, that has several possible sources, or that the configuration does not resolve stays unresolved.
+A configuration file that cannot be used is a diagnostic naming it, which the error cap never omits, and the sources it governs resolve no specifier through the project.</li>
+<li id="CMP-DRIVER-008(8)" data-kind="clause"><code>caldril-compile</code> has the <code>compile</code>, <code>link</code> and <code>fix</code> commands, and links the toolchain's TypeScript runtime library and what <code>--reference</code> and the manifest name.
+When the first argument is a <code>.ts</code> or <code>.rproj</code> path, <code>caldril-compile</code> accepts it as shorthand for the <code>compile</code> command.
+<code>caldril-compile</code> and <code>caldril-index</code> compile and index TypeScript alone, and refuse Caldril sources and Caldril projects.
+From a clean caldril-system checkout including submodules, <code>rl run toolchain.install</code> installs the Release package under <code>~/.local</code> on Linux or <code>%LOCALAPPDATA%\Programs\Caldril</code> on Windows; <code>--prefix &lt;dir&gt;</code> selects another prefix.
+The six commands in <code>bin</code> use <code>share/caldril/current</code>, switched only after the complete package is in <code>share/caldril/&lt;full caldril-system commit&gt;</code>.
+Installed <code>caldril-compile</code> reads <code>std</code> and <code>typescript</code> beside its real executable.
+<code>caldril-run</code>, <code>caldril-trace</code> and <code>caldril-debug</code> use the same <code>std</code> by default (<code>VM-DIAG-009(1)</code>).
+<code>rl run toolchain.uninstall</code> removes only the installer's files under the prefix.
+It asks first, and without a prompt it requires <code>--yes</code>.</li>
+<li id="CMP-DRIVER-008(9)" data-kind="clause">On Windows the installer also points the junction <code>share\caldril\latest</code> at the current version's directory, for a program that needs a directory of executables rather than the <code>.cmd</code> launchers.
+It needs no elevation, and is replaced after <code>current</code> is switched.
+The VS Code extension looks there for the tools when no setting and no workspace folder has them.</li>
+<li id="CMP-DRIVER-008(10)" data-kind="clause">The toolchain has the Caldril profile's declarations and the runtime library's sources under <code>typescript/caldril</code> for editors; the compiler does not read them.
+In a TypeScript project without a tsconfig, the VS Code extension uses them for the sources a <code>.rproj</code> lists, and shows Caldril's diagnostics there in place of TypeScript's. Every other file, and a file that a tsconfig includes, keeps TypeScript's own.
+TypeScript's diagnostics also stay when Caldril's checks are off, or the tools or these files are missing.</li>
+<li id="CMP-DRIVER-008(11)" data-kind="clause"><code>caldril-compile compile</code> writes a checked <code>.rhil</code> object for a library.
+Its declarations, source positions and HIL belong to one file.
+For a program it links the referenced objects and the runtime, then writes one <code>.rmod</code> and any requested debug information.
+The command line, <code>TypeScriptProgramCompiler</code> and the browser compiler use the same linker.
+They accept no separate-module option.</li>
+<li id="CMP-DRIVER-008(12)" data-kind="clause"><code>caldril-compile link --host M -r M.rhil -o host.rmod</code> builds a host image without a source entry file.
+Supply the other libraries with repeated <code>-r</code> options.
+Require a host library named <code>M</code> in that set.
+Keep the host entry points, provider declarations and origin identities of the linked program (CMP-HIL-007(7)).</li>
+</ol>
+</section>
+<section id="CMP-DRIVER-009" data-kind="rule">
+<h3>CMP-DRIVER-009 — Repairs of a TypeScript program</h3>
+<ol>
+<li id="CMP-DRIVER-009(1)" data-kind="clause"><code>caldril-compile fix &lt;input&gt;</code> lists the repairs of a TypeScript program's errors, each named by its place and its name.
+A repair holds when the edited program, compiled whole, no longer has the error and has no error it did not have before.
+A program that reaches a limit validates none.
+The command compiles at one level, 4 unless <code>--level</code> names 2 or 3: the program, and every edited program, with the same declarations.
+Offer a repair only for an error reported at that level.</li>
+<li id="CMP-DRIVER-009(2)" data-kind="clause">The fix of an error is the repair that keeps the program's meaning and holds, where no other such repair of that error holds or is unchecked.
+A repair that reads a property more often than the program did keeps its meaning only where the property is a class's own field, a namespace's variable or the library's own <code>length</code> or <code>size</code>; a getter can stand behind any other.
+A repair that declares a container with another type is never the fix.</li>
+<li id="CMP-DRIVER-009(3)" data-kind="clause"><code>--all</code> applies the fixes that hold together and lists the rest.
+<code>--apply &lt;id&gt;</code> applies the repairs named, and writes nothing unless all of them hold.
+<code>--dry-run</code> goes with either and writes nothing.</li>
+<li id="CMP-DRIVER-009(4)" data-kind="clause">Every source is read again before the first is written, and one that changed stops the command.</li>
+<li id="CMP-DRIVER-009(5)" data-kind="clause"><code>--diagnostics-out &lt;file&gt;</code> goes with the list, not with <code>--all</code> or <code>--apply</code>.
+It writes the program's diagnostics as <code>CMP-SOURCE-009(4)</code> has them, and each fix that is a repair also has its <code>id</code> and its <code>state</code>: <code>the-fix</code>, <code>holds</code>, <code>declined</code> or <code>not-checked</code>.</li>
+</ol>
+</section>
+<section id="CMP-HIL-001" data-kind="rule">
+<h3>CMP-HIL-001 — Compile TypeScript through the high-level intermediate language</h3>
+<ol>
+<li id="CMP-HIL-001(1)" data-kind="clause">For a TypeScript executable or library, <code>caldril-compile compile</code> checks the project with ordinary strict TypeScript options and the standard declarations before it constructs HIL.
+At level 4 it also reports a statement that is never reached (TS7027), an unused label (TS7028), a nonempty switch clause that falls through (TS7029) and a function that returns a value on some paths only (TS7030).
+A TypeScript error stops compilation and retains its diagnostic and source.
+A comment such as @ts-ignore or @ts-expect-error does not hide an error from compilation.
+Type arguments of an import type are checked too.
+Every TypeScript compilation uses HIL.
+The default is level 4. Use <code>--level 2</code>, <code>--level 3</code> or <code>--level 4</code> to choose a level.
+The option occurs at most once.
+The browser compiler's compile option level takes the number 2, 3 or 4 and means the same; any other value is refused.
+No failure switches routes.
+HIL can publish and reference TypeScript libraries with supported free functions and live bindings.
+Check the declaration, module identity, type rules and dependency pins before use.
+An unsupported export, reference or driver option must produce a diagnostic.</li>
+<li id="CMP-HIL-001(2)" data-kind="clause">Match each operation against <code>Caldril.Hil/Bans.txt</code>.
+A ban or check excludes its use from its stated level upwards.
+The toolchain publishes its runtime object at level 2.
+A level refusal names the use, says “not in Caldril” and gives an alternative.
+Take the description and advice from the matching entry, using the more specific wording for the operation or source form when present.
+The compiler may insert names and type details and combine repeated reports of the same use and reason.
+Each exclusion needs an alternative and a program the level 1 interpreter runs.
+Level 1 remains the interpreter's language.</li>
+<li id="CMP-HIL-001(3)" data-kind="clause">The HIL retains the source information required to distinguish syntax and library uses from ordinary members.
+From level 2 the excluded uses include <code>with</code>, the optional web compatibility syntax and library, a function declaration directly in an if or else arm, a var binding with the catch parameter's name in that catch, the legacy getter and setter definition and lookup methods, String.prototype.substr, SharedArrayBuffer and Atomics.
+Atomic operations on ordinary buffers are also excluded.
+The ordinary expression grammar and the ordinary non-Unicode pattern grammar remain available.
+The same levels exclude adding undeclared fields to existing objects, attaching fields to functions and choosing a base class at run time (CMP-HIL-006).
+Levels 2, 3 and 4 exclude all standard and experimental decorators on classes, members and parameters.
+Report each decorator once, including during source inspection.
+The level 1 interpreter retains both modes.</li>
+<li id="CMP-HIL-001(4)" data-kind="clause">Only a verified HIL program with no refusal proceeds to lowering.
+A missing lowering, a failed module check or a mismatched reference prevents publication.
+The verified module has the requested identity and uses the runtime library of the same toolchain.
+The driver retains its output, error limit and allocation rules.</li>
+<li id="CMP-HIL-001(5)" data-kind="clause">The toolchain supplies the standard declarations for HIL in the typescript directory beside caldril-compile.
+Start with lib.esnext.full.d.ts.
+Read referenced libraries in source order before their referrer, once each.
+The tool checks the ordered names and texts against the revision it was built for.
+Missing, unreadable, changed or incomplete declarations stop compilation with an input diagnostic.
+No project, working directory or separate checkout supplies these declarations.
+The browser toolchain carries them as one file in the same order, and fetches it when a level is first used or prepared.
+The compiler checks the whole file against the same digest before it reads a name or text from it, and may then keep it for the life of the compiler.
+After a failed fetch or a mismatch the command fails with an input diagnostic, and the next one tries again.</li>
+<li id="CMP-HIL-001(6)" data-kind="clause">With --metadata, make the same checks as compilation up to source inspection.
+A TypeScript error still stops compilation before HIL.
+Otherwise HIL inspection checks the selected level and includes its refusals, and the missing features that the checked declarations already show.
+Report only project sources, their dependency closures, exports, classes and diagnostics under the ordinary source inspection rules.
+No bundled declaration is a project source.
+Inspection does not lower, emit, or publish a module.
+Inspection and compilation at the same level give the same warnings.</li>
+<li id="CMP-HIL-001(7)" data-kind="clause">With --debug, emit a debug module and its .rdbg companion.
+HIL maps bytecode locations to source byte positions.
+Debug compilation applies the same level and input checks as ordinary compilation.</li>
+</ol>
+</section>
+<section id="CMP-HIL-002" data-kind="rule">
+<h3>CMP-HIL-002 — Building the TypeScript runtime through HIL</h3>
+<ol>
+<li id="CMP-HIL-002(1)" data-kind="clause">Compile the toolchain runtime as a library with <code>caldril-compile compile</code>.
+Its reserved identity selects the runtime checks.
+No switch grants runtime intrinsics.</li>
+<li id="CMP-HIL-002(2)" data-kind="clause">The input must be a library manifest for <code>Caldril.TypeScript.Runtime</code> with no main file and no references.
+Each source name and its contents must match the complete runtime source set shipped with the compiler.
+Reject any other input.
+Runtime intrinsics are available only to their checked runtime definitions.
+Linking preserves this distinction.</li>
+<li id="CMP-HIL-002(3)" data-kind="clause">Check the runtime against the TypeScript profile declarations and apply the level 2 bans to its HIL without loading a prebuilt runtime.
+Publish <code>Caldril.TypeScript.Runtime.rhil</code> with its runtime types, roles and helpers.
+Its declarations supply its own runtime types and helper calls.
+The object has no runtime pin or library dependency.
+Refuse a missing or mismatched declaration, and a helper that would expand into itself.
+Refuse unsupported operations with a diagnostic and emit no module.</li>
+</ol>
+</section>
+</section>
+<section id="J920NRRD5W" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="0VVCRVDKFQ" data-kind="table-row"><td>CMP-DRIVER-001(1)</td><td><code>RmodV6ArtifactWriterTests.DriverRuleAtomicPublicationReplacesTheDestinationOnlyAfterSerializationSucceeds</code></td><td>structural</td></tr>
+<tr id="GVP9B81A95" data-kind="table-row"><td>CMP-DRIVER-001(2)</td><td><code>ImportHashTests.ChangedProviderRefusesUnchangedImporter</code>, <code>RmodV6ArtifactWriterTests.DriverRuleAtomicPublicationPublishesACompleteRmodAndCleansItsTemporaryFile</code></td><td>structural</td></tr>
+<tr id="TCRKDPFZM7" data-kind="table-row"><td>CMP-DRIVER-001(3)</td><td><code>CompileToolOptionTests.ACompilationWithAnErrorLeavesTheExistingModuleAlone</code>, <code>ImportHashTests.ChangedProviderRefusesUnchangedImporter</code>, <code>RmodV6ArtifactWriterTests.DriverRuleAtomicPublicationReplacesTheDestinationOnlyAfterSerializationSucceeds</code></td><td>structural</td></tr>
+<tr id="HQK3SRCVCG" data-kind="table-row"><td>CMP-DRIVER-003</td><td><code>CompileToolCommandLineTests.Stage1CompileContractPlansAbsoluteInputReferencesAndDefaultOutput</code>, <code>CompileToolCommandLineTests.TypeScriptInspectionCarriesTheCorpusOptions</code>, <code>CompileToolOptionTests.AParseFailureKeepsOtherRowsAndAnExistingOutput</code>, <code>CompileToolOptionTests.ExplicitReferencesSupplyNamedModules</code>, <code>CompileToolOptionTests.InspectCorpusProjectChecksWithoutPublishing</code>, <code>CompileToolOptionTests.SourceRootDoesNotChangeAStdFreeProgramsBytes</code></td><td>structural</td></tr>
+<tr id="08ACP4XQHG" data-kind="table-row"><td>CMP-DRIVER-004</td><td><code>CompileToolApplicationTests.Stage1ExitContractReturnsUsageErrorWithoutInvokingTheCompiler</code>, <code>CompileToolApplicationTests.Stage1InputFailureReturnsCompilationFailureAndPrintsTheDiagnostic</code>, <code>CompileToolApplicationTests.TestRunnerCommandsAreRejectedWithoutInvokingTheCompiler</code>, <code>CompileToolCommandLineTests.Stage1CommandShapeRejectsUnsupportedOrAmbiguousForms</code>, <code>CompileToolOptionTests.AnUnwritableModuleReportsCompilationFailure</code></td><td>structural</td></tr>
+<tr id="MZN8FHN07Y" data-kind="table-row"><td>CMP-DRIVER-005(1)</td><td><code>DebugToolDebuggerTests.ThePromptReportsNamesThatAreMissingOrOfAnotherBuild</code>, <code>DebugToolDebuggerTests.ThePromptSteppingByInstructionReportsOpcodesAndDisassembles</code>, <code>ModuleDebugNameTests.ASidecarPathReplacesTheModuleExtension</code>, <code>VariableNameTests.AReleaseBuildHasNoNamesAndTheProgramMeansTheSameWithThem</code></td><td>structural</td></tr>
+<tr id="8RRCKS2M3A" data-kind="table-row"><td>CMP-DRIVER-005(2)</td><td><code>VariableNameTests.ATypeIsNamedOnceAsTheLoaderNamesItWithItsFieldsInLayoutOrder</code></td><td>structural</td></tr>
+<tr id="0EM5SZT63B" data-kind="table-row"><td>CMP-DRIVER-005(3)</td><td><code>debug_names_tests::A sidecar names a type's fields by ordinal</code>, <code>VariableNameTests.ATypeIsNamedOnceAsTheLoaderNamesItWithItsFieldsInLayoutOrder</code></td><td>structural</td></tr>
+<tr id="QYYEQ0K05H" data-kind="table-row"><td>CMP-DRIVER-005(4)</td><td><code>debug_names_tests::A sidecar names a type's fields by ordinal</code>, <code>VariableNameTests.ATypeIsNamedOnceAsTheLoaderNamesItWithItsFieldsInLayoutOrder</code></td><td>structural</td></tr>
+<tr id="XT05JMVPFF" data-kind="table-row"><td>CMP-DRIVER-005(5)</td><td><code>debug_names_tests::A sidecar names a type's fields by ordinal</code>, <code>VariableNameTests.ATypeIsNamedOnceAsTheLoaderNamesItWithItsFieldsInLayoutOrder</code></td><td>structural</td></tr>
+<tr id="CAZTJ2DXG3" data-kind="table-row"><td>CMP-DRIVER-005(6)</td><td><code>debug_names_tests::A sidecar names a function's locals, their places and where they hold a value</code>, <code>DebugToolDebuggerTests.TheAdapterStopsAtABreakpointAndReportsNamedVariables</code>, <code>DebugToolDebuggerTests.ThePromptBreaksByLineAndNamesTheStoppedFramesLocals</code>, <code>DebugToolDebuggerTests.ThePromptFollowsACallAndRunsItOut</code>, <code>DebugToolDebuggerTests.ThePromptNamesATypeScriptProgramsVariablesWhereTheyHoldAValue</code>, <code>VariableNameTests.ACapturedVariableIsNamedInTheClosureAndWhereItIsDeclared</code>, <code>VariableNameTests.AnInnerNameHidesTheOuterOneThroughoutItsBlock</code>, <code>VariableNameTests.GeneratorsAsyncFunctionsAndPatternsNameTheirVariables</code>, <code>VariableNameTests.ParametersAndLocalsAreNamedFromTheirFirstValueOn</code></td><td>structural</td></tr>
+<tr id="JZEVVK25BX" data-kind="table-row"><td>CMP-DRIVER-005(7)</td><td><code>debug_names_tests::A sidecar names a generic body's locals by its name and source</code>, <code>VariableNameTests.AGenericBodyIsNamedByItsNameAndSource</code></td><td>structural</td></tr>
+<tr id="B4JZP7RPFK" data-kind="table-row"><td>CMP-DRIVER-005(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PN4CXYFN2M" data-kind="table-row"><td>CMP-DRIVER-005(9)</td><td><code>debug_names_tests::A damaged sidecar is refused whole</code>, <code>debug_names_tests::A program with no sidecar loses only its names</code>, <code>debug_names_tests::A sidecar of another build of the module is not used</code>, <code>DebugToolDebuggerTests.ThePromptReportsNamesThatAreMissingOrOfAnotherBuild</code></td><td>structural</td></tr>
+<tr id="AHDEZB6M95" data-kind="table-row"><td>CMP-DRIVER-005(10)</td><td><code>debug_names_tests::A sidecar of another version is refused rather than guessed at</code></td><td>structural</td></tr>
+<tr id="5H57PD2PZS" data-kind="table-row"><td>CMP-DRIVER-005(11)</td><td><code>debug_names_tests::A sidecar names a file's module variables and what says they hold a value</code>, <code>DebugToolDebuggerTests.AConstantArrowThatIsOnlyCalledIsAFunctionAndNoVariable</code>, <code>DebugToolDebuggerTests.ThePromptShowsAFilesModuleVariablesOnceTheyHoldAValue</code>, <code>VariableNameTests.AFilesTopLevelVariablesAreNamedInItsModuleObject</code></td><td>structural</td></tr>
+<tr id="EAJF0E1JNR" data-kind="table-row"><td>CMP-DRIVER-005(12)</td><td><code>debug_names_tests::A damaged sidecar is refused whole</code>, <code>debug_names_tests::A sidecar says how the source writes types, members and functions</code>, <code>DebuggerTests.ATypeScriptValueReadsAsTheProgramWritesIt</code>, <code>VariableNameTests.TheLibraryFieldsAProgramNamesAreTheLibrarysOwn</code>, <code>VariableNameTests.VariablesMembersAndFunctionsAreWrittenAsTheSourceHasThem</code></td><td>structural</td></tr>
+<tr id="DFVB6EYBRC" data-kind="table-row"><td>CMP-DRIVER-006</td><td><code>GenericPublicationTests.CompileToolAcceptsNoProductSelection</code></td><td>structural</td></tr>
+<tr id="1RNM4JE0VC" data-kind="table-row"><td>CMP-DRIVER-008(1)</td><td><code>TypeScriptProgramCompilerTests.InvalidConstructionInputThrowsArgumentException</code>, <code>TypeScriptProgramCompilerTests.ResolvesImportsFromLogicalPathsInMemory</code></td><td>structural</td></tr>
+<tr id="ZKWA962S4Z" data-kind="table-row"><td>CMP-DRIVER-008(2)</td><td><code>TypeScriptProgramCompilerTests.PreCancelledCallReturnsAnOutcome</code>, <code>TypeScriptProgramCompilerTests.RefusalKindComesFromTheProducer</code>, <code>TypeScriptProgramCompilerTests.SingleFileBytesMatchCompileToolAndRun</code></td><td>structural</td></tr>
+<tr id="JW0BSE7KR7" data-kind="table-row"><td>CMP-DRIVER-008(3)</td><td><code>CompileToolOptionTests.AllocationBudgetStopsCompilationButTheDefaultSucceeds</code>, <code>CompileToolOptionTests.InvalidAllocationBudgetsAreUsageErrors</code>, <code>CompileToolOptionTests.UnlimitedLiftsTheAllocationBudget</code>, <code>IndexCommandTests.TheAllocationBudgetIsTheCallersToRaiseOrLift</code>, <code>SourceBudgetCostTests.ANestedMembersTypeDoesNotDependOnTheOrderOfQueries</code>, <code>SourceBudgetCostTests.ARefusalWhileCheckingReusesTheOtherSourcesTrees</code>, <code>SourceBudgetCostTests.ASourceRefusedWhileCheckingLeavesNoTraceInTheOthers</code>, <code>SourceBudgetCostTests.AWideContextualUnionAddsLittleToANestedLiteral</code>, <code>SourceBudgetCostTests.NestedLiteralMembersCostTheirOwnWork</code>, <code>TypeScriptAnalysisTests.ASourceAtATypeLimitIsRefusedAndTheOthersStillAnswer</code>, <code>TypeScriptProgramCompilerTests.ChecksTheAllocationBudget</code>, <code>TypeScriptProgramCompilerTests.ChecksTheTotalUtf8SizeBeforeParsing</code>, <code>TypeScriptProgramCompilerTests.CountsErrorsAfterTheCap</code>, <code>TypeScriptProgramCompilerTests.ExistingWorkAndDepthLimitsReturnLimitExceeded</code></td><td>structural</td></tr>
+<tr id="2K6E32N50W" data-kind="table-row"><td>CMP-DRIVER-008(4)</td><td><code>TypeScriptProgramCompilerTests.ObservesTimerCancellationAndRestoresTheThreadBudget</code></td><td>structural</td></tr>
+<tr id="Z620BC1WWE" data-kind="table-row"><td>CMP-DRIVER-008(5)</td><td><code>ReproducibleOutputTests.SymbolKeyedModulesAreIndependentOfEarlierCompilations</code>, <code>TypeScriptProgramCompilerTests.ParallelCompilesMatchSerialCompiles</code>, <code>TypeScriptProgramCompilerTests.SameSourcesProduceIdenticalBytesOnDifferentInstances</code></td><td>structural</td></tr>
+<tr id="9EF7T8TZZ0" data-kind="table-row"><td>CMP-DRIVER-008(6)</td><td><code>TypeScriptProgramCompilerTests.ImportFixesHaveResolvedLogicalPathsAndOffsets</code>, <code>TypeScriptProgramCompilerTests.RefusalJsonAndFacadeUseTheSameUtf16Locations</code></td><td>structural</td></tr>
+<tr id="YQH9GATPKS" data-kind="table-row"><td>CMP-DRIVER-008(7)</td><td><code>IndexResolutionTests.ABuiltOutputOnDiskDoesNotHideItsSource</code>, <code>IndexResolutionTests.AFileOutsideTheInputsStaysUnresolved</code>, <code>IndexResolutionTests.AMalformedPackageJsonIsADiagnosticNamingIt</code>, <code>IndexResolutionTests.AMalformedTsconfigIsADiagnosticNamingIt</code>, <code>IndexResolutionTests.AmbiguousNamesAndOutputsStayUnresolved</code>, <code>IndexResolutionTests.BaseUrlResolvesBareNames</code>, <code>IndexResolutionTests.DeclaredPackagesResolveByName</code>, <code>IndexResolutionTests.EachSourceFollowsTheConfigurationThatSelectsIt</code>, <code>IndexResolutionTests.ExportsResolveSubpaths</code>, <code>IndexResolutionTests.ExtendedSettingsKeepTheirOwnDirectory</code>, <code>IndexResolutionTests.ImportAndRequireConditionsFollowTheImport</code>, <code>IndexResolutionTests.InstalledPackagesAndFilesOutsideTheRootAreNotRead</code>, <code>IndexResolutionTests.PathsResolveAliases</code>, <code>IndexResolutionTests.PublishedOutputMapsToItsSource</code>, <code>IndexResolutionTests.TheProjectRootHoldsEverySource</code>, <code>IndexResolutionTests.TypesAndMainResolveAPackageWithoutExports</code>, <code>IndexResolutionTests.WithoutAProjectRootNoConfigurationIsRead</code></td><td>structural</td></tr>
+<tr id="MVH9B9J64C" data-kind="table-row"><td>CMP-DRIVER-008(8)</td><td><code>ToolchainCommandTests.NoPartOfTheRillLanguageShipsWithATool</code></td><td>structural</td></tr>
+<tr id="PCVC49C3ZS" data-kind="table-row"><td>CMP-DRIVER-009(1)</td><td><code>CompileToolFixTests.ItListsEachRepairAndWritesNothing</code>, <code>RepairSessionTests.AProgramThatReachesALimitValidatesNothing</code>, <code>RepairSessionTests.ARepairThatRemovesItsErrorIsTheFix</code></td><td>structural</td></tr>
+<tr id="XPGRZ66GHX" data-kind="table-row"><td>CMP-DRIVER-009(2)</td><td><code>RepairSessionTests.ARepairThatRemovesItsErrorIsTheFix</code>, <code>RepairSessionTests.AValidRepairThatMayChangeTheMeaningIsNotTheFix</code>, <code>RepairSessionTests.WhatTheBudgetDoesNotReachIsNeverTheFix</code></td><td>structural</td></tr>
+<tr id="3CQPHA5G3D" data-kind="table-row"><td>CMP-DRIVER-009(3)</td><td><code>CompileToolFixTests.AllAppliesTheFixesAndApplyTheRepairsNamed</code>, <code>CompileToolFixTests.ARepairThatCannotBeMadeLeavesTheSources</code></td><td>structural</td></tr>
+<tr id="WJ06374T8W" data-kind="table-row"><td>CMP-DRIVER-009(4)</td><td><code>CompileToolFixTests.ASourceThatChangedMeanwhileStopsTheCommand</code></td><td>structural</td></tr>
+<tr id="BJT6S0AAN9" data-kind="table-row"><td>CMP-DRIVER-009(5)</td><td><code>CompileToolFixTests.ARepairThatDoesNotHoldIsWrittenAsDeclined</code>, <code>CompileToolFixTests.DiagnosticsAreWrittenAsCompileWritesThemWithEachRepairsIdAndState</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

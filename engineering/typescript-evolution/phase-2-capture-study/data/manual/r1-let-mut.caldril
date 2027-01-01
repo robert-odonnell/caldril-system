@@ -1,0 +1,12 @@
+// A native Caldril `let mut` captured and reassigned. Value capture (today, unchanged): prints 2, 21, 2.
+// With RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1 (every `let mut` declared in reference-capture mode): 2, 22, 22.
+fn main() -> i32 {
+  let mut n: i32 = 1;
+  let bump = fn() -> i32 { n = n + 10; return n; };
+  n = n + 1;
+  let read = fn() -> i32 => n;
+  @print_i32(read() + 0 * bump());
+  @print_i32(bump());
+  @print_i32(n);
+  return 0;
+}

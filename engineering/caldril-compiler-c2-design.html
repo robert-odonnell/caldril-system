@@ -1,0 +1,2443 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>C2: moving the Caldril compiler onto Caldril.Backend (design)</title>
+<article id="TCDBA6RRDM" data-kind="log">
+<h1>C2: moving the Caldril compiler onto Caldril.Backend (design)</h1>
+<p><strong>Status: approved by the owner on 2026-11-29</strong>, all 18 recommendations of section 8. Question 19 stays open until before F4.
+Gate C measures step C2.
+It was written against <code>main</code> at <code>969da6a6</code>.
+Paths are relative to the repository root.
+Line numbers are those of that commit.
+Sizes and timings are estimates unless they are marked as measured.</p>
+<p><strong>Owner amendment, 2026-12-04.</strong>
+Finish the feature families and extension work, use the shared backend for the compiler, Std and Prelude, and retire MIR at the earliest working cutover.
+Verify changes against explicit language and VM behavior.
+Preserve the TypeScript profile and safe defaults.
+The historical byte guards, old-against-new differential, recorded inventory ratchet, and their baseline infrastructure in the original plan are superseded as acceptance requirements.
+Gate C now uses the current compiler, its focused Caldril proofs, the TypeScript profile suite and examples, and native/WebAssembly agreement for platform-sensitive behavior.
+These checks establish acceptance for C2.
+The full repository run stays on the weekly schedule.</p>
+<p>The plan is a synthesis of three independent designs, which were judged against each other.
+Section 9 gives their scores and explains what this plan takes from each.</p>
+<section id="D7JQSKCJNC" data-kind="section">
+<h2>1. Summary and recommendation</h2>
+<p><strong>Recommendation.</strong>
+Keep the Caldril frontend and replace its back half.
+The frontend is <code>Caldril.Compiler.Syntax</code>, binding, HIR lowering with its semantic passes, and the type checker with its fact tables.
+The back half is MIR lowering, MIR verification, <code>RmodV6Emitter</code> and the MIR-based <code>.rdbg</code> collector.
+A new project, <code>Caldril.Compiler.Lowering</code>, lowers HIR plus the type-check facts straight into <code>Caldril.Backend.Ir.ExecutableProgram</code>.
+<code>ModuleEmitter</code> then becomes the single emitter for both languages.</p>
+<p>The work proceeds as a strangler, measured from the start:</p>
+<ol>
+<li><strong>Write the rules and build the measuring stick before migrating anything.</strong>
+Write the differential rule, record every Caldril program the repository compiles, build an old-against-new runner, and prove that it reports nothing when old is compared with old.
+Run every Caldril test program and example on WebAssembly for the first time, and fix what that shows.
+Compute a coverage matrix that ties every Caldril mechanism to programs that execute it, and add a test for each mechanism that no program executes.</li>
+<li><strong>Grow Caldril.Backend in language-neutral slices.</strong>
+Each slice adds one VM concept that Caldril needs and the backend lacks.
+Each is proven once in a new <code>Caldril.Backend.Tests</code> project.
+Each must leave every TypeScript-emitted module byte-identical.</li>
+<li><strong>Land the lowerer one feature family at a time, behind a switch that only test hosts and the harness can set, and that caldril-compile and caldril-browser never read.</strong>
+A case whose features have all landed must behave identically under the old and new back halves, on the native VM and on WebAssembly.
+A case that needs a family not yet landed is <em>pending</em>.
+The lowerer refuses that case by name.
+It is never approximated and never counted as a pass.</li>
+<li><strong>Move Std, then the Prelude, then unify the extension interfaces.</strong>
+Then run Gate C against a frozen baseline, flip the default, and delete MIR, the old emitter, the switch and the legacy extension interface in one block.</li>
+</ol>
+<p>Five choices carry most of the safety:</p>
+<ul>
+<li><strong>Caldril keeps its own semantics wherever the backend's TypeScript-shaped defaults differ.</strong>
+<ul>
+<li>Async stays on Std <code>Task&lt;T&gt;</code>, polled with <code>FIBER_YIELD</code> and then joined with <code>FIBER_JOIN</code>, with <code>Promote</code> for results and conventional stores.
+The backend's <code>&lt;&gt;Promise&lt;T&gt;</code> lowering stays TypeScript-only.
+It would change three things a Caldril program can observe: fault delivery (<code>@fiber_await</code> rethrows the task's exception, while <code>@fiber_join_i32</code> delivers a hard trap, VM-TRAP-011(1)), the store policy of the whole isolate (VM-RELOC-001(2)), and the exported Task ABI.</li>
+<li>Exceptions keep Caldril's real <code>Finally</code> handlers and its catches per code, catalog codes included.</li>
+<li>The relocating-stores flag is declared by the frontend.</li>
+<li>Caldril keeps its reference listing, its nominal tuples and its union contract identities.</li>
+</ul>
+</li>
+<li><strong>Contracts as well as behaviour.</strong>
+Gate C measures behaviour only.
+This plan also requires an index-free projection of every Caldril module's contract to stay equal, fingerprints and layouts included, so that TypeScript importers and pinned consumers keep working.
+Only bytes and content digests change.</li>
+<li><strong>No weaker encodings.</strong>
+Borrows, capabilities, grants and the relocating flag get their own IR forms.
+The safe-by-default checks stay in Semantics, unchanged.
+A new language-neutral IR verifier replaces the MIR verification gate.
+It adds backstops: an address never escapes, and a capability is never forged.</li>
+<li><strong>No hidden rules.</strong>
+Before code depends on them, <code>spec/40-compiler</code> gains three things: a chapter for the backend IR (CMP-IR), a chapter for Caldril lowering (CMP-CALDRIL-LOWER), and a rule for the differential with its normalization.
+The rules that exist only in code today are written down.</li>
+<li><strong>A ratchet.</strong>
+The set of equal cases can only grow.
+Every pending case must wait on the family the coverage matrix predicts.
+TypeScript output and the frozen legacy output stay byte-identical at every merge.</li>
+</ul>
+<p>The plan has 25 steps in nine waves.
+The first wave runs five streams in parallel.
+Once the core family lands, four feature families run in parallel.
+No VM change is needed, and no RMOD format change: the old emitter already writes every section and opcode Caldril uses.
+The only VM changes are fixes for pre-existing native-against-WebAssembly divergences, found in step H2.
+Estimated new code is 20 to 25 thousand lines: the lowerer about 8k, backend additions 6k to 9k, the harness and census 3k to 4k, plus tests.
+About 20 thousand lines are deleted: <code>Caldril.Compiler.Mir</code> (14k) and <code>Caldril.Compiler.Emit</code> (6.1k).</p>
+</section>
+<section id="RK7TXSWK9N" data-kind="section">
+<h2>2. What exists</h2>
+<section id="7Z6987G07B" data-kind="section">
+<h3>2.1 The Caldril pipeline</h3>
+<p>The Caldril compiler runs as one fixed pipeline in a single session (CMP-PIPELINE-002), orchestrated by <code>components/caldril-compiler/src/csharp/Caldril.Compiler.Driver/Pipeline/CompilerPipeline.cs:24-220</code> and driven by <code>CompilerDriver.cs:44-224</code>:</p>
+<ol>
+<li><strong>Inputs.</strong>
+The session holds stored source names (<code>std/...</code>, <code>src/...</code>), one <code>StringTable</code>, the Prelude source, and one <code>ReferenceContract</code> per reference.
+Std is added to every module except Std itself (<code>Inputs/InputLoader.cs:129-130</code>).</li>
+<li><strong>Parse.</strong>
+The parser is generated by RDPG from <code>components/caldril-compiler/grammar/Caldril.ebnf</code>.
+It produces a frozen, normalized <code>SyntaxModule</code>.</li>
+<li><strong>Bind.</strong>
+Three whole-module passes produce declarations, symbols and the export scope.
+DeclarationId and SymbolId are the identity model that later stages key by.</li>
+<li><strong>HIR and semantic passes.</strong>
+The HIR is untyped and source-anchored (CMP-HIR-001).
+The passes are the async wrapper/worker rewrite, capture analysis and shared-binding analysis (<code>Hir/HirLowerer.cs:30-45</code>).</li>
+<li><strong>Type check.</strong>
+It produces no typed tree.
+It produces about 25 frozen fact tables, keyed mostly by HIR <code>ExprId</code> (<code>TypeChecking/TypeChecker.cs:244-278</code>).
+Representation planning (storage kinds, layouts, dispatch tables, closure and cell layouts, generic ABI plans, async plans) happens during typing (<code>TypeChecker.cs:196-228</code>).</li>
+<li><strong>MIR lowering.</strong>
+It walks HIR, steered by the facts, into a basic-block graph with an exception side table.
+<code>MirProgram</code> embeds the whole <code>TypeCheckResult</code> (<code>Mir/Model/MirModel.cs:633-660</code>).
+Callables are pre-planned in a fixed order: sources, async workers, lambdas, named-function-value adapters, record-equality helpers (<code>Mir/Lowering/MirCompiler.cs:498-557</code>).</li>
+<li><strong>MIR verification.</strong>
+A mandatory defect gate (CMP-PIPELINE-005).
+It runs twice, the second time at the emitter boundary.</li>
+<li><strong>Emission.</strong>
+<code>RmodV6Emitter</code> reads MIR, the TypeCheckResult, BindingResult, HIR, and two Semantics internals: <code>ModuleTypeProjector</code>, reached through InternalsVisibleTo, and <code>NativeContracts</code>, which reads syntax.
+Its finalization (<code>RmodV6Emitter.cs:369-392</code>) stamps fingerprints, attaches extension provenance, always derives EXPORT_CONFORMANCE, sets the relocating flag only for <code>let ref mut</code> and cells, checks additivity, pins digests and verifies.</li>
+<li><strong>Publication.</strong>
+It writes the <code>.rmod</code>, the <code>Prelude.rmod</code> sidecar and the <code>rdbg 2</code> sidecar.</li>
+</ol>
+<p><strong>The Prelude is recompiled from source in every compilation</strong> as a nested sub-compilation (CMP-PIPELINE-007).
+At the RmodV6 target it is emitted with its intrinsic callables left without bodies (CMP-EMIT-009).
+Its emitted contract then replaces the semantic one, as the "effective prelude" (<code>CompilerPipeline.cs:84-122, 260-284</code>).
+Every module pins its digest.</p>
+<p><strong>Extensions</strong> are a loop the driver runs around the pipeline (<code>CompilerDriver.cs:107-183</code>): check, snapshot, emit a baseline, run hooks, synthesize Caldril into <code>__Extensions.e&lt;hex&gt;</code>, check again, then emit additively.
+The legacy <code>ICompilerExtension</code> view exposes the Caldril <code>SyntaxModule</code> and checker records (<code>CompilerExtensions.cs:18-51</code>).</p>
+</section>
+<section id="MCH0PM2Q72" data-kind="section">
+<h3>2.2 The TypeScript pipeline and Caldril.Backend</h3>
+<p><code>Caldril.TypeScript.Frontend</code> lowers its checked AST, through the vocabulary of <code>CheckerTypes</code>, into an <code>ExecutableProgram</code>.
+<code>Caldril.Backend.Emission.ModuleEmitter.Emit(program, original)</code> then emits an RMOD v6 image (<code>ModuleEmitter.cs:17-96</code>).
+The backend has 7,741 lines.
+It depends only on <code>Caldril.Rmod.Assembler</code>, so it is language-neutral by construction.
+Its semantics are TypeScript-shaped, though:</p>
+<ul>
+<li><strong>Numbers.</strong>
+Only f64. i32 appears only as the <code>ExitCode</code> alias at boundaries.
+Bitwise operations are JavaScript ToInt32 (<code>FunctionEmitter.EmitBitwise</code> in <code>FunctionEmitter.Bitwise.cs</code>).</li>
+<li><strong>Errors.</strong>
+One program error code, always exported.
+Every handler, finally included, is a <code>Catch</code> of that code (<code>FunctionEmitter.Exceptions.cs:310</code>).</li>
+<li><strong>Interfaces and async.</strong>
+Interfaces are structural shapes.
+Async uses a synthetic <code>&lt;&gt;Promise&lt;T&gt;</code> and forces relocating stores for any async function (<code>ModuleEmitter.Async.cs:67-68</code>).</li>
+<li><strong>No debug information.</strong>
+<code>DebugSpans: []</code> (<code>FunctionEmitter.cs:93</code>), and every local is a slot (<code>FunctionEmitter.cs:80-88</code>).</li>
+<li><strong>Exports.</strong>
+Every exported type is <code>ExportedTypeKind.Class</code> with the <code>Ordinary</code> role (<code>ModuleEmitter.Exports.cs:138-140</code>).</li>
+<li><strong>The Prelude.</strong>
+A Prelude reference at ordinal 0 is written unconditionally (<code>ModuleEmitter.cs:26</code>).</li>
+<li><strong>No IR verifier.</strong>
+The backend trusts frontend typing.
+A mistake surfaces as a <code>NotSupportedException</code> during emission, or when the serializer runs the assembler's <code>ModuleVerifier</code> (<code>RmodV6Serializer.cs:26</code>).</li>
+</ul>
+<p>Every IR record is <code>partial</code> and is meant to grow slice by slice (<code>Ir/ExecutableProgram.cs:9-15</code>).
+The backend's own tests live in the TypeScript test project (<code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Backend</code>).</p>
+</section>
+<section id="DNTHMW6CY5" data-kind="section">
+<h3>2.3 Where the pipelines already meet</h3>
+<p>Both pipelines build their images with the shared <code>Caldril.Rmod.Assembler</code>.
+They share its <code>ModuleBuilder</code>, serializer, decoder, <code>ModuleVerifier</code>, fingerprint builder, content digest, custom-section and provenance codecs, conformance-witness derivation, and the neutral extension records (<code>INeutralCompilerExtension</code>, <code>ExtensionProgram</code>; <code>Modules/CompilerExtensionContracts.cs:7-100</code>).
+Their finalization sequences differ, and so do their reference readers (<code>ReferenceContractReader</code> against <code>LinkedModule</code> and <code>VerifiedModuleFile</code>) and their extension orchestrations (<code>CompilerDriver.cs:107-183</code> against <code>TypeScriptCompiler.Extensions.cs:66-141</code>).</p>
+</section>
+<section id="ZX5T4GTPX2" data-kind="section">
+<h3>2.4 Feature matrix: Caldril feature against Caldril.Backend today</h3>
+<p>"Family" names the step of section 3 that closes the gap.</p>
+<table>
+<thead>
+<tr><th>Caldril feature</th><th>Caldril pipeline today</th><th>Caldril.Backend today</th><th>Family</th></tr>
+</thead>
+<tbody>
+<tr><td>i32, u8, i64, f32 with wrapping, trapping and conversion semantics (LANG-TYPE-002, LANG-EXPR-011/012)</td><td><code>MirRepresentation</code> (<code>MirModel.cs:10-59</code>); instruction selection (CMP-EMIT-005)</td><td><strong>Missing.</strong> f64 <code>Number</code> only. i32 exists only as <code>ExitCode</code>/<code>Int32</code> at boundaries (<code>ExecutableProgram.cs:30-67</code>; <code>Ir/Foreign.cs:63-89</code>). No remainder or bitwise-not. Bitwise is ToInt32 over f64</td><td>F1</td></tr>
+<tr><td>Control flow: switch with fallthrough, for, foreach over arrays, labelled break and continue</td><td><code>MirCompiler.cs:5082-5359</code> over a CFG</td><td><strong>Supported in structured form:</strong> If and Loop with step (<code>Ir/ExecutableProgram.cs</code>), Labelled, Breakable, BreakTo, ContinueTo (<code>Ir/ControlFlow.cs:20-40</code>). No switch node, so switch is desugared</td><td>F1</td></tr>
+<tr><td>foreach over the iterator protocol: <code>iterator()</code>, <code>moveNext()</code>, <code>current()</code> (LANG-STMT-004(3), STD-PROTO-010)</td><td><code>LowerIteratorForEach</code> (<code>MirCompiler.cs:5162-5170, 5238-5262</code>)</td><td><strong>Expressible</strong> as ordinary calls in a Loop, once class, interface and generic calls are</td><td>F8</td></tr>
+<tr><td>Default arguments (<code>CallResolver.Defaults.cs</code>), compound assignment and increments, <code>satisfies</code> (no code)</td><td>Argument assembly (CMP-MIR-LOWER-007(2)); place writes (CMP-MIR-LOWER-002(3))</td><td><strong>Expressible:</strong> the frontend supplies the filled argument list. Places are F2's</td><td>F1 (locals), F2 (places)</td></tr>
+<tr><td>Array literals with spread; record and object literals, with spread; object initializers; tuple destructuring (LANG-EXPR-009, -017, LANG-STMT-010)</td><td><code>ConstructionAndRuntimeLowerer.cs:233-321</code> (object spread), <code>:606-680</code> (array spread)</td><td><strong>Partial:</strong> ArrayLiteral, ArrayAppend and New exist, with no spread form, so spread lowers onto them</td><td>F1 (arrays), F4 (the rest)</td></tr>
+<tr><td><code>??</code>, optional chains and <code>!</code> (LANG-EXPR-015, -016)</td><td><code>MirCompiler.cs:2847-2850, 3971-3991</code></td><td><strong>Supported for references</strong> (<code>IsNull</code>, <code>Conditional</code>, <code>Let</code>). Nullable scalars need F5</td><td>F4 (references), F5 (scalars)</td></tr>
+<tr><td>Structs: by-value aggregates, memory-range locals, copy, box, unbox</td><td><code>CopyMemory</code>, <code>BoxStruct</code>, <code>UnboxStruct</code> (<code>MirModel.cs:321-335</code>); <code>LocalStorageKind.MemoryRange</code> (<code>BodyEmitter.cs:297</code>)</td><td><strong>Missing.</strong> HeapObject layouts only (<code>ModuleEmitter.cs:326-328</code>); <code>LocalMemorySize: 0</code> and slot-only locals (<code>FunctionEmitter.cs:83-88</code>)</td><td>F2</td></tr>
+<tr><td>ref and ref mut parameters, address-of, indirect places (LANG-FUNC-010)</td><td>Address-typed locals, <code>AddressOf</code>, <code>MirPlace.Indirect</code> (<code>MirCompiler.cs:2613-2639</code>; <code>ConstructionAndRuntimeLowerer.cs:994-1175</code>)</td><td><strong>Missing.</strong> No address type. Every signature is built as Value/Immutable (<code>ModuleEmitter.cs:212-244</code>; <code>ModuleEmitter.Generics.cs:79-89</code>; <code>ModuleEmitter.Shapes.cs:189-191</code>)</td><td>F2</td></tr>
+<tr><td>Declared and imported error codes, catalog-code catch and throw, finally, rethrow, defer (LANG-TRAP-001..011, CMP-EMIT-012)</td><td><code>ErrorCodeEmitter.cs</code>; <code>Catch</code> per program code and per catalog code, plus <code>Finally</code> handlers (<code>BodyEmitter.cs:1592-1612</code>); <code>LowerDefer</code> (<code>MirCompiler.cs:5579</code>)</td><td><strong>Partial.</strong> One code per program, always exported (<code>ModuleEmitter.Errors.cs:19-42</code>). One <code>IrCatch</code> per try (<code>Ir/Exceptions.cs:82</code>). Finally is a catch of the program's code (<code>FunctionEmitter.Exceptions.cs:310</code>), so it would not run for <code>throw DivByZero</code></td><td>F3</td></tr>
+<tr><td>Classes, inheritance, virtual and override dispatch, non-virtual methods</td><td>ObjectModelChecker dispatch tables (<code>ObjectModelAndLayout.cs:39-148</code>)</td><td><strong>Supported:</strong> <code>IrClass.Base</code>, <code>VTable</code>, <code>IrCallee.Virtual</code>. Methods outside the vtable get a null export slot (<code>ModuleEmitter.Exports.cs:118</code>)</td><td>F4</td></tr>
+<tr><td>Records: structural equality, IsRecord layout</td><td><code>RecordEqualityLowerer.cs</code>; <code>IsRecord</code> (<code>RmodV6Emitter.cs:1802</code>)</td><td><strong>Partial.</strong> A record can be a class, but IsRecord is never set and records cannot be exported</td><td>F4</td></tr>
+<tr><td>Enums (LANG-OBJ-011)</td><td>Enum layout (<code>RmodV6Emitter.cs:2009-2044</code>); constants inlined as i32 (<code>MirCompiler.cs:2832-2834</code>)</td><td><strong>Missing.</strong> No enum kind or layout</td><td>F1 (constants), F4 (types)</td></tr>
+<tr><td>Tuples: nominal <code>&lt;&gt;tuples.objectN</code></td><td>Module-local closed classes (<code>TypeResolver.Tuples.cs:65-74</code>)</td><td><strong>Different model.</strong> The backend's tuples are structural (TYPES kind 7). The Caldril model can be expressed as ordinary classes</td><td>F4</td></tr>
+<tr><td>Unions, string choices, nullable scalars (LANG-SHARED-001/002)</td><td><code>UnionLowering.cs</code>; union and string-choice identities projected into signatures (<code>ModuleTypeProjector.cs:157, 165</code>)</td><td><strong>Partial.</strong> The Object carrier boxes only f64 and bool (<code>Ir/Unions.cs:6-16</code>). <code>Reference()</code> never yields a Union, Tuple or StringChoice identity (<code>ModuleEmitter.cs:189-210</code>). Narrowing trap messages are phrased in TypeScript terms (<code>FunctionEmitter.Unions.cs:401-409</code>)</td><td>F5</td></tr>
+<tr><td>typeid, handle, object; intrinsics that take a type witness (Cast, Promote, OkTyped)</td><td><code>BodyTyping.cs:3218-3232</code></td><td><strong>Partial.</strong> Witnesses are synthesized internally. The witness kind is private (<code>FunctionEmitter.cs:32-33</code>)</td><td>F5</td></tr>
+<tr><td>Closures with value capture, named function values with a fresh identity per occurrence (LANG-FUNC-003/004)</td><td><code>CaptureAnalyzer.cs</code>; <code>NamedFunctionValueLowerer.cs</code></td><td><strong>Supported:</strong> <code>IrExpression.Closure</code>, <code>CallValue</code>, <code>ClosureBody</code>. TypeScript's policies (one function value per isolate, binding capture) must not be reused</td><td>F6</td></tr>
+<tr><td>Shared bindings (<code>let ref mut</code>) and relocating stores (CMP-SHARE-001..008)</td><td>Cell facts (<code>BodyTyping.cs:1429-1495</code>); flag for any ReferenceCapture local, even an elided one (<code>RmodV6Emitter.cs:373-376</code>)</td><td><strong>Partial.</strong> <code>IrClass.IsCell</code> and generic cells exist. The flag is derived from cells or async only (<code>ModuleEmitter.cs:19, 69-70</code>). No struct cells, and the elided-cell case cannot be expressed</td><td>F6</td></tr>
+<tr><td>Local nominal interfaces, IfaceBox (MAKE_IFACE), itables, interface templates, conformance witnesses</td><td><code>BodyEmitter.cs:640-648, 953</code>; <code>InterfaceConformanceWitness.Derive</code> (<code>RmodV6Emitter.cs:371</code>)</td><td><strong>Partial.</strong> Structural shapes, and calls into foreign interfaces. No local nominal interface. Only class type templates (<code>ModuleEmitter.Generics.cs:391, 513</code>). TypeScript patches implementations after emission (<code>PinnedInterfaceImplementation.cs</code>)</td><td>F7, F8</td></tr>
+<tr><td>Generics: templates, type witnesses, generic ABI conversions, type-argument envelope (CMP-GENERICS-001..017)</td><td><code>TemplateEmitter.cs</code>; <code>RmodV6Emitter.cs:487-578, 1057-1290</code></td><td><strong>Partial.</strong> Templates, generic classes and functions, generic bases, GENERIC_DISPATCH. Type arguments must be one-cell IR kinds (<code>ModuleEmitter.Generics.cs:93-101</code>), and non-parameter fields pass through <code>TypeArgument</code> (<code>:420</code>). This blocks Std's <code>Task&lt;T&gt;</code> with <code>mut fiberId: i32</code> (<code>components/caldril-compiler/std/task.caldril:5-8</code>)</td><td>F8</td></tr>
+<tr><td><code>with</code> store scopes, EXIT_STORE, Promote (LANG-STMT-008)</td><td><code>LowerWith</code> (<code>MirCompiler.cs:5589-5617</code>); <code>BodyEmitter.cs:403-409</code></td><td><strong>Missing.</strong> No EnterStore, ExitStore or Promote in the backend</td><td>F9</td></tr>
+<tr><td>Lazy module and static constants, <code>static const:Name</code> getters (CMP-TYPE-CHECK-017, CMP-EMIT-010)</td><td><code>LowerConstantInitializer</code> (<code>MirCompiler.cs:3866-3944</code>); getters (<code>:199-213</code>)</td><td><strong>Missing:</strong> no constant-cache protocol. MODULE_INIT exists but must stay absent from Caldril modules</td><td>F9</td></tr>
+<tr><td>Async over Std <code>Task&lt;T&gt;</code> and <code>Awaitable&lt;T&gt;</code> (LANG-ASYNC-001..010)</td><td><code>LowerAsyncStart</code> with <code>FiberSpawn</code>; poll loop with <code>FiberYield</code>, then <code>FiberJoin</code> (<code>MirCompiler.cs:3283-3550</code>); Promote for results</td><td><strong>Different semantics.</strong> <code>&lt;&gt;Promise&lt;T&gt;</code>, <code>FIBER_AWAIT</code> (<code>FunctionEmitter.Async.cs:26</code>), relocating stores forced. The Caldril model can be expressed with ordinary IR, intrinsics and closures, leaving <code>IsAsync</code> false</td><td>F10</td></tr>
+<tr><td>Isolates, capabilities, ISOLATE_SPAWN, grants (LANG-TYPE-010, VM-CAP-003)</td><td><code>CallResolver.cs:1457-1484, 1723-1750</code>; <code>BodyEmitter.cs:366-372</code></td><td><strong>Missing.</strong> No capability kind. <code>IsCapability</code> is always false (<code>ModuleEmitter.cs:320</code>). TypeArgument rejects capabilities</td><td>F11</td></tr>
+<tr><td>Native interfaces, <code>create&lt;T&gt;</code>, rights, NATIVE_TYPES (LANG-NATIVE-001..007)</td><td><code>NativeContracts.cs:24-69</code>; <code>AddNativeTypeWitnesses</code> (<code>RmodV6Emitter.cs:1900-2005</code>)</td><td><strong>Partial.</strong> Calls through <code>IrCallee.Native</code> with rights. No local native interface, no NATIVE_TYPES, no native interface bases</td><td>F11</td></tr>
+<tr><td>Tokens (LANG-DECL-009)</td><td><code>AddTokens</code> (<code>RmodV6Emitter.cs:2666-2724</code>)</td><td><strong>Missing.</strong> <code>AddToken</code> is never called, and contract tokens stay empty</td><td>F11</td></tr>
+<tr><td>Mailboxes, world services and grants: <code>@mailbox_*</code> (with <code>array&lt;Cap&lt;S&gt;&gt;</code>), <code>@service_*</code>, <code>@grant_*</code>, the delegable-marker check (CONTRACT-DELEGATE-002)</td><td>Intrinsic calls over <code>Cap&lt;S&gt;</code> (<code>CallResolver.cs:1723-1750</code>)</td><td><strong>Missing</strong> with the Capability kind: capability operands and untraced capability arrays</td><td>F11</td></tr>
+<tr><td>Intrinsic calls and intrinsic-interface methods: 175 catalog ids, 119 Prelude <code>fn @</code> declarations, and the String, Array, Object, result, Token, Cap and Awaitable interfaces</td><td>One <code>CALL_INTRINSIC</code> per id, except <code>@isolate_spawn_granted</code>, which emits <code>ISOLATE_SPAWN</code> (<code>BodyEmitter.cs:366-372</code>), and the Promote and array-allocation payloads with compiler-supplied operands (<code>MirModel.cs:343-372</code>)</td><td><strong>Supported as a mechanism</strong> (<code>IrExpression.Intrinsic</code>), for f64, bool and string operands only</td><td>F1 (scalars), then by operand kind: F3 trap payloads, F5 witnesses, F9 Promote and constants, F10 fibers, F11 capabilities and <code>ISOLATE_SPAWN</code></td></tr>
+<tr><td>MIR verification backstops (CMP-MIR-VERIFY-006 to -009; 21 codes): record fields are read-only; address-backed layouts and their GC reference offsets equal the facts; an array allocation's element-reference flag equals the element's traced-ness; definite assignment; no poison</td><td><code>MirVerifier.cs:1039-1062, 2001-2004, 3108-3122</code></td><td><strong>Missing:</strong> there is no IR verifier</td><td>B0, then rules in F1, F2, F4 and F11</td></tr>
+<tr><td>Debug spans and <code>.rdbg</code> (CMP-EMIT-013, CMP-DRIVER-005, VM-DIAG-007/012)</td><td><code>BodyEmitter.cs:118-220</code>; <code>ModuleDebugNames.cs:69-80</code> over MIR</td><td><strong>Missing.</strong> No span in the IR. The IR does carry <code>IrLocal.Name</code> and <code>IrField.Name</code></td><td>B0</td></tr>
+<tr><td>Exports: Interface, Struct, Record, Enum and Alias kinds, intrinsic roles, tokens, error-code flags</td><td>The checker's portable contract, remapped (<code>RmodV6Emitter.cs:353-361</code>)</td><td><strong>Partial.</strong> Functions, templates and classes, always Class/Ordinary</td><td>F4, F7, F12</td></tr>
+<tr><td>Prelude self-emission: no self-reference, intrinsic callables without bodies</td><td><code>RmodV6Emitter.EmitRuntimePrelude</code> (<code>RmodV6Emitter.cs:41-52</code>)</td><td><strong>Missing.</strong> The Prelude reference is unconditional, and a Prelude type import throws "Exact RMOD bytes required" (<code>ModuleContentDigest.cs:75-76</code>)</td><td>B0 (link), S2 (emit)</td></tr>
+<tr><td>References and pins: list and pin every given reference</td><td><code>RmodV6Emitter.cs:2479-2502</code></td><td><strong>Supported as a mechanism</strong> (<code>program.References</code> is written verbatim). The Caldril rule is written nowhere in spec</td><td>R0, F1</td></tr>
+<tr><td>Finalization and self-verification (CMP-EMIT-008)</td><td>Explicit <code>ModuleVerifier</code> (<code>RmodV6Emitter.cs:386-391</code>)</td><td><strong>Different.</strong> Verification happens only at serialization</td><td>B0</td></tr>
+<tr><td>Additive extension recompilation (CMP-EXTENSION-001)</td><td>Byte check against the original (<code>RmodV6Emitter.cs:377-383</code>)</td><td><strong>Supported:</strong> <code>Emit(program, original)</code> with <code>PreserveTables</code> (<code>ModuleEmitter.cs:56-67</code>)</td><td>X1</td></tr>
+<tr><td>MODULE_INIT and DECLARATIONS</td><td>Never written</td><td><strong>Supported for TypeScript only.</strong> They must stay absent from Caldril modules, or TypeScript consumers misclassify them (<code>RillModules.cs:200-205</code>)</td><td>Every family (projection)</td></tr>
+<tr><td>Determinism of emission order</td><td>Function order from MIR, or from the original program when one is present</td><td><strong>One weakness:</strong> instantiation roots enumerate a Dictionary's Values (<code>ModuleEmitter.Generics.cs:530-536</code>)</td><td>B0</td></tr>
+</tbody>
+</table>
+</section>
+<section id="KF5DYFHVP2" data-kind="section">
+<h3>2.5 Evidence available today</h3>
+<ul>
+<li><strong>Caldril programs in files.</strong>
+The inventory includes <code>.caldril</code> files: Std (32, including the Prelude), examples (20), portable proofs (18), browser tests (9), Index fixtures (12), TypeScript-suite Caldril fixtures (7), fuzz-seed sources (3), natives (2), Greeter (2), scripting-contract (2) and capture-study data (27).</li>
+<li><strong>Caldril programs inline in tests.</strong>
+The largest body of Caldril programs is inline in <code>Caldril.Compiler.Tests</code>: about 2,394 tests.
+Their harness funnels through <code>CompilerExecutionTests.cs:5013-5110</code>, <code>:5230</code> and <code>:5316</code>.
+None of these modules is kept.</li>
+<li><strong>Caldril programs in other suites.</strong>
+<code>Caldril.Hosting.Tests</code> compiles inline programs with the packaged caldril-compile and runs them on <code>caldril_host</code> (<code>RillMachineBudgetTests.cs:16-42, 111-122</code>).
+The <code>Caldril.Rename.Tests</code> fixture compiles a three-module project (<code>Fixture.cs:28-31</code>).
+Neither passes through a Caldril.Compiler.Tests chokepoint.</li>
+<li><strong>Tool runs that are not behaviour.</strong>
+The suites run <code>caldril-disassemble</code> 40 times as a disassembly oracle, <code>caldril-trace</code> 3 times (one line per instruction, with its pc and opcode; VM-DIAG-009(3)) and <code>caldril-debug</code> once.
+Their output depends on the bytes by design.</li>
+<li><strong>Structural-only evidence.</strong>
+Of the conformance clauses of CMP-SEM-PASS, CMP-MIR-LOWER, CMP-GENERICS, CMP-EMIT and CMP-NATIVE, 106 of 129 are evidenced only by tests that inspect MIR or the emitted shape (measured from the chapters' conformance tables).
+15 of the 31 CMP-SHARE clauses have no evidence at all.
+G2 retires or rebases those tests, so for these rules the differential is the only successor evidence.</li>
+<li><strong>Parity on WebAssembly.</strong>
+No Caldril.Compiler.Tests program and no example has ever run on WebAssembly.
+Native-against-WebAssembly parity (<code>scripts/verify/parity.mjs</code>) covers the TypeScript suite's kept modules and three fragment modules.
+It compares stdout only.</li>
+<li><strong>Unclear Gate C terms.</strong>
+"RMOD fragments' sources" has no referent: <code>Caldril.Rmod.FragmentTests</code> references only the assembler and builds its modules by hand.
+"Conformance fixtures" is defined nowhere.</li>
+<li><strong>No written comparison rule.</strong>
+No spec rule mentions Caldril.Backend or a differential.
+<code>CMP-CONFORM-009</code> is already taken, by dump conformance.</li>
+<li><strong>Tools to reuse.</strong>
+<code>Caldril.Rename</code>'s <code>TransientModules</code> observes every module the suites serialize (622 base Caldril modules in the B2 inventory).
+<code>RILL_TS_KEEP_DIR</code> keeps run modules.
+<code>async-faults-wasm.test.mjs:28-48</code> reuses one WebAssembly runtime per worker.
+<code>RILL_TS_SEAM=stub</code> is a precedent for an A/B switch used only by tests.</li>
+</ul>
+</section>
+<section id="ZB6XR9W4JF" data-kind="section">
+<h3>2.6 Couplings to cut before a second back half can exist</h3>
+<ul>
+<li><code>ModuleTypeProjector</code> reached through InternalsVisibleTo (<code>Caldril.Compiler.Semantics/Properties/AssemblyInfo.cs:3</code>; <code>TypeIdentityBuilder.cs:21-34</code>).</li>
+<li><code>NativeContracts</code> reading the syntax tree (<code>NativeContracts.cs:33-36, 59-66</code>).</li>
+<li>The emitter reading HIR (<code>RmodV6Emitter.cs:221, 262, 373, 726, 2136</code>).</li>
+<li><code>MirProgram</code> embedding the TypeCheckResult (<code>MirModel.cs:633-660</code>).</li>
+<li>Two reference readers over the same bytes.
+Both verify.
+<code>ModuleReader</code>'s decoder runs <code>ModuleVerifier.Verify</code> on every image it decodes and refuses one that fails (<code>RmodV6ModuleDecoder.cs:119-125</code>), so <code>VerifiedModuleFile</code>, which decodes through <code>ModuleReader</code>, verifies too (<code>VerifiedModuleFile.cs:6-19</code>).
+The Caldril reader verifies a second time (<code>ReferenceContractReader.cs:101-108</code>), but its refusal is never reached: the decoder refuses first.
+The TypeScript path also verifies a second time, in caldril-compile (<code>CompileToolApplication.cs:346-352</code>).
+<em>Corrected on 2026-11-30: this item said that <code>VerifiedModuleFile</code> only decodes and hashes.
+P1 found that it verifies.</em></li>
+</ul>
+</section>
+</section>
+<section id="3ASXVR1BSH" data-kind="section">
+<h2>3. The plan</h2>
+<section id="58T1XNG22D" data-kind="section">
+<h3>3.1 Conventions</h3>
+<p><strong>Sizes</strong> count changed lines: S is under 1.5k, M is 1.5k to 4k, L is 4k to 8k, and XL is over 8k (two streams).</p>
+<p><strong>The standard family exit</strong> applies to every step F1 to F12:</p>
+<ol>
+<li>Every case whose features all lie in landed families compiles under the Unified back half and is equal under the differential (section 5) on the native VM and on WebAssembly.
+The contract projection and the debug-information check are clean.</li>
+<li><strong>No vacuous exit.</strong>
+Every H3 row of the family has at least one equal case that executes it on both VMs.
+A case that is compile-only, refused by both back halves, native-only or pending does not count.</li>
+<li>No pending case waits only on landed families.
+The census predicts, for each case, the set of families it needs.
+A pending refusal must name a family in that set that has not landed; a pending refusal that names any other family fails the run.</li>
+<li>The checked-in ratchet of equal cases grows and never shrinks.</li>
+<li>Every TypeScript-emitted module is byte-identical to the stream's merge base.
+Every Legacy-emitted Caldril module is byte-identical to the baseline, apart from the cases of a recorded re-baseline (R0).</li>
+<li>Each new IR mechanism has one proof in <code>Caldril.Backend.Tests</code>, and each new verifier rule has one refusal test.</li>
+<li>The IR verifier accepts every Unified-emitted module.</li>
+<li>Compiling a case twice under Unified gives identical bytes.</li>
+<li>The family's CMP-IR and CMP-CALDRIL-LOWER rules are written, and cited by <code>// spec:</code> lines.</li>
+<li><code>rl run repo.verify --with-wasm</code> passes on the merged tree.</li>
+</ol>
+<p><strong>The full differential</strong> is every pair of section 5.7 that applies at that step: B against L (bytes), L-native against U-native, U-native against U-WASM, and, from S1, B against U on both VMs.
+"Four-run" is not used, because it is ambiguous between the candidate's four runs and B against U.</p>
+<p><strong>Stream rules.</strong></p>
+<ul>
+<li>Each new <code>Ir/*.cs</code> and <code>Emission/*.cs</code> partial file has one owning stream.</li>
+<li>Shared switch points change only through entries agreed in the wave brief.
+These are the statement and expression dispatch in <code>FunctionEmitter.cs</code>, the <code>IrTypeKind</code> enum and <code>ModuleEmitter.Emit</code>.
+New enum members are reserved in the brief, as compiled-format numbers are.</li>
+<li>New spec rule ids and decision ids are ULIDs from <code>rl run ids.new</code> until merge.</li>
+<li>Every stream hands over only after the differential and both byte-identity guards pass on its branch.
+Claude merges in dependency order and reruns them on the merged tree.</li>
+<li>Harness scripts have a node core, because the Codex sandbox cannot run pwsh.</li>
+</ul>
+</section>
+<section id="WE2T5HYPZN" data-kind="section">
+<h3>3.2 Waves and dependencies</h3>
+<pre><code>Wave 1   R0 rules+baseline    H1 recorder+runner    H4 projection+guards    P1 decoupling    B0 backend foundations
+Wave 1b  H2 old-native vs old-WASM triage (needs H1)       H3 coverage matrix + gap tests (needs H1)
+Wave 2   M1 switch + lowering skeleton (needs H1, P1, B0)
+Wave 3   F1 core (needs M1; its exit needs H2, H3)          X1 extension producer starts (needs P1)
+Wave 4   F2 values+borrows   F3 exceptions   F4 classes/records/enums/tuples   F5 unions/witnesses
+Wave 5   F6 closures+cells (F2,F4)   F7 nominal interfaces (F4)   F9 stores+constants (F3,F5)
+Wave 6   F8 generics (F2,F4,F5,F6,F7)
+Wave 7   F10 async (F6,F8,F9)   F11 isolates/capabilities/natives/tokens (F6,F8)
+Wave 8   F12 contract sweep  -&gt;  S1 Std  -&gt;  S2 Prelude          X1 exit (needs F12)
+Wave 9   G1 flip, refresh, Gate C  -&gt;  G2 retire and rewrite   (G1 and G2 merge to main as one block)</code></pre>
+<p>The critical path runs B0, M1, F1, F2 (XL), F6, F8, F10, F12, S1, S2, G1, G2.
+Wave 1 runs five streams, wave 4 four, wave 5 three, and wave 7 two.</p>
+</section>
+<section id="7K7Y8RSYGN" data-kind="section">
+<h3>3.3 Steps</h3>
+<section id="YAWSTK1WG0" data-kind="section">
+<h4>R0. Rules, decisions and the baseline pin</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The decision record.</strong>
+<code>rl run ids.new --prefix ENG-2026 --slug caldril-compiler-on-caldril-backend</code> starts the record "Caldril compiler on Caldril.Backend (C2)". It records the owner's answers to section 8 and settles the extension synthesis language.</li>
+<li><strong>Spec, all DRAFT, with ULID ids:</strong>
+<ul>
+<li><code>spec/40-compiler/24-executable-ir.html</code> (CMP-IR-*).
+The backend IR as the contract of both frontends: the semantics of each node, the IR verifier's rules, the finalizer's order, and the relocating-stores declaration.
+It starts as a skeleton, and each family fills its part.</li>
+<li><code>spec/40-compiler/25-caldril-lowering.html</code> (CMP-CALDRIL-LOWER-*).
+The lowering from HIR and facts to IR: the callable pre-plan order and the generated-name scheme, ported from <code>MirCompiler.cs:498-557</code> so that frame names and <code>.rdbg</code> stay the same; evaluation order; cleanup order; constant first read; generic ABI conversions.
+It is transcribed from CMP-MIR-LOWER-001..009, CMP-SEM-PASS-005..009, CMP-SHARE-005/006 and CMP-EMIT-005/009/010/012.
+It includes the anti-drift rule: where MIR used a given intrinsic or opcode family (Cast, Promote, OkTyped, the constant protocol, <code>FIBER_JOIN</code>, <code>ISOLATE_SPAWN</code>), the lowerer uses the same one.
+It never substitutes a TypeScript-shaped backend node unless that node's semantics are proven identical by a written rule.
+Two more constraints are written with it, because the differential compares what they decide:
+<ul>
+<li>the lowerer allocates the objects MIR allocates, in the same order, with no extra boxes, environments or temporaries, so heap-quota cases stay exact;</li>
+<li>locals keep the order of CMP-MIR-LOWER-002(1), so <code>.rdbg</code> slot records keep their meaning.</li>
+</ul>
+</li>
+<li><strong>In CMP-CALDRIL-LOWER, the lowerer is a whitelist.</strong>
+Each family lists the HIR node kinds, fact kinds and value representations it lowers.
+Anything not listed raises <code>C2-pending(&lt;family&gt;)</code>, by the representation facts and not by syntax, so a capability, token or address reached through a field, a generic argument or an import is refused until its family lands.
+There is no default case that approximates.</li>
+<li>A rule <code>CMP-CONFORM-&lt;ULID&gt;</code>, "Old-against-new differential", in <code>18-compiler-conformance.html</code>.
+It holds the corpora, observables, normalization, case classes, pairs and pass rule of section 5, and gives the two undefined Gate C terms their referents.</li>
+<li>A rule <code>CMP-PIPELINE-&lt;ULID&gt;</code> for the transitional back-half switch: only in-process test hosts and the harness-only compile host can set it, caldril-compile and caldril-browser never read it, and it is removed in G2.</li>
+</ul>
+</li>
+<li><strong>Rules that exist only in code, written down:</strong>
+<ul>
+<li>a Caldril module lists and pins every reference it was given, Std included (<code>RmodV6Emitter.cs:2479-2502</code>; <code>InputLoader.cs:129-130</code>), in CMP-SOURCE-005 or RMOD-DEPENDENCY-001;</li>
+<li>the relocating-stores requirement is declared by the frontend (CMP-SHARE-008(1)).</li>
+</ul>
+</li>
+<li><strong>Drifts recorded for X1:</strong> CMP-EMIT-011(1) promises source entries that no Caldril code emits, and CMP-EXTENSION-001(3) names synthesized sources differently from the driver (<code>CompilerDriver.cs:146</code>).</li>
+<li><strong>Invariants for the whole of C2:</strong>
+<ul>
+<li>C2 makes no VM behaviour change and no RMOD format change.
+A step that seems to need one stops for a decision.
+The only exception is H2's fixes for pre-existing divergences.</li>
+<li>The legacy back half is frozen.
+Semantics changes only through P1's byte-neutral refactor, or through a bug fix applied to both back halves with a recorded re-baseline.</li>
+<li><strong>The freeze binds every change on <code>main</code>, not only C2's streams.</strong>
+Its scope is what Legacy output depends on: <code>Caldril.Compiler.Syntax</code>, <code>Semantics</code>, <code>Mir</code>, <code>Emit</code>, <code>Driver</code> and the parts of <code>Caldril.Rmod.Assembler</code> the legacy emitter calls.
+Any merge that changes a Legacy-emitted byte, TypeScript work in the assembler included, needs a recorded re-baseline: the cases it changes, why, and a rebuilt baseline world at a new pin.
+The TypeScript byte guard compares a branch with its merge base, so TypeScript work outside C2 keeps its own gates.</li>
+<li><strong>C3 renames.</strong>
+A Layer 1 rename that changes a stored source name, a Caldril namespace or a path a case reads (<code>std/</code>, <code>examples/</code>, <code>components/caldril-vm/tests/</code>, <code>eng/fixtures/</code>) is held until after G2, because B against U compares stored source names and trap locations.
+Other Layer 1 renames are applied only between family merges.</li>
+</ul>
+</li>
+<li><strong>The relaxation criteria.</strong>
+R0 approves the criteria for the native-only, nondeterministic and representation-sensitive classes (section 5.6).
+The lists themselves cannot exist yet: H2 produces the native-only and nondeterministic lists, and a representation-sensitive entry needs a measured, explained difference.
+The owner approves each list when it is produced, and each later entry on its own, in the C2 decision record.</li>
+<li><strong>The baseline pin.</strong>
+Pin <code>main</code> after the queued Caldril compiler fixes ("Caldril bugs first") and before P1 lands.
+Build the baseline world once, in a separate clone at <code>/work/caldril/c2-baseline/&lt;sha&gt;</code>, with <code>rl run package.build</code> and <code>rl run wasm.build</code>.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>The owner accepts the record.</li>
+<li><code>rl run docs.check</code>, <code>rl run conformance.check</code> and <code>rl run ids.check</code> pass.</li>
+<li>Every Gate C term has a written referent.</li>
+<li>The baseline sha is recorded in the record and in the manifest.</li>
+<li>Building the baseline world twice gives identical bytes.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+S: documentation, about 1.5k lines.</li>
+<li><strong>Parallel with.</strong>
+H1, H4, P1 and B0 start beside it.
+None of them exits before the differential rule is accepted.</li>
+</ul>
+</section>
+<section id="V68N4KQASQ" data-kind="section">
+<h4>H1. Recorder, inventory and the differential runner</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The recorder.</strong>
+A recorder behind <code>RILL_C2_RECORD=&lt;dir&gt;</code> sits at the harness chokepoints: <code>CompileAndRun*</code> (<code>CompilerExecutionTests.cs:5013-5090</code>), <code>CreateDriver</code> (<code>:5096</code>), <code>RunToolAsync</code> for caldril-run (<code>:5230</code>), <code>SeparateCompilation</code> (<code>:5316</code>), <code>SharedStandardLibrary.cs:30-41</code>, <code>Caldril.TypeScript.Frontend.Tests/RillFixtures.cs:21-37</code>, the 16 <code>Driver/*.cs</code> files that construct a <code>CompilerDriver</code>, and the two compile sites outside Caldril.Compiler.Tests: <code>Caldril.Hosting.Tests/RillMachineBudgetTests.cs:111-122</code> and the <code>Caldril.Rename.Tests</code> fixture (<code>Fixture.cs:28-31</code>).
+Each case records:
+<ul>
+<li>its stored source names and text;</li>
+<li>its request shape (source or project, references as case ids, <code>--no-stdlib</code>, options);</li>
+<li>its run spec: the tool (<code>caldril-run</code>, <code>caldril-trace</code>, <code>caldril-debug</code> or <code>caldril_host</code>), the run profile (counted with its budget, or the native run profile), grants, limits, program arguments, stdin and mounted files;</li>
+<li>its native outcome;</li>
+<li>the test's full name, theory row and ordinal, and the spec rules it cites.
+A <code>caldril-disassemble</code> run is recorded as a representation check, not as a behaviour case.</li>
+</ul>
+</li>
+<li><strong>Completeness.</strong>
+Every module that <code>Caldril.Rename</code>'s <code>TransientModules</code> sees the Caldril suites serialize maps, by digest, to a recorded case or to a listed non-case.
+A module with neither fails the recording.</li>
+<li><strong>The file corpora,</strong> enumerated with <code>git ls-files</code>.
+The examples' stdin and expectation tables move from <code>eng/test-examples.ps1</code> into one data file, which both <code>examples.test</code> and the harness read.</li>
+<li><strong>Storage.</strong>
+Cases are stored under <code>/work/caldril/c2/cases</code> and are not checked in.
+One manifest is checked in, <code>components/caldril-compiler/tests/Differential/manifest.json</code>.
+It holds stable case ids and each case's class with its written reason.</li>
+<li><strong>The runner,</strong> <code>scripts/compiler/differential.mjs</code>, registered as <code>rl run compiler.differential</code> with thin sh and ps1 wrappers.
+Its options are <code>--base</code>, <code>--cases</code>, <code>--family</code>, <code>--pairs</code>, <code>--wasm</code> and <code>--first-only</code>.
+It:
+<ul>
+<li>builds or reuses the worlds of section 5;</li>
+<li>caches baseline modules by (case digest, base sha);</li>
+<li>runs each native case with its recorded tool and profile, and WebAssembly with one reused <code>RillRuntime</code> per worker and world;</li>
+<li>normalizes outcomes by the rule;</li>
+<li>writes its report under <code>/work/caldril/verify-reports</code>.</li>
+</ul>
+</li>
+<li><strong>Guards against a vacuous pass,</strong> checked by the runner on every run:
+<ul>
+<li>the recorded case set equals the manifest, in both directions, so a lost test or a broken recorder fails the run rather than shrinking it;</li>
+<li>B and L each reproduce the case's recorded in-suite outcome, so an environment fault that breaks both worlds alike is reported as a fault, not as equality;</li>
+<li>every U module was produced by the Unified back half, as its compile report states (M1); a U module without that mark fails the run.</li>
+</ul>
+</li>
+<li><strong>Registration.</strong>
+The runner is added to <code>scripts/verify-impact.json</code> under <code>@emission</code> and the compiler rules, and to <code>verify.weekly</code>.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Two recordings of the same tree give the same case set and digests.</li>
+<li>Replaying every recorded case through the command line reproduces its in-suite outcome.
+The only exceptions are the listed in-suite-only cases, such as the in-process extension tests.</li>
+<li>Comparing baseline against baseline reports zero differences, and two runs give byte-identical reports.</li>
+<li>A mutation injected into a scratch build's emitter is reported with the right case and first difference.</li>
+<li>Each vacuity guard is proven once: a manifest case removed from a recording, and a broken Std path in both worlds, each fail the run.</li>
+<li>The wall time is measured and recorded in <code>engineering/test-suite-speed.html</code>.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+R0, H4, P1, B0.</li>
+</ul>
+</section>
+<section id="AX34VXQEVK" data-kind="section">
+<h4>H2. Old-native against old-WebAssembly triage</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li>Run every Caldril test program and example on WebAssembly for the first time.
+Each divergence is one of two things:
+<ul>
+<li>a pre-existing VM determinism bug, fixed on <code>main</code> as an ordinary bug fix with a test (the only VM change C2 admits);</li>
+<li>a case the WebAssembly runtime cannot express (program arguments, <code>--max-heap</code>, <code>--max-isolates</code>; <code>caldril-runtime.js:331-359</code>), classified native-only with that reason.</li>
+</ul>
+</li>
+<li>Exit statuses are compared modulo 256 across the two VMs.
+Load failures are compared by refusal name.</li>
+<li>Wire in the orphans:
+<ul>
+<li><code>hardening-wasm.test.mjs</code> and <code>metadata-conformance.test.mjs</code> into <code>wasm.test</code>;</li>
+<li><code>examples/familytree</code> into <code>examples.test</code>;</li>
+<li><code>components/caldril-vm/tests/portable/proofs/live_count.caldril</code> gets a consumer, or is deleted.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Old-native equals old-WebAssembly for every case eligible for both VMs.</li>
+<li>The owner has approved the native-only and nondeterministic lists, each entry with its reason, in the C2 decision record.</li>
+<li>The orphans are in their suites.</li>
+<li><code>rl run repo.verify --with-wasm</code> passes.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M to L. The number of bugs is unknown until the first run.</li>
+<li><strong>Parallel with.</strong>
+H3, H4, P1, B0, M1.
+It must exit before F1 exits.</li>
+</ul>
+</section>
+<section id="QZ8J5TWB1D" data-kind="section">
+<h4>H3. Coverage matrix and gap tests</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The taxonomy.</strong>
+<code>engineering/c2/features.json</code> has one row per mechanism in the matrix of section 2.4, refined to observable mechanisms.
+Examples:
+<ul>
+<li><code>exc.finally-on-catalog-code</code>;</li>
+<li><code>exc.throw-in-catch-skips-siblings</code>;</li>
+<li><code>struct.copy-on-assign</code>;</li>
+<li><code>ref-mut.field-argument</code>;</li>
+<li><code>store.exit-on-trap</code>;</li>
+<li><code>const.poison-after-abort</code>;</li>
+<li><code>async.fault-is-hard-trap</code>;</li>
+<li><code>async.interleaving</code>;</li>
+<li><code>share.elided-cell-flag</code>;</li>
+<li><code>nfv.fresh-identity</code>;</li>
+<li><code>switch.fallthrough-with-defer</code>.
+Each row has a family, its spec rules and a detection predicate.</li>
+</ul>
+</li>
+<li><strong>Rows from the spec, not only from the matrix.</strong>
+Every conformance clause of CMP-SEM-PASS, CMP-MIR-LOWER, CMP-GENERICS, CMP-EMIT, CMP-NATIVE and CMP-SHARE whose evidence is structural only or missing (section 2.5) is a row, unless it is marked representation-only with a reason (for example CMP-MIR-007's arena numbering).
+So is every LANG clause the matrix names.
+These are the rules whose structural tests G2 retires, so their rows carry their evidence forward.</li>
+<li><strong>The census tool.</strong>
+It runs the old driver in process and tags each case from:
+<ul>
+<li>its HIR node kinds;</li>
+<li>its fact tables (CellFact, AsyncLowering, CallTarget kinds, LocalMemory storage, pass styles, constant facts);</li>
+<li>its MIR statement and terminator kinds;</li>
+<li>its emitted RMOD (layout kinds, handler kinds, sections, opcodes).</li>
+</ul>
+</li>
+<li><strong>The matrix.</strong>
+The census generates <code>engineering/c2/coverage-matrix.md</code>, with a check mode.
+The matrix holds:
+<ul>
+<li>per-family unlock counts, which confirm or amend the family order;</li>
+<li>the gap list;</li>
+<li>the diagnostics MIR lowering raises (CMP-MIR-LOWER-009), and the emission refusals (CMP-EMIT-010(2) operand limits, and the <code>NotSupportedException</code> refusals the pipeline reports as "unavailable", <code>CompilerPipeline.cs:205-219</code>), which the new lowerer must reproduce as the same compile refusals or list as reviewed differences;</li>
+<li>for each case, the set of families it needs;</li>
+<li>the Std and Prelude exports, and the intrinsic ids, that no executing case calls.</li>
+</ul>
+</li>
+<li><strong>Gap tests.</strong>
+Each gap mechanism gets one minimal Caldril.Compiler.Tests execution test with <code>// spec:</code> lines, whose observable output depends on the mechanism.
+Such a test is recorded automatically and counts as conformance evidence.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Every row has at least one executing case eligible for both VMs.</li>
+<li>Every Std and Prelude callable export, every intrinsic-interface method and every intrinsic id the Prelude declares is executed by at least one case eligible for both VMs, or is listed with a reason the owner approved (for example a host service no test host provides).
+Without this, Gate C's "Std" and "the Prelude" would be compared through their contracts alone.</li>
+<li>The matrix regenerates byte-identically.</li>
+<li>The gap tests pass, and old-native equals old-WebAssembly on them.
+Baseline modules for new cases are compiled on demand by the baseline world.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+H2, H4, P1, B0, M1.
+It must exit before F1 exits.</li>
+</ul>
+</section>
+<section id="6KGG3FVCB9" data-kind="section">
+<h4>H4. Contract projection and byte-identity guards</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The contract projection,</strong> an index-free projection of every module, built on <code>Caldril.Rename</code>'s <code>TransientModules.cs</code> and <code>ModuleComparison.cs</code>.
+Section 5.8 lists its content.</li>
+<li><strong>Two byte-identity guards:</strong>
+<ul>
+<li>every module the TypeScript suites emit, observed at the serializer;</li>
+<li>every Legacy-emitted Caldril module against the baseline world, starting from the B2 inventory of 622 modules.</li>
+</ul>
+</li>
+<li>Both guards are <code>rl</code> scripts that streams and the merge can call.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Projecting old against old gives no difference.</li>
+<li>Seeded mutations are detected, which proves the tool once: a field offset, a slot order, a pass style and an error-code flag.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+H1, P1, B0.</li>
+</ul>
+</section>
+<section id="EY3BAZ6F65" data-kind="section">
+<h4>P1. Frontend decoupling and one reference reader</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>A public, immutable read model in Semantics for lowering:</strong>
+<ul>
+<li>type identity projection, replacing InternalsVisibleTo access to <code>ModuleTypeProjector</code>;</li>
+<li>native contracts as checker facts (<code>NativeFacts</code>), so neither back half reads syntax;</li>
+<li>public views of the runtime-operation, compiler-supplied-operand, layout and dispatch facts.</li>
+</ul>
+</li>
+<li><strong>One reference reader.</strong>
+References are read once, through <code>VerifiedModuleFile</code>.
+One decode, one <code>ModuleVerifier.Verify</code> and one digest yield both the <code>SemanticModuleContract</code> and binding export scope (for the checker) and a <code>LinkedModule</code> (for the backend).
+<code>VerifiedModuleFile</code> does verify, through <code>ModuleReader</code>'s decoder (section 2.6), so reading through it refuses an unverifiable reference, with the decoder's diagnostic text, which is the text the Caldril reader already gave.
+<em>Corrected on 2026-11-30: this item said that <code>VerifiedModuleFile</code> does not verify.</em></li>
+<li>The legacy MIR and emitter move to these APIs.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Legacy byte identity over the inventory, and TypeScript byte identity.</li>
+<li>Every reference-refusal test (missing, malformed and unverifiable references, and the <code>Fixtures/Security</code> modules) gives the same diagnostic as before.</li>
+<li><code>rl run compiler.test</code> passes.</li>
+<li>No InternalsVisibleTo from Semantics to Emit remains, and <code>NativeContracts</code> takes no <code>SyntaxModule</code>.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+H1 to H4, B0.</li>
+</ul>
+</section>
+<section id="M9MQKB07BS" data-kind="section">
+<h4>B0. Backend foundations (no Caldril feature yet)</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong><code>Caldril.Backend.Tests</code>,</strong> a language-neutral project.
+<code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Backend/*.cs</code> moves into it.</li>
+<li><strong>The IR verifier,</strong> run by <code>ModuleEmitter.Emit</code> for both frontends.
+Its first rules check node typing, definite assignment, jump targets, exception scopes, and refuse unknown node kinds.
+Families add rules later.
+<ul>
+<li><strong>It succeeds <code>MirVerifier</code>, so it ports it.</strong>
+Each CMP-MIR-VERIFY clause and each of the 21 <code>MirVerificationCode</code>s maps to a CMP-IR rule, landing in the family that first needs it, or is recorded in CMP-IR as not applicable to a structured IR, with its reason (for example CMP-MIR-VERIFY-007's block-graph checks).
+The safety backstops among them are named rules: read-only record fields (F4), address-backed layouts and GC reference offsets equal to the frontend's facts (F2), and the array-allocation element-reference flag equal to the element's traced-ness (F1).</li>
+<li><strong>A verifier failure is a compiler defect</strong> (CMP-MIR-VERIFY-003): an internal compiler error, never a user diagnostic, for both frontends.</li>
+</ul>
+</li>
+<li><strong>A shared <code>ModuleFinalizer</code></strong> in <code>Caldril.Rmod.Assembler</code>.
+Its order: stamp fingerprints; derive conformance witnesses by frontend policy; attach provenance; apply the declared relocating flag; close type imports, the Prelude included; check additivity; pin digests; call <code>ModuleVerifier</code> explicitly.
+The backend calls it.
+The legacy emitter keeps its own frozen sequence, and H4's projection shows the two agree.
+The two pipelines order two steps differently today: Caldril attaches provenance and then derives witnesses (<code>RmodV6Emitter.cs:370-371</code>), and TypeScript derives witnesses first (<code>ExtensionInspection.cs:171</code>, then <code>TypeScriptCompiler.Extensions.cs:114</code>).
+The finalizer keeps each frontend's order until a proof in <code>Caldril.Backend.Tests</code> shows the two orders give equal images.</li>
+<li><strong><code>ExecutableProgram.RequiresRelocatingStores</code>,</strong> declared by the frontend.
+The backend refuses a declaration weaker than the IR requires: an <code>IsCell</code> class or backend-lowered async with <code>false</code>.
+The TypeScript frontend declares its current rule, so its bytes are unchanged.</li>
+<li><strong>Instantiation roots</strong> kept in an explicit insertion-ordered list.
+The current order is kept, so no bytes change.</li>
+<li><strong>The Prelude as a pinned <code>LinkedModule</code>,</strong> with the type-import closure and digest pins reaching Prelude-owned types.</li>
+<li><strong>Optional source spans.</strong>
+An <code>IrSpan</code> on every statement and on every expression that emits instructions, plus a source catalog of stored names, feed <code>PcSpans</code> (CMP-EMIT-013(2)).
+A pc maps to the span of the innermost operation that emitted it.
+That is the granularity Caldril has today, one span per MIR statement and terminator (<code>BodyEmitter.cs:120-157</code>).
+Spans on statements and calls alone would move the location of every arithmetic, null, cast and array trap to its enclosing statement, and change line breakpoints (VM-DIAG-012(2)).
+TypeScript passes no spans.</li>
+<li><strong>A <code>.rdbg</code> producer</strong> over <code>IrLocal</code> and <code>IrField</code> names, keyed by emitted function index.
+<code>IrLocal</code> gains its declaration kind (parameter, <code>let</code> or <code>let mut</code>), which the <code>arg</code>, <code>let</code> and <code>mut</code> records need (CMP-DRIVER-005(6); <code>ModuleDebugNames.cs:50-62</code>) and which it lacks today.
+The <code>rdbg 2</code> format is unchanged.</li>
+<li><strong>An IR renderer,</strong> used by the reports and later by <code>dump ir</code>.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Every TypeScript-emitted module is byte-identical.</li>
+<li>The TypeScript suite, ProgramCorpus and native = WebAssembly parity pass.</li>
+<li>The IR verifier accepts every TypeScript test and corpus program, with no false refusal, and refuses one malformed fixture per rule.</li>
+<li>Each mechanism has one proof citing its CMP-IR rule.</li>
+<li>Compiling TypeScript twice gives identical bytes.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+R0, H1 to H4, P1.</li>
+</ul>
+</section>
+<section id="K60TFKJQQ3" data-kind="section">
+<h4>M1. The switch and the lowering skeleton</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The switch.</strong>
+<code>CompilationOptions.RillBackHalf</code> is <code>Legacy</code> (the default) or <code>Unified</code>.
+Test hosts and the harness reach it only through one documented environment variable, <code>RILL_C2_BACK_HALF</code>.
+It is never a caldril-compile or caldril-browser option, and <strong>caldril-compile and caldril-browser never read the variable</strong>: a shipped tool that honoured it would be a release with a selectable back half on every commit from M1 to G2, against the B2 decision this plan extends.
+So:
+<ul>
+<li>the in-process test hosts read it in test code, as <code>RILL_TS_SEAM</code> is read only in <code>Caldril.TypeScript.Frontend.Tests/Toolchain.cs:97</code>;</li>
+<li>the runner's command-line compiles go through a harness-only host under <code>components/caldril-compiler/tests/Differential</code>, which <code>package.build</code> and <code>wasm.publish</code> never ship;</li>
+<li>a test shows that caldril-compile, run with the variable set, emits Legacy bytes.</li>
+</ul>
+</li>
+<li><strong>The provenance of a Unified module.</strong>
+<code>CompilationResult</code> states the back half that produced the module.
+The harness host records it with each U module, and the runner refuses a U module that Legacy produced (section 5.7).</li>
+<li><strong>The Unified path,</strong> at the TypeCheck seam (<code>CompilerPipeline.cs:142-200</code>): lower, then verify the IR, then <code>ModuleEmitter.Emit</code>, then finalize.
+The Prelude, and Std when it is compiled, are still emitted by Legacy, and are given to Unified user modules as pinned <code>LinkedModule</code>s.</li>
+<li><strong>The project <code>Caldril.Compiler.Lowering</code>,</strong> referencing Semantics and Backend.
+Its skeleton:
+<ul>
+<li>the callable pre-plan order and generated-name scheme;</li>
+<li>frontend-supplied layouts from <code>TypeLayoutBuilder</code>, validated by the backend;</li>
+<li>functions, f64, bool and string locals;</li>
+<li>if, while and return;</li>
+<li>direct calls and calls to imported Std callables;</li>
+<li>spans and <code>.rdbg</code> from the first module.</li>
+</ul>
+</li>
+<li><strong>Everything else is pending.</strong>
+It raises the internal refusal <code>C2-pending(&lt;family&gt;)</code>, which the harness counts as pending.</li>
+<li><strong>A second test pass.</strong>
+<code>Caldril.Compiler.Tests</code> execution tests also run under Unified, with pending cases skipped and counted.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Legacy output is byte-identical to the baseline.</li>
+<li>Every case is either equal (on all observables, the projection and the debug-information check) or pending.</li>
+<li>It is not vacuous: every H3 row in the skeleton's scope (for example a <code>main</code> that prints a string and returns its exit code) has an equal case that executes it on both VMs.</li>
+<li>A mutation injected into a scratch build's lowerer, and one into its backend, are each reported with the right case, which proves the U side of the runner.</li>
+<li>The pending count is published in the report.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+H2, H3.
+It needs H1, P1 and B0.</li>
+</ul>
+</section>
+<section id="XNFS5HST9H" data-kind="section">
+<h4>F1. Core: scalars, control flow, calls, strings and arrays</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Scalar kinds.</strong>
+<code>IrTypeKind</code> gains I32, U8, I64 and F32, with new operation kinds:
+<ul>
+<li>wrapping add, subtract and multiply;</li>
+<li>trapping division and remainder (<code>INT_MIN / -1</code> included);</li>
+<li>shifts, bitwise not and comparisons;</li>
+<li>the conversions of LANG-EXPR-012.
+The existing f64 and ToInt32 operations stay as they are, for TypeScript.
+The new kinds are allowed as locals, parameters, results and fields.</li>
+</ul>
+</li>
+<li><strong>Lowering:</strong>
+<ul>
+<li>for, and foreach over arrays;</li>
+<li>switch with fallthrough, onto <code>Labelled</code>, <code>Breakable</code> and <code>BreakTo</code>;</li>
+<li>break and continue;</li>
+<li><code>String</code> and <code>Array&lt;T&gt;</code> intrinsic-interface methods, with compiler-placed i32 operands;</li>
+<li>intrinsic calls whose operands are F1 kinds, through <code>IrExpression.Intrinsic</code>;</li>
+<li>array literals, with spread, onto <code>ArrayLiteral</code> and <code>ArrayAppend</code>;</li>
+<li>default arguments, filled by the frontend at the call site in CMP-MIR-LOWER-007(2) order;</li>
+<li>compound assignment and increments on locals; <code>satisfies</code>, which emits nothing;</li>
+<li>enum constants inlined as i32;</li>
+<li>hard catalog traps;</li>
+<li><code>main</code> and its exit status;</li>
+<li>MODULE_REFERENCES listing every given reference, as written in R0.</li>
+</ul>
+</li>
+<li><strong>Verifier rule:</strong> an array allocation's element-reference operand equals the traced-ness of the element's kind, as <code>MirVerifier.cs:3116-3122</code> checks today.
+A wrong flag would let the collector miss references or trace scalars.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition, the cases of F1's numeric H3 rows (wrapping, overflow, division by zero, <code>INT_MIN / -1</code>, every LANG-EXPR-012 conversion) are equal on both VMs.</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+X1's producer work.
+F1 is otherwise serial: every later family builds on it.</li>
+</ul>
+</section>
+<section id="JNQ0JG9EDX" data-kind="section">
+<h4>F2. Values and borrows: structs, places, ref and ref mut</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Places.</strong>
+<code>IrPlace</code> (local, field, element, indirect), with <code>AddressOf</code>, <code>Load</code> and <code>Store</code>.</li>
+<li><strong>Pass styles.</strong>
+Value, Ref and RefMut, with mutability, on parameters, locals and <code>IrFunctionType</code>.
+They are written into signatures, which replaces the Value/Immutable hard-coding.</li>
+<li><strong>Structs:</strong>
+<ul>
+<li>a struct kind with Struct layout;</li>
+<li>memory-range locals, with <code>LocalMemorySize</code>, reference offsets and return memory;</li>
+<li>copy, box and unbox;</li>
+<li>struct returns and struct equality;</li>
+<li>construction order (CMP-MIR-LOWER-008).</li>
+</ul>
+</li>
+<li><strong>Verifier rules:</strong>
+<ul>
+<li>an address is never stored in the heap, returned, captured, or transferred to a task or an isolate;</li>
+<li>a <code>ref mut</code> argument is a writable place;</li>
+<li>a memory-range local's size and reference offsets equal the frontend's layout for its type, and every traced offset holds a reference (CMP-MIR-VERIFY-006(2), <code>MirVerifier.cs:1039-1062</code>).</li>
+</ul>
+</li>
+<li>Compound assignment and increments on fields, elements and indirect places.</li>
+<li>The checker's exactness checks (<code>CallResolver.cs:1689-1712</code>) stay as they are.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>pass styles and struct layouts are equal in the projection;</li>
+<li>each escape route has a refusal test;</li>
+<li>every case of an F2 H3 row (LANG-FUNC-010, LANG-OBJ-009, CMP-MIR-LOWER-002 and -007(3)) is equal.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+XL.
+It runs as two sub-streams once <code>IrPlace</code> is fixed in the brief: F2a (places and pass styles) and F2b (the struct kind and memory-range locals).</li>
+<li><strong>Parallel with.</strong>
+F3, F4, F5.</li>
+</ul>
+</section>
+<section id="WEBTQC5WNN" data-kind="section">
+<h4>F3. Exceptions and cleanups</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong><code>ExecutableProgram.ErrorCodes</code></strong> replaces the single <code>ErrorCode</code>.
+Codes are declared in order, with private and exported flags and payload classes.
+Imported codes come in order of first use.
+TypeScript supplies a list of one element, and its bytes stay the same.</li>
+<li><strong>Catches and finally:</strong>
+<ul>
+<li>a try has an ordered list of catches, each keyed by a program, imported or catalog code, sharing one region with n handlers, as the legacy emitter writes today (<code>BodyEmitter.cs:1592-1612</code>);</li>
+<li>the finally kind is selectable: the VM's <code>Finally</code> handler for Caldril, catch-of-own-code for TypeScript.</li>
+</ul>
+</li>
+<li><strong>Throws:</strong> soft throws of catalog codes; <code>@trap_set_message</code> and payloads; rethrow.</li>
+<li><strong>Lowering:</strong>
+<ul>
+<li>defer becomes nested Try/Finally, in LIFO order;</li>
+<li>break, continue and return cross cleanups;</li>
+<li>switch sections are cleanup scopes (LANG-STMT-005(2)).</li>
+</ul>
+</li>
+<li>Emulating several catches with nested tries is ruled out in CMP-IR, because it breaks LANG-TRAP-006(5).</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>these cases are equal on both VMs: <code>ThrowInsideCatchSkipsSiblingHandlersButRunsFinally</code>, finally and defer on <code>DivByZero</code> and on <code>AssertFail</code>, and defer with break, continue and return;</li>
+<li>the ERROR_CODES projection is equal (order, flags, payloads);</li>
+<li>the TypeScript exception and async-fault suites are byte-identical.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+F2, F4, F5.</li>
+</ul>
+</section>
+<section id="2EDP5AF64N" data-kind="section">
+<h4>F4. Classes, records, enums, tuples</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Classes:</strong> fields, constructors in CMP-MIR-LOWER-008 order, explicit base-constructor initializers (LANG-DECL-011), inheritance, virtual and override methods, and non-virtual methods outside the vtable.</li>
+<li><strong>Construction forms:</strong> object initializers (LANG-EXPR-009), record and object literals with spread (LANG-EXPR-017), and tuple destructuring (LANG-STMT-010).</li>
+<li><strong>Records:</strong> the IsRecord layout flag, with equality generated as ordinary IR functions (a port of <code>RecordEqualityLowerer</code>).</li>
+<li><strong>Enums:</strong> the Enum layout kind and export kind.</li>
+<li><strong>Tuples:</strong> Caldril's nominal <code>&lt;&gt;tuples.objectN</code> classes, kept as they are.</li>
+<li><strong>Narrowing on references:</strong> nullable references, <code>is</code> and <code>as</code> on classes, and <code>??</code>, optional chains and <code>!</code> on references.</li>
+<li><strong>Exports</strong> of classes, records and enums.</li>
+<li><strong>Verifier rule:</strong> no field of a record is written after its atomic construction (CMP-MIR-VERIFY-008(1), <code>MirVerifier.cs:2001-2004</code>).</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition, the fingerprints of exported classes, records and enums are equal, and record-equality cases are equal.</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+F2, F3, F5.</li>
+</ul>
+</section>
+<section id="AZQCTKG0Y7" data-kind="section">
+<h4>F5. Unions, string choices, nullable scalars, witnesses</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Contract identities.</strong>
+Union and string-choice identities are carried on Object-carrier types and written into signatures (<code>ModuleTypeIdentity.Union</code> and <code>StringChoice</code>).</li>
+<li><strong>Scalar boxes</strong> for i32, u8, i64 and f32, and nullable scalars, with <code>??</code>, optional chains and <code>!</code> on them.</li>
+<li><strong>Checked narrowing</strong> with trap messages supplied by the frontend.
+The backend's messages, phrased in TypeScript terms, stay for TypeScript.</li>
+<li><strong>Witness operands.</strong>
+A public type-witness operand for intrinsics that take one: Cast, OkTyped, ResultGetTyped, <code>typeof</code>, and the <code>result</code> intrinsic interface's generic methods.</li>
+<li><strong>IR kinds</strong> TypeId, Handle and Object.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>union and string-choice identities are equal in every projected signature;</li>
+<li>narrowing trap messages are equal;</li>
+<li><code>is</code> and <code>as</code> cases across modules are equal.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+F2, F3, F4.</li>
+</ul>
+</section>
+<section id="KF5XPS2J0F" data-kind="section">
+<h4>F6. Closures, function values, shared bindings</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Lambdas</strong> with value capture.</li>
+<li><strong>Named function values,</strong> with a fresh closure for each occurrence (LANG-FUNC-004(3)).</li>
+<li><strong>Cells for <code>let ref mut</code>:</strong> class cells and flattened struct cells.
+Generic cells land in F8.</li>
+<li><strong>The relocating flag,</strong> declared for every ReferenceCapture local, elided cells included (CMP-SHARE-008(1)).</li>
+<li>The wide-struct refusal stays in Semantics (CMP-SHARE-004(4)).
+The rule that a cell never crosses an isolate is the VM's, not the checker's: a transfer of a graph holding a cell traps <code>InvalidTransfer</code> (VM-RELOC-008(2), CMP-SHARE-007(4)).
+It stays there, and its trap cases are compared.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>the relocating flag is equal in the projection for every module;</li>
+<li>the CMP-SHARE cases and their CrossStoreRef traps are equal;</li>
+<li>the fresh-identity case is equal;</li>
+<li><code>.rdbg</code> cell and local names are equal by function identity.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+F7, F9.
+It needs F2 and F4.</li>
+</ul>
+</section>
+<section id="8GKSHFGS51" data-kind="section">
+<h4>F7. Local nominal interfaces</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Declarations:</strong> interface declarations and their slots.</li>
+<li><strong>Implementations:</strong> itables for class conformance to local and to foreign nominal interfaces, built through the IR and not by patching the image, so Caldril grows no second post-emission path.</li>
+<li><strong>Interface values:</strong> MAKE_IFACE (IfaceBox), and CALL_IFACE on a box.</li>
+<li><strong>Exports:</strong> the Interface export kind.</li>
+<li><strong>Witnesses:</strong> conformance witnesses always derived for Caldril, through the finalizer's policy.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition, EXPORT_CONFORMANCE rows are equal by identity.</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+F6, F9.
+It needs F4.</li>
+</ul>
+</section>
+<section id="V2Q2G9V4G0" data-kind="section">
+<h4>F8. Generics</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Templates:</strong> function and class templates, generic records, generic cells and generic closures; interface type templates (<code>TypeTemplateDefinition.Interface</code>).</li>
+<li><strong>Type witnesses and ABI conversions:</strong> packing and unpacking wide and struct slots (CMP-GENERICS-007, -008).</li>
+<li><strong>The type-argument envelope</strong> of CMP-GENERICS-004(1): scalars, i64, f32, handles, structs, interfaces and nullable scalars.
+Non-parameter scalar fields in generic classes, which is the shape of Std's <code>Task&lt;T&gt;</code>.</li>
+<li><strong>Instantiation roots and generic exports.</strong></li>
+<li><strong>foreach over the iterator protocol</strong> (LANG-STMT-004(3), STD-PROTO-010), whose collections are mostly Std's generic classes, through <code>iterator()</code>, <code>moveNext()</code> and <code>current()</code>, with the collection evaluated once.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>finite-expansion and polymorphic-recursion refusals give the same diagnostics;</li>
+<li>TEMPLATES and TYPE_TEMPLATES project equal by identity.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong> none in wave 6. It needs F2, F4, F5, F6 (its generic cells and closures build on F6's) and F7.</li>
+</ul>
+</section>
+<section id="M3CPCK2WTG" data-kind="section">
+<h4>F9. Stores and constants</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong><code>IrStatement.StoreScope</code>:</strong> ENTER_STORE, with EXIT_STORE on every exit path, exceptional exits included through F3's <code>Finally</code>.</li>
+<li><strong>Promote,</strong> with its exact witness operand (F5).</li>
+<li><strong>The lazy constant protocol:</strong> <code>ModuleConstantAcquire</code>, <code>Publish</code> and <code>Abort</code>, with the abort cleanup, poisoning and fiber waiting.</li>
+<li><strong>Constant initializer functions</strong> and exported <code>static const:Name</code> getters.</li>
+<li>No MODULE_INIT is ever written.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>the constant first-read, poison-after-abort and with-exit-on-trap cases are equal;</li>
+<li>getter names are equal in the projection;</li>
+<li>MODULE_INIT is absent from every Caldril module.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+F6, F7.
+It needs F3 and F5.</li>
+</ul>
+</section>
+<section id="BEQN1PK84Z" data-kind="section">
+<h4>F10. Async over Std <code>Task&lt;T&gt;</code></h4>
+<ul>
+<li><strong>Scope.</strong>
+The Caldril frontend lowers async itself, with <code>IsAsync</code> never set:
+<ul>
+<li>the wrapper builds a Std <code>Task&lt;T&gt;</code>, an environment and a closure, then calls <code>FiberSpawn</code>;</li>
+<li><code>await</code> is the poll loop: read <code>done</code>, call <code>FIBER_YIELD</code> while it is not ready, then call <code>FIBER_JOIN</code> and read <code>value</code>;</li>
+<li>the worker's result is written through Promote;</li>
+<li>the <code>Awaitable&lt;T&gt;</code> protocol is supported.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>these cases are equal on both VMs: interleaved output from several fibers, faulting tasks (a hard trap through <code>@fiber_join_i32</code>) and cancellation;</li>
+<li>modules whose only feature is async project <code>relocating = false</code>;</li>
+<li>the <code>Task&lt;T&gt;</code> contract is equal.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+F11.
+It needs F6, F8 and F9.</li>
+</ul>
+</section>
+<section id="CS4BNJVXSE" data-kind="section">
+<h4>F11. Isolates, capabilities, natives, tokens</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Capabilities:</strong> a Capability kind, an untraced scalar slot, valid where LANG-TYPE-010(4) allows it: locals, fields (<code>IsCapability</code>, in ordinary classes and in generic classes, which the backend's <code>TypeArgument</code> path refuses today, <code>ModuleEmitter.Generics.cs:93-101</code>), array elements (<code>array&lt;Cap&lt;S&gt;&gt;</code>, with no reference flag) and closure captures.
+It is not a template argument (CMP-GENERICS-004), and it is convertible from no other kind.</li>
+<li><strong>Isolates:</strong> ISOLATE_SPAWN placement; spawn entries, direct or template, through <code>@isolate_spawn_granted</code>, which emits <code>ISOLATE_SPAWN</code> and never <code>CALL_INTRINSIC</code> (<code>BodyEmitter.cs:366-372</code>).</li>
+<li><strong>Mailboxes, world services and grants:</strong> the <code>@mailbox_*</code>, <code>@service_*</code>, <code>@grant_*</code> and <code>@isolate_join</code>/<code>@isolate_cancel</code> intrinsics, and the marker-generic <code>@mailbox_attenuate&lt;S&gt;</code> and <code>@mailbox_send_with&lt;S&gt;</code>.</li>
+<li><strong>Natives:</strong> local native interfaces and <code>create&lt;T&gt;</code>, with grants from P1's <code>NativeFacts</code>; NATIVE_TYPES witnesses and native interface bases.</li>
+<li><strong>Tokens:</strong> TOKENS definitions and imports, <code>Token&lt;T&gt;</code> values, and contract tokens.</li>
+<li><strong>Verifier:</strong> no capability is converted to or from another kind; a token is an untraced 32-bit token ID (VM-VAL-001); a capability is a distinct untraced binding.
+These follow the VM's existing slot representations.
+A cell's transfer to another isolate stays refused by the VM at run time (VM-RELOC-008(2)): a static rule cannot see a cell reached through an object field, so none is claimed.</li>
+<li>The delegation-marker and grant checks stay in Semantics.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+The standard family exit.
+In addition:
+<ul>
+<li>native imports with their rights, NATIVE_TYPES and tokens are equal in the projection;</li>
+<li>the host-natives CTest passes with <code>natives.rmod</code> rebuilt under Unified in a scratch copy;</li>
+<li>the isolate-provenance and heap-quota proofs pass on both VMs;</li>
+<li>the CONTRACT-DELEGATE-002 refusals are unchanged.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+F10.
+It needs F6 and F8.</li>
+</ul>
+</section>
+<section id="V69Y44E2VS" data-kind="section">
+<h4>F12. Exports and the contract sweep</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The remaining export kinds:</strong> aliases and structs; intrinsic type roles; exported tokens; per-code export flags; pass styles in every exported signature.</li>
+<li><strong>Multi-module projects and separate compilation.</strong></li>
+<li><strong>Residue:</strong> anything still pending.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>The pending count is zero across the inventory.</li>
+<li>The full differential (section 3.1) is clean.</li>
+<li>The contract projection is equal for every library case.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+X1.</li>
+</ul>
+</section>
+<section id="GYCTH01Z0G" data-kind="section">
+<h4>S1. Std on the Unified path</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li>The new world compiles <code>components/caldril-compiler/std/stdlib.rproj</code> under Unified; the Prelude is still emitted by Legacy.</li>
+<li><code>Caldril.TypeScript.Runtime</code> is rebuilt against the new Std, injected through <code>RILL_TS_STD_DIR</code>.</li>
+<li>Then rerun the full differential (every case now links the new Std), the TypeScript suite, ProgramCorpus, native = WebAssembly parity, and the adapter-module case.</li>
+<li>A cross-check for separate compilation: Legacy-compiled consumers linked against the Unified Std's contract run correctly.
+This shows behaviourally that the contract is unchanged.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>Std's projection is identical to the baseline: identities, descriptors, fingerprints, intrinsic roles, static-constant getters, error codes and natives.</li>
+<li>The full differential is clean.</li>
+<li>The TypeScript suites and parity pass.</li>
+<li>Std compiles to identical bytes twice.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+X1.</li>
+</ul>
+</section>
+<section id="HX93G6K98D" data-kind="section">
+<h4>S2. The Prelude on the Unified path</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>The Prelude mode in the backend:</strong>
+<ul>
+<li>no reference at ordinal 0;</li>
+<li>intrinsic callables exported without bodies (CMP-EMIT-009);</li>
+<li>intrinsic type roles.</li>
+</ul>
+</li>
+<li><code>BuildEffectivePreludeContract</code> reads the image the backend emits.</li>
+<li>The new world is now entirely new.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>The full differential and the projection are clean, the Prelude's callable identities and intrinsic descriptors included.</li>
+<li><code>Prelude.rmod</code> is byte-stable across three compiles through the harness host. caldril-browser cannot select Unified before G1 (M1), so the caldril-browser-against-caldril-compile comparison of the Prelude, and of the WebAssembly toolchain build, is made in G1, once Unified is the default.</li>
+<li>The per-output sidecar equals the toolchain's <code>std/Prelude.rmod</code> (CMP-DRIVER-002(3)).</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong>
+X1.</li>
+</ul>
+</section>
+<section id="52YW507S2H" data-kind="section">
+<h4>X1. One extension interface</h4>
+<ul>
+<li><strong>Scope.</strong>
+Section 6 gives the design.
+In short:
+<ul>
+<li>a Caldril producer of <code>ExtensionProgram</code>;</li>
+<li>language-neutral kinds added to the neutral records;</li>
+<li>synthesis tagged with its language;</li>
+<li>one shared extension host;</li>
+<li>one caldril-browser registry;</li>
+<li>CompilerExtensionTests ported to the neutral interface.
+The producer and the records start once P1 lands.
+The additive path is tested against Unified originals after F12.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>The extension cases, run in the suite through both orchestrations, give equal module behaviour and equal decoded custom sections and provenance.</li>
+<li>Additive byte identity holds against Unified-emitted originals.</li>
+<li>The TypeScript extension suite is byte-identical.</li>
+<li>CMP-EXTENSION-001 and CMP-EMIT-011(1) are amended.</li>
+<li>The extension synthesis language is settled in the R0 record.</li>
+<li>Repeated runs give the same declaration view (an order test).</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong>
+F1 to F12 (producer and records), S1, S2.</li>
+</ul>
+</section>
+<section id="GFBH1C14F8" data-kind="section">
+<h4>G1. Flip the default, refresh the fixtures, run Gate C</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Flip the default.</strong>
+<code>Unified</code> becomes the default.</li>
+<li><strong>Refresh the digest cascade</strong> in one scripted commit, with the registered commands:
+<ul>
+<li>the packaged toolchain's <code>std/Prelude.rmod</code>, <code>Std.rmod</code> and <code>Caldril.TypeScript.Runtime.rmod</code> (built by <code>package.build</code>, not tracked);</li>
+<li><code>rl run vm.fuzz-seeds</code>, which rewrites the tracked seeds and <code>components/caldril-vm/tests/fuzz/seeds/lib</code>;</li>
+<li><code>components/caldril-vm/tests/natives/{natives,natives_std,Prelude}.rmod</code> and <code>components/caldril-vm/tests/natives/std/Std.rmod</code>.
+The seven archived reader fixtures that cannot be regenerated (<code>Fixtures/Security/dag-n*.rmod</code> and <code>eng/fixtures/source-sections/eighteen.rmod</code>) stay frozen, as reader inputs only.</li>
+</ul>
+</li>
+<li><strong>Run Gate C</strong> (section 5.11) against the baseline world:
+<ul>
+<li>the full differential, B against U on both VMs;</li>
+<li>the contract projection;</li>
+<li>the debug-information check;</li>
+<li>double-compile reproducibility;</li>
+<li>caldril-browser against caldril-compile byte identity on Std, the Prelude and the examples;</li>
+<li>the TypeScript suites, corpus and parity;</li>
+<li>a fresh-clone <code>rl run repo.verify --with-wasm</code>.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li>No unreviewed difference, and no pending case.</li>
+<li>Every listed exception has a written reason and owner approval.</li>
+<li>The report is filed under <code>/work/caldril/verify-reports</code>, with the baseline sha.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+M.</li>
+<li><strong>Parallel with.</strong> none.</li>
+</ul>
+</section>
+<section id="Q6BCCCYSRP" data-kind="section">
+<h4>G2. Retire the legacy back half and rewrite the specification</h4>
+<ul>
+<li><strong>Scope.</strong>
+<ul>
+<li><strong>Delete</strong> <code>Caldril.Compiler.Mir</code>, <code>Caldril.Compiler.Emit</code>, the switch, its variable and the harness-only compile host, the MIR-based <code>.rdbg</code> collector, <code>ICompilerExtension</code>, <code>CheckedExtensionProgram</code> and caldril-browser's second registration array.</li>
+<li><strong>Rename the dump surfaces.</strong>
+<code>CompilationTarget.Mir</code> becomes <code>Ir</code>, and <code>dump mir</code> becomes <code>dump ir</code> (caldril-compile, and caldril-browser's <code>RillDumpStage</code>).</li>
+<li><strong>Rebase the representation tests:</strong> caldril-disassemble oracles, OpCode asserts and MIR API uses.
+Each deleted test is accounted for as ported, covered by the differential, or retired with its rule, as B2 did.</li>
+<li><strong>Specification:</strong>
+<ul>
+<li>move chapters 11 to 14 to terminal records, with a map from old rule ids to new ones;</li>
+<li>rewrite CMP-PIPELINE-002/003/005, CMP-EMIT, CMP-SHARE-005/006, CMP-DRIVER-003(2) and CMP-DRIVER-005, and CMP-EXTENSION-001 in IR terms;</li>
+<li>promote the CMP-IR and CMP-CALDRIL-LOWER chapters from DRAFT;</li>
+<li>regenerate the conformance tables.</li>
+</ul>
+</li>
+<li><strong>A consumer note:</strong> the digest re-pin, the caldril-browser API, the dump stage and the removal of the legacy extension interface.</li>
+</ul>
+</li>
+<li><strong>Exit criterion.</strong>
+<ul>
+<li><code>git grep -E 'Caldril\.Compiler\.(Mir|Emit)|RmodV6Emitter|MirCompiler|MirVerifier|RILL_C2_BACK_HALF|RillBackHalf|ICompilerExtension|CheckedExtensionProgram'</code> finds nothing outside <code>engineering/decisions/</code>, the spec's terminal records and amendment notes, <code>engineering/rename-log.html</code> and this document.</li>
+<li><code>rl run conformance.check</code> shows no live rule losing its last citation, and the count of uncited rules does not rise.</li>
+<li>The differential against the cached baseline is still clean.</li>
+<li>A fresh-clone <code>rl run repo.verify --with-wasm</code> passes.</li>
+<li>G1 and G2 merge to <code>main</code> as one block under the standing verified-merge approval, so no release ever ships with a selectable back half.</li>
+</ul>
+</li>
+<li><strong>Size.</strong>
+L.</li>
+<li><strong>Parallel with.</strong> none.</li>
+</ul>
+</section>
+</section>
+</section>
+<section id="6HD8A2WCP5" data-kind="section">
+<h2>4. Caldril.Backend changes</h2>
+<p>Every change below is language-neutral, named by its VM concept rather than by Caldril syntax, and opt-in by IR content.
+The TypeScript frontend produces none of the new nodes, so every TypeScript-emitted module stays byte-identical.
+The B0 guard enforces this.</p>
+<ol>
+<li><strong><code>Caldril.Backend.Tests</code></strong> (B0).
+The backend's tests live in the TypeScript test project today.
+Under proportionate testing, each new mechanism needs one proof that depends on neither frontend.</li>
+<li><strong>An IR verifier, mandatory for both frontends</strong> (B0; rules added in F2, F3 and F11).
+Retiring <code>MirVerifier</code> would otherwise drop the CMP-PIPELINE-005 gate.
+The backend trusts frontend typing, and its failures surface as <code>NotSupportedException</code> (<code>FunctionEmitter.cs:227, 479</code>).
+The verifier adds safety backstops: an address never escapes (F2), and a capability is never converted (F11).
+It also carries <code>MirVerifier</code>'s own backstops forward, mapped clause by clause (B0): read-only record fields, layouts and GC reference offsets equal to the facts, and array-allocation reference flags.</li>
+<li><strong>One shared <code>ModuleFinalizer</code> with an explicit <code>ModuleVerifier</code> call</strong> (B0).
+The two finalization sequences have diverged (<code>RmodV6Emitter.cs:353-392</code> against <code>ModuleEmitter.cs:17-96</code>, plus <code>TypeScriptCompiler.Extensions.cs:114-133</code>), and the backend verifies only when the serializer runs (CMP-EMIT-008).</li>
+<li><strong>A relocating-stores flag declared by the frontend, validated by the backend</strong> (B0).
+The backend derives the flag from cells or async (<code>ModuleEmitter.cs:19, 69-70</code>).
+That cannot express CMP-SHARE-008(1)'s elided cell, and it would force relocation on async Caldril modules, against VM-RELOC-001.</li>
+<li><strong>Instantiation roots in insertion order</strong> (B0).
+The backend enumerates a Dictionary's Values (<code>ModuleEmitter.Generics.cs:530-536</code>), and .NET does not guarantee that order (CMP-EMIT-013).
+The current order is kept.</li>
+<li><strong>The Prelude as a pinned <code>LinkedModule</code>, with a type-import closure that reaches Prelude-owned types</strong> (B0).
+Today a Prelude type import throws "Exact RMOD bytes required" (<code>ModuleContentDigest.cs:75-76</code>), and the closure resolves only <code>program.References</code>.</li>
+<li><strong>Source spans on every instruction-emitting expression, <code>PcSpans</code> with stored source names, and a <code>.rdbg</code> producer over the IR with local declaration kinds</strong> (B0).
+<code>FunctionEmitter.cs:93</code> writes no spans, and the collector reads MIR.
+Without both, trap locations (VM-DIAG-007), caldril-debug breakpoints (VM-DIAG-012(2)) and <code>ReproducibleOutputTests.cs:71-72</code> regress.
+Statement-level spans alone are coarser than MIR's per-statement spans, so trap columns would differ.</li>
+<li><strong>An IR renderer</strong> (B0).
+It replaces <code>dump mir</code> and makes differential reports readable.</li>
+<li><strong>Scalar kinds I32, U8, I64 and F32 with explicit per-kind operations</strong> (F1).
+The IR has f64 only, and bitwise operations are ToInt32 (<code>FunctionEmitter.Bitwise.cs:9-92</code>), which would change LANG-EXPR-011's wrapping and trapping.
+The new operations are new kinds, so the existing ones are unchanged.</li>
+<li><strong>Layouts supplied by the frontend and validated by the backend</strong> (M1, F2, F4).
+The backend hard-codes 4-byte slots, with 8 bytes for f64 (<code>ModuleEmitter.cs:312-328</code>).
+Caldril's <code>TypeLayoutBuilder</code> lays out type-parameter fields as 8-byte cells and structs inline (<code>ObjectModelAndLayout.cs:1060-1145</code>).
+Layouts enter type fingerprints, which TypeScript's <code>CheckImportedLayouts</code> (<code>ModuleEmitter.GenericBases.cs:30-52</code>) and pinned consumers depend on.
+TypeScript keeps the default rule.</li>
+<li><strong><code>IrPlace</code>, <code>AddressOf</code>, <code>Load</code> and <code>Store</code>, and pass styles on parameters, locals and function types</strong> (F2).
+There is no address type, and signatures are hard-coded to Value/Immutable (<code>ModuleEmitter.cs:212-244</code>).
+Encoding a ref as a cell would weaken static safety.</li>
+<li><strong>A struct kind</strong> (F2): memory-range locals, copy, box and unbox, struct returns, struct equality.
+Only HeapObject layouts and slot locals exist (<code>FunctionEmitter.cs:80-93</code>).</li>
+<li><strong>Error codes and handlers</strong> (F3): an error-code list, an ordered list of catches keyed by program, imported or catalog code, a selectable <code>Finally</code> handler kind, and soft throws of catalog codes.
+With one code and finally as catch-of-own-code (<code>FunctionEmitter.Exceptions.cs:310</code>), a Caldril finally or defer would not run for <code>throw DivByZero</code> (LANG-TRAP-006).</li>
+<li><strong>The IsRecord flag, the Enum layout kind, and the Record and Enum export kinds</strong> (F4).
+IsRecord is never set, and there is no enum kind.
+Exports are Class only (<code>ModuleEmitter.Exports.cs:138</code>).</li>
+<li><strong>Union and string-choice contract identities on carrier types, and scalar boxes for i32, u8, i64 and f32</strong> (F5).
+<code>Reference()</code> never yields these identities (<code>ModuleEmitter.cs:189-210</code>), so exported Caldril signatures would change their contract.
+Boxes cover f64 and bool only (<code>Ir/Unions.cs:6-16</code>).</li>
+<li><strong>Trap messages supplied by the frontend, on narrowing and trap nodes</strong> (F5).
+The backend's messages are phrased in TypeScript terms (<code>FunctionEmitter.Unions.cs:401-409</code>), and Gate C compares the message text.</li>
+<li><strong>A public type-witness operand for intrinsics, and the TypeId, Handle and Object kinds</strong> (F5).
+The witness kind is private (<code>FunctionEmitter.cs:32-33</code>).
+Promote, Cast, OkTyped, ResultGetTyped and the constant protocol need an exact witness.</li>
+<li><strong>Struct cells</strong> beside <code>IrClass.IsCell</code> (F6).
+CMP-SHARE-004(4) requires flattened struct cells.</li>
+<li><strong>Local nominal interfaces</strong> (F7): declarations, itables for local and foreign conformance, MAKE_IFACE, CALL_IFACE on a box, and the Interface export kind.
+Only shapes and foreign interfaces exist today, and TypeScript patches conformance after emission (<code>Lowerer.SourceInterfaces.cs:113-118</code>).
+Caldril must not grow a second post-emission path.</li>
+<li><strong>Interface type templates, the wider type-argument envelope, and scalar fields in generic classes</strong> (F8).
+Only class type templates are built (<code>ModuleEmitter.Generics.cs:391, 513</code>).
+<code>TypeArgument</code> rejects every kind that is not one cell (<code>:93-101, 420</code>), which blocks Std's <code>Task&lt;T&gt;</code>.</li>
+<li><strong><code>StoreScope</code> and Promote</strong> (F9).
+The backend has no EnterStore, ExitStore or Promote (LANG-STMT-008).</li>
+<li><strong>Constant slots with the acquire, publish and abort protocol, and <code>static const:Name</code> getters</strong> (F9).
+The protocol of CMP-TYPE-CHECK-017(2),(3) and CMP-EMIT-010 is missing, and a Caldril module must still have no MODULE_INIT.</li>
+<li><strong>A Capability kind, the IsCapability field flag, untraced capability arrays, and ISOLATE_SPAWN placement</strong> (F11).
+There is no capability type, fields are written with <code>IsCapability</code> false (<code>ModuleEmitter.cs:320</code>), and <code>TypeArgument</code>, which also types the fields of generic classes, rejects capabilities.</li>
+<li><strong>Local native interfaces, NATIVE_TYPES witnesses and native interface bases</strong> (F11).
+The backend never calls <code>AddNativeType</code> or <code>AddNativeInterfaceBases</code> (RMOD-NATIVE-001/002).</li>
+<li><strong>TOKENS and contract tokens</strong> (F11).
+<code>AddToken</code> is never called (LANG-DECL-009).</li>
+<li><strong>Every export kind, intrinsic type roles, per-code export flags and pass styles in signatures</strong> (F12).
+Exports are always Class with the Ordinary role (<code>ModuleEmitter.Exports.cs:138-140</code>).</li>
+<li><strong>A Prelude mode: no self-reference, and intrinsic callables without bodies</strong> (S2).
+The Prelude reference is unconditional (<code>ModuleEmitter.cs:26</code>), and CMP-EMIT-009 is unsupported.</li>
+</ol>
+<p><strong>Deliberately not changed.</strong></p>
+<ul>
+<li><strong>The RMOD v6 format, the VM, and the opcodes.</strong>
+Everything Caldril needs is already written by <code>RmodV6Emitter</code>.</li>
+<li><strong>Backend async lowering.</strong>
+It stays as it is, for TypeScript only.
+Caldril lowers its own async.</li>
+<li><strong>No control-flow-graph body form, and no switch or defer node.</strong>
+Switch and defer lower onto the existing <code>Labelled</code>, <code>Breakable</code> and <code>Try</code> nodes, and the F1 and F3 coverage cases prove them equivalent.</li>
+<li><strong>No TypeScript adoption of the new constructs during C2.</strong>
+This keeps the TypeScript byte-identity guard meaningful.
+Spans for TypeScript, and IR nominal conformance instead of <code>PinnedInterfaceImplementation</code>, follow C2 as separately gated changes.</li>
+</ul>
+</section>
+<section id="GDCSK4TT63" data-kind="section">
+<h2>5. The differential harness and Gate C</h2>
+<section id="QXS4KP1B8W" data-kind="section">
+<h3>5.1 A written rule first</h3>
+<p>The comparison is the rule <code>CMP-CONFORM-&lt;ULID&gt;</code>, written in R0 before any harness code is merged.
+Everything below is that rule's content.
+Nothing about what is compared, normalized or excused lives only in the harness code.</p>
+</section>
+<section id="SJ2ZTEER8B" data-kind="section">
+<h3>5.2 Corpus</h3>
+<ul>
+<li><strong>File corpora,</strong> enumerated with <code>git ls-files</code>:
+<ul>
+<li><code>components/caldril-compiler/std/stdlib.rproj</code> and <code>components/caldril-compiler/std/prelude.caldril</code>;</li>
+<li>the examples: the 16 top-level sources and the 5 projects (<code>di_example</code>, <code>familytree</code>, <code>familytree/familytree</code>, <code>isolate_demo</code>, <code>simple_iso</code>) as compile-and-run cases;</li>
+<li><code>components/caldril-vm/tests/portable/proofs/*.caldril</code> and <code>components/caldril-vm/tests/browser/*.caldril</code>;</li>
+<li>the fuzz-seed sources <code>components/caldril-vm/tests/fuzz/seeds/src/{tiny,objects,library}.caldril</code>;</li>
+<li><code>components/caldril-vm/tests/natives/*.caldril</code>;</li>
+<li>the hosting Greeter example;</li>
+<li>the TypeScript suite's <code>RillFixtures</code>;</li>
+<li>the scripting contract’s Caldril sources (<code>eng/fixtures/scripting-contract/generated/*.caldril</code>), compared on compile acceptance and contract projection as library cases.</li>
+</ul>
+</li>
+<li><strong>Inline programs,</strong> captured by H1's recorder: every program <code>Caldril.Compiler.Tests</code> compiles, through every chokepoint, each with its run spec; the inline programs of <code>Caldril.Hosting.Tests</code>; and the <code>Caldril.Rename.Tests</code> fixture project.</li>
+<li><strong>Coverage tests</strong> added by H3.</li>
+<li><strong>The two undefined Gate C terms:</strong>
+<ul>
+<li>"Conformance fixtures" means every Caldril program reached by an executable spec-linked test, together with the portable proofs, the browser programs and the eng/fixtures Caldril sources.</li>
+<li>"RMOD fragments' sources" has no referent.
+<code>Caldril.Rmod.FragmentTests</code> assembles its modules by hand, so it runs unchanged in every world, as a control that does not depend on the compiler (CMP-CONFORM-006).</li>
+</ul>
+</li>
+<li><strong>Excluded, each with its written reason:</strong>
+<ul>
+<li>the capture-study data (it has its own harness and no gate);</li>
+<li>the <code>Caldril.Index</code> fixtures (they stop at binding);</li>
+<li>the seven archived reader fixtures (their sources are incomplete).</li>
+</ul>
+</li>
+<li><strong>Added to Gate C, because a Std change reaches them:</strong> the TypeScript suite, ProgramCorpus and native = WebAssembly parity.</li>
+</ul>
+</section>
+<section id="J9YZJ13HHA" data-kind="section">
+<h3>5.3 Worlds</h3>
+<ul>
+<li><strong>Baseline (B).</strong>
+The toolchain at the pinned base sha is built once, in its own clone, with its own Std, Prelude and Caldril.TypeScript.Runtime.
+Modules are compiled by its caldril-compile and cached by (case digest, base sha), which CMP-EMIT-013 reproducibility allows.
+A new case, for example a gap test, is compiled on demand.</li>
+<li><strong>Candidate, Legacy (L), and candidate, Unified (U).</strong>
+Both come from one candidate build and are selected by the switch, so one shared frontend isolates the back half.
+<ul>
+<li>Until S1, U compiles user modules only, and they link the Legacy-emitted Std and Prelude.
+Old and new runs then differ only in the user module.</li>
+<li>After S1, U has its own Std.
+After S2, it also has its own Prelude.</li>
+<li>A world's Std is injected into the TypeScript suites through <code>RILL_TS_STD_DIR</code>.</li>
+<li>Worlds are never mixed, because VM-LOAD-012 pins forbid it.
+A WebAssembly runtime loads its Prelude and Std once, into its toolchain directory (<code>async-faults-wasm.test.mjs:29-32</code>), so each worker keeps one runtime per world, holding that world's Prelude and Std.</li>
+<li>U modules come from the harness-only compile host (M1), never from caldril-compile.</li>
+</ul>
+</li>
+<li><strong>Every module runs on the candidate's VMs.</strong>
+A VM change made during C2 therefore affects all worlds alike, and can never show up as a compiler difference.
+Examples are H2's fixes, or C0's metering if it lands.
+Once, at the pin, the harness also checks that baseline modules behave the same on the baseline VMs as on the candidate's.</li>
+</ul>
+</section>
+<section id="31KX7DT4RD" data-kind="section">
+<h3>5.4 Runs</h3>
+<p>Each case has a run per world and VM: B, L and U, each on native and on WebAssembly.</p>
+<ul>
+<li><strong>Native</strong> runs use the tool and the run profile the case was recorded with.
+The suites' runs are counted (<code>--max-instructions 1000000000</code>, <code>CompilerExecutionTests.cs:5244-5252</code>), which takes the host-driven step path WebAssembly uses (VM-DIAG-014).
+The examples, the unbudgeted suite runs and the hosting programs use the native run profile, which is the one users run, so the native profile is covered too.
+Grants, limits, stdin, arguments and files come from the run spec.</li>
+<li><strong>WebAssembly</strong> runs reuse one <code>RillRuntime</code> per worker and world, as <code>async-faults-wasm.test.mjs:28-48</code> does for one world.</li>
+<li><strong>Native-only cases</strong> are those that need program arguments, <code>--max-heap</code>, <code>--max-isolates</code> or <code>caldril_host</code>'s budgets.
+They are marked so, with that reason.</li>
+<li><strong>Tool runs that are not behaviour.</strong>
+A <code>caldril-trace</code> run is compared on stdout and its <code>exit</code> line only, because its per-instruction lines name pcs and opcodes (VM-DIAG-009(3)).
+A <code>caldril-debug</code> run is compared on resolved lines, local names and values, not on pcs.
+<code>caldril-disassemble</code> runs are representation checks, rebased in G2.</li>
+<li><strong>Extension tests</strong> use an in-process <code>ICompilerExtension</code> that the command line cannot replay.
+They are compared in the suite (section 6).</li>
+</ul>
+</section>
+<section id="968ZXRW00X" data-kind="section">
+<h3>5.5 Observables and normalization</h3>
+<p><strong>Compared:</strong></p>
+<ol>
+<li><strong>Compile acceptance and the ordered diagnostic list</strong> (code, file, span, message) of every refusal.
+U may never accept a program that L or B refused.
+The only refusals that can differ are those raised after type checking: MIR lowering's (CMP-MIR-LOWER-009), and emission's limit and "unavailable" refusals (CMP-EMIT-010(2); <code>CompilerPipeline.cs:205-219</code>), whose thresholds depend on register counts.
+H3 lists them.
+The lowerer must reproduce each one, or it goes on the reviewed-difference list.</li>
+<li><strong>Exact stdout,</strong> and the exact files written.</li>
+<li><strong>The outcome class:</strong> returned with its value, trapped, load-refused with the refusal name, budget exhausted, or timed out.</li>
+<li><strong>The exit status:</strong> exact between worlds on the same VM, and modulo 256 between the native VM and WebAssembly.
+A load failure gives 1 natively and 70 on WebAssembly (<code>caldril-runtime.js:450-458</code>; <code>cli_host.cpp:453</code>); these are mapped to each other.</li>
+<li><strong>The first trap line, exactly:</strong> <code>trap &lt;Code&gt;: &lt;message&gt;</code>.</li>
+<li><strong>The trap stack:</strong>
+<ul>
+<li>each frame's function name, compared exactly: the lowerer keeps the old generated-name scheme, by rule;</li>
+<li>each frame's location, resolved to file, line and column through stored source names.
+The pc and <code>source#id</code> are dropped.</li>
+</ul>
+</li>
+<li><strong>Any other stderr,</strong> exactly.</li>
+<li><strong>The <code>.rdbg</code> names,</strong> by function identity, and the set of stored source names.</li>
+</ol>
+<p><strong>Never compared:</strong> module bytes (except by the legacy byte-identity guard), content digests, instruction counts and pc values.</p>
+</section>
+<section id="VQ994V4P0F" data-kind="section">
+<h3>5.6 Case classes</h3>
+<p>Each class needs a written reason per case in the manifest.</p>
+<ul>
+<li><strong>Compared:</strong> the default.</li>
+<li><strong>Native-only:</strong> see 5.4.</li>
+<li><strong>In-suite-only:</strong> the extension cases.</li>
+<li><strong>Nondeterministic:</strong> clocks and races, for example <code>examples/ticker_autosave.caldril</code> (<code>Time.tickerEvery</code>), <code>familytree.caldril</code>'s <code>Time.nowMs</code>, <code>timing_channel</code> and the isolate demos.
+Only compile acceptance, load and outcome class are compared, unless a deterministic host clock exists.</li>
+<li><strong>Representation-sensitive:</strong> cases bounded by instruction budgets or call depth.
+They are compared on outcome class, and on stdout up to the trap.
+Heap-quota cases are compared exactly, because layouts and allocation sites are preserved by rule (R0's CMP-CALDRIL-LOWER constraints).
+A case joins this list only when a measured difference has been explained.</li>
+<li><strong>Compile-only:</strong> a case the suite compiles but never runs, compared on compile acceptance, diagnostics and the side checks.
+It is counted apart from executed cases, so it can never satisfy an H3 row.</li>
+<li><strong>Reviewed difference:</strong> empty unless the owner approves an entry.
+Any changed observable must be listed here: for example, the stored name of Caldril-synthesized extension sources (section 6), or any generated function name that cannot be kept.</li>
+<li><strong>Pending:</strong> U refused the case with <code>C2-pending(&lt;family&gt;)</code>.
+It is allowed only for a family not yet landed that is in the set H3 predicts for the case.
+It never counts as a pass.</li>
+</ul>
+<p>R0 approves the criteria of the native-only, nondeterministic and representation-sensitive classes.
+The owner approves each list when it is first produced (H2 for the first two), and each later entry on its own, in the C2 decision record.
+An R0 approval of the lists themselves would be an approval of lists that do not yet exist.</p>
+</section>
+<section id="5P15J35VBT" data-kind="section">
+<h3>5.7 Pairs and pass rule</h3>
+<table>
+<thead>
+<tr><th>Pair</th><th>Meaning of a difference</th><th>When</th></tr>
+</thead>
+<tbody>
+<tr><td>B against L, module bytes</td><td>the frozen legacy back half or the shared frontend changed</td><td>every merge (legacy guard)</td></tr>
+<tr><td>L-native against U-native</td><td>a C2 regression</td><td>every stream, every merge</td></tr>
+<tr><td>U-native against U-WASM</td><td>a C2 regression, or a VM divergence the new code exposes</td><td>family exits, merges, Gate C</td></tr>
+<tr><td>B-native against B-WASM</td><td>a pre-existing VM bug, reported separately</td><td>H2, then weekly</td></tr>
+<tr><td>B against U, on both VMs</td><td>a Gate C failure</td><td>S1, S2, G1, G2</td></tr>
+</tbody>
+</table>
+<p>A run passes when it meets all of these:</p>
+<ul>
+<li>no unreviewed difference in any pair that runs;</li>
+<li>every pending case is predicted;</li>
+<li>the ratchet holds;</li>
+<li>the side checks are clean;</li>
+<li>it is not vacuous (H1's guards): the recorded case set equals the manifest, B and L reproduce each case's recorded outcome, and every U module carries the Unified mark.</li>
+</ul>
+<p>No pair compares L-WASM with U-WASM directly.
+WebAssembly equality of the two back halves follows from B-native = B-WASM (H2), B = L in bytes, L-native = U-native and U-native = U-WASM, so each of those pairs must run wherever the conclusion is drawn.</p>
+</section>
+<section id="9AMHWYJYWZ" data-kind="section">
+<h3>5.8 Side checks</h3>
+<p><strong>The contract projection</strong> covers every library module.
+It is index-free, and includes:</p>
+<ul>
+<li>EXPORTS identities, kinds and signatures, with pass styles and mutability;</li>
+<li>type descriptors, fingerprints and layouts, and dispatch slot order by symbol identity;</li>
+<li>intrinsic roles;</li>
+<li>ERROR_CODES: order, flags and payload identity;</li>
+<li>tokens, native imports with rights, NATIVE_TYPES and native interface bases;</li>
+<li>EXPORT_CONFORMANCE rows by identity;</li>
+<li>the MODULE_REFERENCES list, the relocating flag, and the absence of MODULE_INIT and DECLARATIONS;</li>
+<li>decoded custom sections, and stored source names.</li>
+</ul>
+<p><strong>The debug-information check:</strong></p>
+<ul>
+<li>every function has spans;</li>
+<li>the sets of stored source names are equal;</li>
+<li><code>.rdbg</code> records are equal by function identity: each function's named locals as an ordered list of (kind, name, slot), and each type's fields by ordinal (CMP-DRIVER-005(3), (6)).</li>
+</ul>
+<p><strong>Two byte-identity guards:</strong></p>
+<ul>
+<li>the TypeScript guard (every module the suites emit);</li>
+<li>the legacy guard (B against L).</li>
+</ul>
+<p><strong>Reproducibility:</strong> every U compile is repeated once and compared byte for byte.</p>
+</section>
+<section id="A8X458E8FS" data-kind="section">
+<h3>5.9 Report</h3>
+<ul>
+<li><strong>Format.</strong>
+A JSON report plus a first-difference summary.
+Cases run in a fixed order, and two runs give byte-identical reports.</li>
+<li><strong>For each failing case,</strong> the report gives:
+<ul>
+<li>the case id, corpus, test name and theory row, and the spec rules it cites;</li>
+<li>the pair and the observable;</li>
+<li>the first differing line or JSON path, with context (<code>firstDifference</code>);</li>
+<li>both values;</li>
+<li>paths to both kept modules;</li>
+<li>the commands that reproduce it;</li>
+<li>the U-side IR rendering and the caldril-disassemble output for the function in the trapped frame.</li>
+</ul>
+</li>
+<li><strong>Counts</strong> of equal, different, pending (per family, with any mispredicted ones), native-only, in-suite-only, nondeterministic, representation-sensitive, compile-only, refused by both, and reviewed.
+Equal executed cases are counted apart from equal refusals and compile-only cases, so the equal count cannot be inflated by programs that never ran.
+The pending count is C2's progress figure.</li>
+</ul>
+</section>
+<section id="TYR4T1WFZN" data-kind="section">
+<h3>5.10 When it runs, and what it costs</h3>
+<ul>
+<li><strong>In every stream, before handover:</strong> the L-against-U native run over the full inventory, the WebAssembly runs for the family's cases, and both byte guards.</li>
+<li><strong>At each family exit, and before each merge</strong> (Claude, on the merged tree): all pairs on both VMs, plus every side check.</li>
+<li><strong>Through <code>verify.affected</code>:</strong> it selects the runner for any change under <code>components/caldril-compiler/src/csharp/Caldril.*</code>, <code>std/</code> or <code>components/caldril-vm/</code>, by its entries under <code>@emission</code> and the compiler rules.</li>
+<li><strong>In <code>verify.weekly</code>,</strong> with <code>--all</code>.</li>
+<li><strong>At Gate C,</strong> as section 5.11.</li>
+<li><strong>Cost:</strong> an estimated 5 to 10 minutes of wall time for about 750 cases, on the 11-core server, excluding builds.
+H1 measures and records the real figure.</li>
+</ul>
+</section>
+<section id="7X21VMAZWS" data-kind="section">
+<h3>5.11 Gate C, as measured</h3>
+<p>Gate C passes when all of these hold, on a fresh clone with Unified as the default:</p>
+<ul>
+<li>B against U shows no unreviewed difference on the native VM and on WebAssembly, over the whole corpus of 5.2, and the run is not vacuous (5.7);</li>
+<li>every H3 row and every Std and Prelude export has an equal executed case on both VMs, or an owner-approved reason (H3);</li>
+<li>the native-only cases, which Gate C compares on the native VM alone, are reported as a WebAssembly coverage gap, each with its approved reason;</li>
+<li>no case is pending;</li>
+<li>the contract projection and the debug-information check are clean;</li>
+<li>double-compile reproducibility holds;</li>
+<li>caldril-browser against caldril-compile byte identity holds on Std, the Prelude and the examples;</li>
+<li>the TypeScript suite, ProgramCorpus and native = WebAssembly parity pass;</li>
+<li>the conformance suites and <code>rl run repo.verify --with-wasm</code> pass;</li>
+<li>the reviewed lists are unchanged since the owner approved them.</li>
+</ul>
+<p>The run is repeated after G2's deletions, against the cached baseline.</p>
+</section>
+<section id="3VM82CJRN9" data-kind="section">
+<h3>5.12 After C2</h3>
+<ul>
+<li><strong>The old-against-new pairs and the baseline world are retired.</strong></li>
+<li><strong>These stay as permanent checks,</strong> in <code>@emission</code> and in the weekly run: the recorder, the manifest, native = WebAssembly over the Caldril inventory, the contract projection and the coverage matrix.
+Today no Caldril test program runs on WebAssembly at all.</li>
+</ul>
+</section>
+</section>
+<section id="G0B3XSM4ZZ" data-kind="section">
+<h2>6. Unifying the compiler-extension interfaces</h2>
+<p><strong>Starting point.</strong></p>
+<ul>
+<li><strong>The legacy interface.</strong>
+<code>ICompilerExtension</code> exposes Caldril internals: <code>Declaration</code>, <code>TypeShape</code>, <code>ObjectModelFact</code>, the <code>StringTableSnapshot</code> and the <code>SyntaxModule</code> (<code>CompilerExtensions.cs:18-51</code>).</li>
+<li><strong>The neutral interface.</strong>
+<code>INeutralCompilerExtension</code> and <code>ExtensionProgram</code> live in <code>Caldril.Rmod.Assembler</code>, but only TypeScript fills them (<code>ExtensionInspection.cs</code>).</li>
+<li><strong>The two orchestrations</strong> follow the same pattern: baseline emit, then warning hooks, then synthesis, then an additive second pass with preserved tables, then provenance, module hooks, custom sections and verification.
+They differ in three ways the host must settle:
+<ul>
+<li>Caldril snapshots the <em>checked</em> program and runs the warning and synthesis hooks even when no module is emitted: for a type-check or dump target, and for <code>MetadataOnly</code>, it emits no baseline at all (<code>CompilerDriver.cs:120-133</code>).
+TypeScript snapshots the baseline <em>image</em>.</li>
+<li>Caldril refuses a changed original body as a compiler defect (<code>RmodV6Emitter.cs:377-383</code>), TypeScript as a diagnostic (<code>AdditiveCompilationException</code>).</li>
+<li>Caldril validates the synthesized source by type-checking it against the original's declarations (<code>CompilerDriver.cs:152-155</code>).</li>
+</ul>
+</li>
+<li><strong>The synthesis language.</strong>
+It was to be revisited at C2.</li>
+</ul>
+<p><strong>Target: one interface, one producer per language, one host, one registry.</strong></p>
+<ol>
+<li><strong>One interface: <code>INeutralCompilerExtension</code>.</strong>
+<ul>
+<li><code>ExtensionDeclarationKind</code> gains Record, Struct, Enum, ErrorCode and Token (<code>CompilerExtensionContracts.cs:28</code>).
+The additions are additive: the TypeScript producer never emits them, so its bytes stay the same.</li>
+<li><code>ClassFacts</code> is stated in neutral terms where the languages agree.
+These are parameterless construction through the chain, fields with visibility, readonly and literal-initializer proofs, and the effective concrete public methods.</li>
+<li>Where the languages differ, a construction-semantics tag says which language's meaning applies.
+Each meaning is written in CMP-EXTENSION, so the Caldril facts are not forced into TypeScript terms.</li>
+<li>Lists are explicitly sorted by identity.
+This also replaces the Dictionary enumeration in <code>ExtensionInspection.Snapshot</code> (<code>ExtensionInspection.cs:17, 142</code>), using an ordered collection that keeps the current order.</li>
+</ul>
+</li>
+<li><strong>A Caldril producer, <code>RillExtensionInspection.Snapshot</code>, symmetric with TypeScript's.</strong>
+<ul>
+<li>It fills the view from <code>BindingResult</code> and <code>TypeCheckResult</code>: sources and resolved exports, declaration identities, spans, abstractness, explicitly implemented interfaces, and ClassFacts.</li>
+<li>RMOD callable signatures come from the baseline image, as for TypeScript.</li>
+<li>It exposes no session, syntax, string table or builder.</li>
+</ul>
+</li>
+<li><strong>Synthesis in the input's language.</strong>
+<ul>
+<li>A synthesis result is tagged Caldril or TypeScript.
+A registration declares the languages it supports.
+Selecting it for any other input language is refused with the existing "must be ported" diagnostic.</li>
+<li>A result in a language other than the input's is refused, so mixed-language modules stay refused.</li>
+<li><code>NeutralExtensionRegistration.SourcePath</code> derives its extension from the language instead of hard-coding <code>.ts</code> (<code>CompilerExtensionContracts.cs:69</code>).</li>
+<li>Caldril contributions are stored as <code>__Extensions/&lt;identity&gt;.caldril</code>, beside TypeScript's <code>__Extensions/&lt;identity&gt;.ts</code>, in the same reserved namespace <code>__Extensions.e&lt;hex&gt;</code>.
+This resolves the naming drift of CMP-EXTENSION-001(3).
+The one observable change is the stored source name of Caldril-synthesized files, which goes on the reviewed-difference list.</li>
+<li>Source validation becomes one neutral rule, applied by identity: only ordinary, closed, non-generic functions in the reserved namespace, and no initialization (<code>CompilerExtensions.cs:95-108</code>).</li>
+</ul>
+</li>
+<li><strong>One host.</strong>
+<code>TypeScriptCompiler.CompileWithExtensions</code> (<code>TypeScriptCompiler.Extensions.cs:66-141</code>) is already generic over a compile delegate.
+It is lifted into a shared <code>ExtensionHost</code> beside the backend, parameterized by each frontend's compile delegate and producer, and it replaces <code>CompilerDriver.cs:107-183</code>.
+Its sequence:
+<ol>
+<li>compile the original independently, and emit a baseline;</li>
+<li>snapshot it;</li>
+<li>run all warning hooks, then all synthesis hooks, in command-line order;</li>
+<li>recompile additively through <code>ModuleEmitter.Emit(program, original)</code>, which refuses changed baseline bytes.
+The Caldril lowerer numbers closures, adapters and generated functions stably across the two passes, as <code>ExtensionPass.ClosureIndex</code> and <code>PreserveAdapters</code> do for TypeScript;</li>
+<li>through the shared finalizer: provenance; SOURCE_ENTRIES for both languages when an extension is selected (this resolves the CMP-EMIT-011(1) drift; section 8 asks the owner to confirm); conformance witnesses; <code>ExtensionModuleView.FromImage</code>; the module hooks; merged custom sections; <code>CustomSections.Verify</code>; <code>ModuleVerifier</code>;</li>
+<li>write the <code>--emit-extension-source</code> output only after verification.
+For a Caldril request that emits no module (a type-check or dump target, or <code>MetadataOnly</code>), the host keeps today's behaviour: the hooks see a view built without a baseline image, and nothing is emitted.
+Emitting a baseline there would add an emission refusal to a request that has none today.
+A changed original body stays a compiler defect for Caldril, as an observable kept by the in-suite extension differential.</li>
+</ol>
+</li>
+<li><strong>One registry.</strong> caldril-browser's two registration arrays become one, and <code>NeutralExtensionRegistry</code> stays the single list of identities.</li>
+<li><strong>Retiring the legacy interface.</strong>
+<ul>
+<li>Until G2, legacy hooks keep working under both back halves, because their view comes from Semantics, which does not change.
+Under Unified, their additive pass goes through the backend, which also tests additivity against originals the backend emitted.</li>
+<li><code>CompilerExtensionTests</code> are ported to the neutral interface, with Caldril synthesis.
+Their differential runs in the suite: the same hook logic through the legacy and the neutral orchestration, comparing module behaviour and the custom sections and provenance decoded without indexes.</li>
+<li>G2 deletes <code>ICompilerExtension</code> and <code>CheckedExtensionProgram</code>.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="TPY8TGYZYQ" data-kind="section">
+<h2>7. Risks and mitigations</h2>
+<ol>
+<li><strong>The baseline has never run on WebAssembly.</strong>
+Pre-existing divergences would masquerade as C2 regressions.
+<strong>Mitigation:</strong>
+<ul>
+<li>H2 triages old-native against old-WebAssembly before any family exits;</li>
+<li>each divergence is fixed as a VM bug, under the determinism rule, or classified with a written reason;</li>
+<li>every module runs on the candidate's VMs, so later VM fixes affect every world alike.</li>
+</ul>
+</li>
+<li><strong>Async drift.</strong>
+The backend's <code>&lt;&gt;Promise</code> model would change:
+<ul>
+<li>fault delivery (<code>FIBER_AWAIT</code> rethrows, <code>@fiber_join_i32</code> hard-traps);</li>
+<li>the store policy, for the whole isolate;</li>
+<li>result identity (copy against move, VM-RELOC-004);</li>
+<li>the <code>Task&lt;T&gt;</code> ABI;</li>
+<li>possibly fiber interleaving.
+<strong>Mitigation:</strong></li>
+<li>Caldril lowers async itself, with <code>IsAsync</code> never set;</li>
+<li>the relocating flag is in the projection;</li>
+<li>F10's exit includes cases for faulting tasks, cancellation and interleaving;</li>
+<li>H3 makes sure such cases exist.</li>
+</ul>
+</li>
+<li><strong>Exception semantics.</strong>
+Finally and defer could skip catalog traps, and nested-try emulation breaks LANG-TRAP-006(5).
+<strong>Mitigation:</strong>
+<ul>
+<li>real per-code catches and a <code>Finally</code> handler kind;</li>
+<li>nested-try emulation forbidden in CMP-IR;</li>
+<li>the exact failure modes are F3 exit cases.</li>
+</ul>
+</li>
+<li><strong>Safety weakened by an interim encoding:</strong> refs as cells, capabilities as integers, dropped grants, a lost relocating flag.
+<strong>Mitigation:</strong>
+<ul>
+<li>dedicated IR kinds for each;</li>
+<li>a named pending refusal instead of any approximation;</li>
+<li>the IR verifier's backstops against address escape and capability conversion, and <code>MirVerifier</code>'s own backstops (record fields, layouts and GC offsets, array reference flags) ported clause by clause;</li>
+<li>the safe-by-default checks stay in Semantics, unchanged;</li>
+<li>the lowerer is a whitelist keyed on representation facts, so an unlanded kind reached through a field, a generic argument or an import is pending rather than lowered;</li>
+<li>compile refusals are compared, so U cannot accept what L refused;</li>
+<li>rights, pass styles, capability flags and the relocating flag are in the projection.
+Review found two intermediate regressions this plan had invited.
+The first proved not to be one, and the second is closed:</li>
+<li><strong>P1's single reader</strong> reads references through <code>VerifiedModuleFile</code>, which verifies through <code>ModuleReader</code>'s decoder, so it refuses an unverifiable reference as the Caldril reader did (P1, section 10.4(26)).
+<em>Corrected on 2026-11-30: this item said that <code>VerifiedModuleFile</code> does not verify, and counted it as a regression.</em></li>
+<li><strong>The switch</strong> would have been honoured by caldril-compile through an environment variable, giving every commit from M1 to G2 a selectable back half.
+Only in-process test hosts and a harness-only host read it (M1).</li>
+</ul>
+</li>
+<li><strong>Re-derived lowering drifts from MIR.</strong>
+At risk are evaluation order, cleanup order, generic ABI conversions and constant first read (CMP-MIR-LOWER-004/005/008, CMP-GENERICS-008, CMP-TYPE-CHECK-017(2)).
+<strong>Mitigation:</strong>
+<ul>
+<li>the rules are transcribed into CMP-CALDRIL-LOWER before code;</li>
+<li><code>MirCompiler</code> is ported routine by routine against the same facts, in the same callable order;</li>
+<li>the anti-drift rule applies;</li>
+<li>the coverage matrix requires an order-observing case per mechanism;</li>
+<li>stdout is compared exactly.</li>
+</ul>
+</li>
+<li><strong>The backend regresses TypeScript.</strong>
+<strong>Mitigation:</strong>
+<ul>
+<li>every addition is opt-in by IR content;</li>
+<li>the TypeScript byte-identity guard runs on every merge;</li>
+<li>the IR verifier must accept every TypeScript program;</li>
+<li>the TypeScript suite, corpus and parity run at every family exit;</li>
+<li>TypeScript adopts no new construct during C2.</li>
+</ul>
+</li>
+<li><strong>Contract drift that behaviour cannot reveal</strong> (identities, fingerprints, layouts, slot order, intrinsic roles, error-code flags, natives, conformance rows, the reference set).
+It would break TypeScript importers and pinned consumers while Caldril programs still behave the same.
+<strong>Mitigation:</strong>
+<ul>
+<li>frontend-supplied layouts;</li>
+<li>the projection on every module at every merge, fingerprints required equal;</li>
+<li>S1's separate-compilation cross-check.</li>
+</ul>
+</li>
+<li><strong>The MIR verification gate disappears.</strong>
+<strong>Mitigation:</strong> the IR verifier lands in B0, before any Caldril lowering, specified as CMP-IR, plus an explicit <code>ModuleVerifier</code> call in the shared finalizer.
+CMP-PIPELINE-005 is rewritten in G2.</li>
+<li><strong>Debug-information regression:</strong> spans, frame names and <code>.rdbg</code> indexes, which an output-only differential cannot see.
+<strong>Mitigation:</strong>
+<ul>
+<li>spans and <code>.rdbg</code> are in the IR from B0, and in every Unified module from M1;</li>
+<li>the generated-name scheme is ported and written down;</li>
+<li>frame names and resolved locations are compared;</li>
+<li>a debug-information side check runs.</li>
+</ul>
+</li>
+<li><strong>The oracle moves during C2:</strong> Caldril bug fixes, C0 metering, C3 Layer 1 renames.
+<strong>Mitigation:</strong>
+<ul>
+<li>queued Caldril fixes land before the pin, then the legacy back half is frozen;</li>
+<li>an unavoidable fix lands in both back halves, with a recorded re-baseline of the affected cases;</li>
+<li>every world runs on the candidate VM, so metering affects all worlds alike, and instruction counts are never compared;</li>
+<li>the freeze binds every merge on <code>main</code>, TypeScript work in the assembler included, and a change that alters Legacy bytes needs a recorded re-baseline (R0);</li>
+<li>C3 Layer 1 renames that change a stored source name, a Caldril namespace or a case's path wait until after G2; others are applied only between family merges;</li>
+<li>Phase D waits for Gate C.</li>
+</ul>
+</li>
+<li><strong>The corpus overstates coverage, or the differential passes vacuously.</strong>
+Static tags do not prove that a mechanism executed, and a run can be "clean" because cases were lost, refused by both worlds, compiled but never run, or compiled by Legacy in the U world.
+<strong>Mitigation:</strong>
+<ul>
+<li>H3's gap tests have outputs that depend on the mechanism they cover;</li>
+<li>H3's rows include every compiler clause whose evidence is structural only or missing, and every Std and Prelude export must be executed;</li>
+<li>each pending refusal must match the matrix's prediction, and a mismatch fails the run;</li>
+<li>every family exit needs an equal executed case per H3 row;</li>
+<li>the runner's guards: manifest equality, the recorded outcome as an oracle, and the Unified mark on every U module;</li>
+<li>executed, compile-only and refused-by-both cases are counted apart.</li>
+</ul>
+</li>
+<li><strong>Std and Prelude determinism, and the digest cascade.</strong>
+<strong>Mitigation:</strong>
+<ul>
+<li>Std moves in S1 and the Prelude in S2, each alone, with byte-stability checks across compiles, and across caldril-compile and caldril-browser once G1 makes Unified the default;</li>
+<li>fixtures are refreshed in one scripted G1 commit;</li>
+<li>the unregenerable archived fixtures stay frozen as reader inputs;</li>
+</ul>
+</li>
+<li><strong>Parallel streams collide</strong> on IR enums, shared dispatch or spec ids.
+<strong>Mitigation:</strong>
+<ul>
+<li>one owning stream per partial file;</li>
+<li>enum members reserved in the brief;</li>
+<li>ULID ids;</li>
+<li>the advisory stream board for the shared dispatch in <code>FunctionEmitter</code>;</li>
+<li>Claude merges in dependency order and reruns every guard.</li>
+</ul>
+</li>
+<li><strong>The switch lives in <code>main</code> for a long time.</strong>
+<strong>Mitigation:</strong>
+<ul>
+<li>only in-process test hosts and the harness-only compile host can set it; caldril-compile and caldril-browser never read it, which a test shows, so no commit of <code>main</code> ships a selectable back half;</li>
+<li>its removal condition is written in spec;</li>
+<li>the pending count is published at every merge;</li>
+<li>G1 and G2 merge as one block, so no release has a selectable back half.</li>
+</ul>
+</li>
+<li><strong>Evidence is lost when representation tests are retired:</strong> caldril-disassemble oracles, MIR APIs, OpCode asserts.
+<strong>Mitigation:</strong>
+<ul>
+<li>those tests stay on Legacy until G2;</li>
+<li>each deleted test is accounted for, as B2 did;</li>
+<li><code>conformance.check</code> must show that no live rule loses its last citation.</li>
+</ul>
+</li>
+<li><strong>Harness cost and flakiness.</strong>
+<strong>Mitigation:</strong>
+<ul>
+<li>cached baseline modules and reused WebAssembly runtimes;</li>
+<li>a fixed case order;</li>
+<li>H1's self-check before any migration;</li>
+<li>explicit nondeterministic classes instead of retries.</li>
+</ul>
+</li>
+<li><strong>Extension compatibility:</strong> Some legacy hooks depend on the old view.
+<strong>Mitigation:</strong>
+<ul>
+<li>legacy hooks run under both back halves until G2;</li>
+<li>Caldril synthesis remains available through the neutral interface, so porting them changes only the view;</li>
+<li>a consumer note.</li>
+</ul>
+</li>
+<li><strong>Std's start-up cost and its split (C4) interact with C2.</strong>
+<strong>Mitigation:</strong> C2 changes no Std API.
+C4 follows C2, so the C3 source-name layer serves a single pipeline.</li>
+</ol>
+</section>
+<section id="QGN50EXRYT" data-kind="section">
+<h2>8. Decisions for the owner</h2>
+<ol>
+<li><strong>Lowering source.</strong>
+Recommended: lower HIR plus facts straight to <code>ExecutableProgram</code>, and retire MIR.
+The alternative, MIR into the backend, needs a control-flow-graph body form: a second emission path inside "one emitter", and 14k lines kept alive.</li>
+<li><strong>Async model.</strong>
+Recommended: Caldril keeps <code>Task&lt;T&gt;</code>, the poll loop with <code>FIBER_YIELD</code> then <code>FIBER_JOIN</code>, Promote and conventional stores, lowered by the Caldril frontend.
+Unifying the async models is a later language decision with its own differential, because it changes fault delivery and the store policy.</li>
+<li><strong>Relocating stores.</strong>
+Recommended: the frontend declares the requirement.
+Caldril keeps CMP-SHARE-008(1), elided cells included.
+The backend only refuses a declaration weaker than its IR needs.</li>
+<li><strong>Contract stability beyond behaviour.</strong>
+Recommended: yes.
+Every Caldril module (Std, the Prelude, fixtures, library cases) keeps its export identities, signatures, descriptors, layouts and fingerprints.
+Only bytes and content digests change, and any exception needs a decision record.</li>
+<li><strong>Layouts and tuples.</strong>
+Recommended: layouts are supplied by the frontend and validated by the backend.
+Caldril keeps its nominal <code>&lt;&gt;tuples.objectN</code> tuples and its union and string-choice identities.
+Unifying layout or tuple rules across languages is later work, because it changes TypeScript bytes.</li>
+<li><strong>Reference listing.</strong>
+Recommended: keep Caldril's rule (list and pin every given reference, Std included) and write it into spec, rather than adopting TypeScript's used-only rule.</li>
+<li><strong>What "identical trap" means.</strong>
+Recommended:
+<ul>
+<li>the trap code and message exactly;</li>
+<li>frame function names exactly, since the generated-name scheme is kept;</li>
+<li>frame locations resolved to file, line and column;</li>
+<li>pc, <code>source#id</code> and instruction counts excluded.
+Written in the CMP-CONFORM rule.</li>
+</ul>
+</li>
+<li><strong>Gate C corpora.</strong>
+Recommended:
+<ul>
+<li>"conformance fixtures" means every Caldril program an executable spec-linked test reaches, together with the portable proofs, the browser programs and the eng/fixtures Caldril sources;</li>
+<li>"RMOD fragments' sources" has no referent, and the fragment suite runs as a control;</li>
+<li>add the TypeScript suite, ProgramCorpus and parity;</li>
+<li>"the compiler test suites' programs" includes the Caldril programs of <code>Caldril.Hosting.Tests</code> and the <code>Caldril.Rename.Tests</code> fixture, which no Caldril.Compiler.Tests chokepoint sees;</li>
+<li>compare the scripting contract’s Caldril sources as library cases.</li>
+</ul>
+</li>
+<li><strong>Relaxations.</strong>
+Recommended: exact comparison by default.
+R0 approves the criteria; the owner approves each list when it is produced (H2 for the first two) and each later entry on its own:
+<ul>
+<li>native-only cases;</li>
+<li>nondeterministic cases: compile, load and outcome class;</li>
+<li>representation-sensitive cases: outcome class and stdout up to the trap; heap quotas stay exact.</li>
+</ul>
+</li>
+<li><strong>Pre-existing native-against-WebAssembly divergences.</strong>
+Recommended: fix them as bugs before F1 exits, not tolerate them.</li>
+<li><strong>The freeze.</strong>
+Recommended: land the queued Caldril bug fixes, then pin the baseline and freeze the legacy back half and Caldril semantics until G2.
+An unavoidable fix goes into both back halves, with a recorded re-baseline.</li>
+<li><strong>Where the work lands.</strong>
+Recommended: on <code>main</code>, family by family, under the standing verified-merge approval, behind a switch that only in-process test hosts and a harness-only compile host can set. caldril-compile and caldril-browser never read it, so no commit of <code>main</code> has a selectable back half.
+G1 and G2 merge as one block, extending B2's "no release with selectable compilers" to Caldril.
+The alternative, a long C2 branch, raises conflict risk with C3 and Phase B.</li>
+<li><strong>Exports for Caldril: re-derived or supplied</strong> (open; not part of the reviewed plan's recommendation).
+The plan grows the backend's export builder kind by kind (F4, F7, F12), re-deriving descriptors and fingerprints from IR.
+The checker already computes Caldril's portable contract, which the legacy emitter only remaps (<code>RmodV6Emitter.cs:349-356</code>).
+Supplying that contract to the backend, index-free, for remapping, as layouts are supplied, would make contract equality hold by construction.
+The cost is a second export path in the backend.
+The review recommends deciding this before F4.</li>
+<li><strong>Extension synthesis language</strong> (to be revisited at C2).
+Recommended:
+<ul>
+<li>synthesis is in the input's language, tagged, and each registration declares the languages it supports;</li>
+<li>Caldril contributions go to <code>__Extensions/&lt;identity&gt;.caldril</code>, and mixed-language modules stay refused;</li>
+<li>the legacy interface is retired in G2.</li>
+</ul>
+</li>
+<li><strong>The two spec drifts.</strong>
+Recommended:
+<ul>
+<li>amend CMP-EMIT-011(1) and CMP-EXTENSION-001 to describe the one host;</li>
+<li>the host derives SOURCE_ENTRIES for both languages whenever an extension is selected.
+Caldril extension builds gain that section, which is a contract-visible addition, so it goes on the reviewed-difference list;</li>
+<li>the alternative is to amend the spec to match today's Caldril code (no source entries).</li>
+</ul>
+</li>
+<li><strong>Public surfaces.</strong>
+Recommended:
+<ul>
+<li>replace <code>CompilationTarget.Mir</code>, <code>caldril-compile dump mir</code> and caldril-browser's <code>mir</code> stage with <code>ir</code>, rendered by the backend's IR renderer, and keep parse, bind, hir and tc;</li>
+<li>reduce caldril-browser's registration arrays to one;</li>
+<li>document all of it in a consumer note, and amend CMP-DRIVER-003(2).</li>
+</ul>
+</li>
+<li><strong>TypeScript adoption of the new constructs.</strong>
+Recommended: none during C2.
+Spans for TypeScript, and IR nominal conformance in place of <code>PinnedInterfaceImplementation</code>, follow C2 as separate gated changes.</li>
+<li><strong>The harness after C2.</strong>
+Recommended: keep the recorder, the manifest, native = WebAssembly over the Caldril inventory, the projection and the coverage matrix as permanent checks.
+Retire the old-against-new pairs and the baseline world after Gate C.</li>
+</ol>
+</section>
+<section id="GRFW8038A2" data-kind="section">
+<h2>9. Scores of the three designs, and why this plan chose what it chose</h2>
+<p>The three designs agree on the core architecture:</p>
+<ul>
+<li>lower HIR plus facts straight into <code>ExecutableProgram</code>;</li>
+<li>keep Caldril's async, exceptions, store policy and contracts;</li>
+<li>grow the backend in language-neutral slices under a TypeScript byte-identity guard;</li>
+<li>refuse unlanded constructs by name;</li>
+<li>unify extensions on <code>INeutralCompilerExtension</code> with synthesis in the input's language.</li>
+</ul>
+<p>They differ in order, in where the evidence comes from, and in how much runs in parallel.</p>
+<ul>
+<li><strong>Design A, "strangler"</strong>, keeps both back halves in one build behind a switch.
+Its slices are vertical: each carries a backend addition together with its Caldril lowering.
+It runs an in-build old-against-new differential from the skeleton onward.</li>
+<li><strong>Design B, "risk first"</strong>, builds every backend representation first, as horizontal slices (S2 to S7), then the lowerer in risk order (S8 to S16), then the Std and Prelude flips.</li>
+<li><strong>Design C, "evidence first"</strong>, builds the full evidence base before any migration: rules, recorder, runner, triage, a coverage matrix and gap tests.
+It then migrates families behind a ratchet, running every world on the candidate VM.</li>
+</ul>
+<p>Scores run from 1 (weak) to 5 (strong).</p>
+<table>
+<thead>
+<tr><th>Criterion</th><th>A strangler</th><th>B risk first</th><th>C evidence first</th></tr>
+</thead>
+<tbody>
+<tr><td>Correctness and safety preserved (Gate C)</td><td>4</td><td>4</td><td>5</td></tr>
+<tr><td>Determinism</td><td>4</td><td>5</td><td>4</td></tr>
+<tr><td>Size and risk</td><td>4</td><td>3</td><td>3</td></tr>
+<tr><td>How early differential evidence appears</td><td>5</td><td>2</td><td>3</td></tr>
+<tr><td>Parallelisability into non-colliding streams</td><td>4</td><td>4</td><td>2</td></tr>
+<tr><td>Fit with the owner values</td><td>4</td><td>4</td><td>5</td></tr>
+<tr><td><strong>Total (of 30)</strong></td><td><strong>25</strong></td><td><strong>22</strong></td><td><strong>22</strong></td></tr>
+</tbody>
+</table>
+<p><strong>Why these scores.</strong></p>
+<ul>
+<li><strong>Correctness and safety.</strong>
+<ul>
+<li><strong>All three</strong> compare compile refusals and keep the safety checks in Semantics.</li>
+<li><strong>A</strong> adds a legacy byte-identity guard and an index-free contract projection.</li>
+<li><strong>B</strong> has the strongest IR verifier (address non-escape, capability integrity).
+It also found the sharpest semantic hazard: fault delivery differs between <code>@fiber_await</code> and <code>@fiber_join_i32</code>.</li>
+<li><strong>C</strong> scores highest because it alone asks whether the corpus actually exercises each mechanism (the coverage matrix and gap tests).
+Without that, a clean differential can mean only that nothing was tested.
+It also catches the TypeScript-phrased trap messages that Gate C would compare.</li>
+</ul>
+</li>
+<li><strong>Determinism.</strong>
+<ul>
+<li><strong>B</strong> treats determinism most thoroughly: it fixes both Dictionary enumerations (instantiation roots and the extension snapshot), and it keeps the old generated-name scheme by rule, so frame names compare exactly.</li>
+<li><strong>A and C</strong> each fix one of these, or treat names by normalization.</li>
+</ul>
+</li>
+<li><strong>Size and risk.</strong>
+<ul>
+<li><strong>A</strong>'s vertical slices exercise each backend addition with real Caldril programs as soon as it lands.</li>
+<li><strong>B</strong> designs about 23 backend changes against hand-built IR before any Caldril program uses them, so mismatches with real lowering are found late and are paid for in rework.
+It also implies a long integration branch.</li>
+<li><strong>C</strong> delays all migration behind a long evidence phase.
+Its "one written layout rule" claim, that one rule equals both <code>TypeLayoutBuilder</code> and today's TypeScript layout, is unverified.
+Type-parameter fields are 8-byte cells in Caldril and 4-byte slots in the backend, so the claim risks TypeScript bytes and fingerprints.</li>
+</ul>
+</li>
+<li><strong>Early evidence.</strong>
+<ul>
+<li><strong>A</strong> produces old-against-new evidence on real programs from its skeleton (S5), right after the foundations.</li>
+<li><strong>B</strong> produces none for Caldril programs until S8, after all six backend slices.</li>
+<li><strong>C</strong> produces old-against-old and old-native-against-old-WASM evidence earliest (E2, E3), but new-path evidence only after E5, B0 and M1.</li>
+</ul>
+</li>
+<li><strong>Parallelisability.</strong>
+<ul>
+<li><strong>A</strong> runs its four measurement and foundation steps together, and pairs its feature slices in parallel.</li>
+<li><strong>B</strong>'s backend slices run in parallel, but they all edit the same <code>FunctionEmitter</code> dispatch.</li>
+<li><strong>C</strong>'s families are mostly serial.</li>
+</ul>
+</li>
+<li><strong>Fit with the owner values.</strong>
+<ul>
+<li><strong>C</strong> fits best on "no hidden rules" and proportionate testing.
+It writes everything first, keeps one source of truth for the example tables, and turns the harness into a permanent check.</li>
+<li><strong>A</strong> and <strong>B</strong> fit well too.
+<strong>B</strong>'s proposed <code>CMP-CONFORM-009</code> collides with an existing rule, and its integration branch sits less well with the standing merge practice.</li>
+</ul>
+</li>
+</ul>
+<p><strong>The synthesis takes A as its base</strong>: one build with a harness-only switch, vertical families, the in-build L-against-U differential, a legacy byte-identity guard, frontend decoupling before lowering, the Prelude fed as a pinned <code>LinkedModule</code>, and Gate C before deletion.
+It grafts in the following.</p>
+<ul>
+<li><strong>From C:</strong>
+<ul>
+<li>the coverage matrix and gap tests, run in parallel with the foundations instead of blocking them;</li>
+<li>the requirement that each pending refusal match the matrix's prediction, and the ratchet;</li>
+<li>running every world on the candidate VM;</li>
+<li>a node-based runner that a Codex stream can run;</li>
+<li>trap messages supplied by the frontend;</li>
+<li>one data file for the example tables;</li>
+<li>in-suite extension differentials;</li>
+<li>the B2-style accounting of every deleted test;</li>
+<li>keeping the harness as a permanent native = WebAssembly check.</li>
+</ul>
+</li>
+<li><strong>From B:</strong>
+<ul>
+<li>the fault-delivery argument for keeping Caldril async;</li>
+<li>the IR verifier's escape and capability rules;</li>
+<li>the ported generated-name scheme, so that frame names compare exactly;</li>
+<li>the freeze of Caldril semantics after the queued bug fixes;</li>
+<li>separate Std and Prelude steps;</li>
+<li>the fix of the extension snapshot's Dictionary order.</li>
+</ul>
+</li>
+<li><strong>From all three:</strong> the corpus definitions, the decisions list, and the backend change list, merged and de-duplicated.</li>
+</ul>
+<p>On debug information the synthesis follows C rather than A or B: spans and <code>.rdbg</code> land in the foundations (B0), so frame names and locations are compared from the first Unified module onward, not only after a later slice.
+It departs from all three on the baseline pin: since every world runs on the candidate VM and baseline modules for new cases are compiled on demand, the baseline can be pinned early (right after the queued Caldril fixes) without waiting for the triage or the gap tests.</p>
+</section>
+<section id="8F7NTXE91K" data-kind="section">
+<h2>10. Review</h2>
+<p>An adversarial review on 2026-11-29 checked this plan against <code>main</code> at <code>969da6a6</code> (read only) and the specification.
+It asked six questions:</p>
+<ul>
+<li>Is every feature the Caldril pipeline implements covered?</li>
+<li>Is every claim of backend support true at the cited code?</li>
+<li>Does the differential cover every Gate C corpus, on both VMs, and can it pass vacuously?</li>
+<li>Can safety regress at an intermediate step?</li>
+<li>Are the exit criteria checkable?</li>
+<li>Does anything contradict the owner values?</li>
+</ul>
+<p>Each issue below was fixed in the sections named, unless it is marked open.</p>
+<section id="4SSBEE2MR2" data-kind="section">
+<h3>10.1 Features the plan did not assign</h3>
+<ol>
+<li><strong>foreach over the iterator protocol</strong> (<code>LowerIteratorForEach</code>, <code>MirCompiler.cs:5238</code>; LANG-STMT-004(3)).
+F1 covered arrays only.
+Fixed: a matrix row, and F8's scope.</li>
+<li><strong>Default arguments, compound assignment and increments, <code>satisfies</code>.</strong>
+None was named.
+Fixed: a matrix row, and F1 and F2.</li>
+<li><strong>Spread, record and object literals, object initializers, tuple destructuring, base-constructor initializers</strong> (<code>ConstructionAndRuntimeLowerer.cs:233-321, 606-680</code>).
+None was named.
+Fixed: a matrix row, and F1 and F4.</li>
+<li><strong><code>??</code>, optional chains and <code>!</code></strong> (<code>MirCompiler.cs:2847-2850</code>).
+Not named.
+Fixed: a matrix row, and F4 for references and F5 for scalars.</li>
+<li><strong>Intrinsics.</strong>
+No rule covered the 175 intrinsic ids or the intrinsic interfaces.
+Mailboxes, world services, grants, <code>array&lt;Cap&lt;S&gt;&gt;</code> and the marker-generic <code>@mailbox_attenuate&lt;S&gt;</code> and <code>@mailbox_send_with&lt;S&gt;</code> had no family.
+<code>@isolate_spawn_granted</code> emits <code>ISOLATE_SPAWN</code>, not <code>CALL_INTRINSIC</code> (<code>BodyEmitter.cs:366-372</code>), so the generic intrinsic path would miscompile it.
+Fixed: two matrix rows, F11's scope, the anti-drift rule, and an H3 exit that requires every intrinsic the Prelude declares, and every intrinsic-interface method, to be executed.</li>
+<li><strong><code>MirVerifier</code>'s own backstops.</strong>
+The plan's IR verifier replaced the MIR gate without carrying its rules forward.
+The dropped rules were read-only record fields, layouts and GC reference offsets checked against the facts, and the array-allocation element-reference flag (<code>MirVerifier.cs:1039-1062, 2001-2004, 3116-3122</code>).
+Fixed: B0 maps every CMP-MIR-VERIFY clause and verification code.
+F1, F2 and F4 carry the safety rules, and a verifier failure is a compiler defect.</li>
+</ol>
+</section>
+<section id="MTWJTE9Q9P" data-kind="section">
+<h3>10.2 Claims that were not true at the cited code</h3>
+<ol start="7">
+<li><strong>The control-flow row</strong> cited <code>Ir/ControlFlow.cs:20-40</code> for If and Loop.
+Those two are in <code>Ir/ExecutableProgram.cs</code>.
+Fixed.</li>
+<li><strong>Spans.</strong>
+B0 put spans on statements and on call, throw and trap expressions only.
+Caldril's spans are per MIR statement (<code>BodyEmitter.cs:120-157</code>), which is expression-level.
+With the plan's spans, every arithmetic, null, cast and array trap location would have differed under a differential that compares columns.
+Fixed: B0 and section 4 item 7 put a span on every instruction-emitting expression.</li>
+<li><strong><code>.rdbg</code>.</strong>
+The plan built it from <code>IrLocal</code> names, but its <code>arg</code>, <code>let</code> and <code>mut</code> records need each local's declaration kind, which <code>IrLocal</code> lacks (<code>ModuleDebugNames.cs:50-62</code>).
+Fixed: B0; the debug check compares (kind, name, slot); CMP-CALDRIL-LOWER keeps the local order.</li>
+<li><strong>Capabilities "as a type argument"</strong> (F11).
+CMP-GENERICS-004 excludes them as template arguments.
+The backend gap is that <code>TypeArgument</code> also types the fields of generic classes (<code>ModuleEmitter.Generics.cs:93-101, 420</code>).
+Fixed: F11 and section 4 item 23.</li>
+<li><strong>"Cells never cross isolates stay in Semantics"</strong> (F6).
+That is a VM run-time rule, which traps <code>InvalidTransfer</code> (VM-RELOC-008(2)); no checker rule exists.
+F11's verifier rule "no cell holding a capability crosses an isolate" cannot be decided statically, since a cell can be reached through an object field.
+Fixed: both reworded, with the trap cases compared.</li>
+<li><strong>"The two orchestrations follow the same pattern"</strong> (section 6).
+Caldril snapshots the checked program and runs its hooks with no baseline emit for type-check, dump and <code>MetadataOnly</code> requests (<code>CompilerDriver.cs:120-133</code>).
+It also treats a changed original body as a compiler defect.
+Fixed: section 6 lists the differences, and the host keeps Caldril's behaviour.</li>
+<li><strong>The finalizer order.</strong>
+B0's order is TypeScript's. Caldril derives witnesses after attaching provenance.
+Fixed: each frontend keeps its order until a proof shows they agree.</li>
+<li><strong>The example counts.</strong>
+The plan said 16 sources and 4 projects.
+There are 5 projects.
+Fixed in 5.2.</li>
+</ol>
+</section>
+<section id="8YRZC9KWXJ" data-kind="section">
+<h3>10.3 Gate C coverage and vacuous passes</h3>
+<ol start="15">
+<li><strong>Missed compile sites.</strong>
+The <code>Caldril.Hosting.Tests</code> inline programs and the <code>Caldril.Rename.Tests</code> fixture pass through no recorder chokepoint, and nothing checked the recording for completeness.
+Fixed: H1's chokepoints, and a cross-check against <code>TransientModules</code>.</li>
+<li>Compare the scripting contract’s Caldril sources on compile acceptance and projection as library cases.</li>
+<li><strong>The native run profile.</strong>
+Running every native case counted would test only the host-driven path WebAssembly also uses.
+The run profile users run (the examples, unbudgeted suite runs, the hosting programs) would go untested.
+Fixed: each case runs with its recorded tool and profile.</li>
+<li><strong><code>caldril-trace</code>, <code>caldril-disassemble</code> and <code>caldril-debug</code>.</strong>
+"Any other stderr, exactly" would have compared <code>caldril-trace</code>'s per-instruction pc lines.
+Fixed: these runs are classified (5.4).</li>
+<li><strong>Vacuous passes.</strong>
+The runner could pass when:
+<ul>
+<li>cases were lost;</li>
+<li>an environment fault broke both worlds alike;</li>
+<li>U was silently compiled by Legacy;</li>
+<li>a family's cases were all pending, compile-only or refused by both.
+M1's exit could pass with every case pending.
+Fixed: manifest equality; the recorded outcome as an oracle; a Unified mark on every U module; an executed equal case per H3 row at M1, at every family exit and at Gate C; separate counts; and a U-side mutation test.</li>
+</ul>
+</li>
+<li><strong>Std and the Prelude</strong> could pass Gate C without their exports ever being executed.
+Fixed: H3's exit requires every Std and Prelude export to be executed, or an approved reason.</li>
+<li><strong>Structural-only evidence.</strong>
+106 of 129 clauses of CMP-SEM-PASS, CMP-MIR-LOWER, CMP-GENERICS, CMP-EMIT and CMP-NATIVE, and 15 uncited CMP-SHARE clauses, would lose their only evidence in G2.
+Fixed: each is an H3 row, unless it is marked representation-only.</li>
+<li><strong>Pending prediction</strong> named one family per case, but a case can need several.
+Fixed: the prediction is a set.</li>
+<li><strong>WebAssembly runtimes</strong> load the Prelude and Std once, so one runtime per worker would mix worlds.
+Fixed: one runtime per worker and world.</li>
+<li><strong>Refusals that may differ</strong> omitted emission's limit and "unavailable" refusals, whose thresholds depend on register counts.
+Fixed in 5.5 and H3.</li>
+<li><strong>L-WASM against U-WASM</strong> is never compared directly.
+Not a defect: 5.7 now states the chain of pairs that implies it, all of which must run.</li>
+</ol>
+</section>
+<section id="5N2ZPPHZQ0" data-kind="section">
+<h3>10.4 Safety at intermediate steps</h3>
+<ol start="26">
+<li><strong>P1's single reference reader</strong> reads references through <code>VerifiedModuleFile</code>.
+This review said that <code>VerifiedModuleFile</code> decodes and hashes but never verifies, so that P1 would accept an unverifiable reference.
+That was false.
+<code>VerifiedModuleFile</code> decodes through <code>ModuleReader</code>, whose decoder runs <code>ModuleVerifier.Verify</code> and refuses an image that fails (<code>RmodV6ModuleDecoder.cs:119-125</code>), so it verifies.
+The fix still stands as a guard: P1's exit includes the reference-refusal tests, and they pass unchanged with one verification of each reference, in the decoder.
+<em>Corrected on 2026-11-30.</em></li>
+<li><strong>The switch.</strong>
+An environment variable that caldril-compile honours is a selectable back half on every commit from M1 to G2.
+That contradicts the B2 decision this plan claims to extend, and the claim that merging G1 and G2 as one block prevents it.
+Fixed: caldril-compile and caldril-browser never read the variable; in-process test hosts and a harness-only host do; a test shows caldril-compile ignoring it; G2 deletes the host.
+S2's caldril-browser comparison moves to G1 to match.</li>
+<li><strong>Pending by syntax.</strong>
+A lowerer that recognised unlanded features by syntax could lower a capability, token or address reached through a field, a generic argument or an import, with an approximate encoding.
+Fixed: CMP-CALDRIL-LOWER makes the lowerer a whitelist over representation facts.</li>
+<li><strong>Heap-quota exactness</strong> depended on allocation sites, which no rule fixed.
+Fixed: an allocation-order constraint in CMP-CALDRIL-LOWER.</li>
+</ol>
+</section>
+<section id="R3Q454VAG7" data-kind="section">
+<h3>10.5 Exit criteria that could not be checked</h3>
+<ol start="30">
+<li><strong>H2</strong> asked that the native-only list "has been reviewed". Fixed: the owner approves it, in the record.</li>
+<li><strong>F1 and F2</strong> named "the arithmetic cases" and "every borrow case of the language suites", neither of which was defined.
+Fixed: both are named by H3 rows.</li>
+<li><strong>"The full four-run differential"</strong> (F12, G1) was ambiguous.
+Fixed: "the full differential" is defined in 3.1.</li>
+<li><strong>G2's <code>git grep</code></strong> had no pattern or exclusions.
+Fixed.</li>
+<li><strong>S2's caldril-browser comparison</strong> required caldril-browser to compile under Unified before G1, which no switch allows.
+Fixed: it moves to G1.</li>
+<li><strong>The legacy guard</strong> demanded byte identity even across the recorded re-baselines R0 allows, and the TypeScript guard had no stated baseline.
+Fixed: the re-baselined cases are excepted, and the TypeScript guard compares with the merge base.</li>
+<li><strong>The relaxation lists</strong> were to be "approved once, in R0", before H2 or any measurement could produce them.
+Fixed: R0 approves the criteria, and each list is approved when produced.</li>
+</ol>
+</section>
+<section id="C290W0W550" data-kind="section">
+<h3>10.6 Owner values</h3>
+<ol start="37">
+<li><strong>Determinism and no hidden rules.</strong>
+The freeze bound only C2's streams.
+TypeScript work in the assembler could change Legacy bytes without a recorded re-baseline.
+C3 Layer 1 renames would change stored source names, which B against U compares.
+Fixed: the freeze binds every merge, and such renames wait until after G2 (R0, risk 10).</li>
+<li><strong>Dependencies.</strong>
+F8's scope includes generic cells and closures, but F8 did not depend on F6.
+Fixed: F8 depends on F6, which also makes the stated critical path true.</li>
+</ol>
+</section>
+<section id="95SDBF9NZ1" data-kind="section">
+<h3>10.7 Open</h3>
+<ul>
+<li><strong>Re-derived or supplied exports</strong> (decision 19).
+Re-deriving Caldril's contract in the backend is the main remaining source of contract drift.
+Supplying the checker's portable contract would remove it by construction.
+This is left to the owner, before F4.</li>
+<li><strong>Native-only cases</strong> have no WebAssembly comparison.
+<code>caldril-runtime.js</code> takes no program arguments and no heap or isolate limits.
+Closing the gap needs a host change, which R0's invariant forbids within C2.
+Gate C now reports them as a gap.</li>
+<li><strong>Nondeterministic cases</strong> are compared only on compile, load and outcome class, until a deterministic host clock exists.
+That clock is also a host change, so it stays outside C2.</li>
+<li><strong>Line citations.</strong>
+Every citation used by a finding above was checked at <code>969da6a6</code>.
+Other citations in sections 2 to 4 were spot-checked, not all verified.</li>
+</ul>
+</section>
+</section>
+<section id="8SCDETR0YA" data-kind="section">
+<h2>11. Wave 1 results and open items (2026-11-30)</h2>
+<p>Wave 1 (R0, H1, H4, P1, B0) is merged.
+Each stream had an adversarial reviewer, and each met its exit criterion.
+A read-only check of VM-VER-014 found memory safety and isolation intact: every field access, call and array access re-checks the object's own class at run time.</p>
+<p><strong>The owner accepted, on 2026-11-30</strong> (recorded in the C2 decision record):</p>
+<ul>
+<li>the C2 rules in the DRAFT chapter 26, not in the NORMATIVE chapters 18 and 01;</li>
+<li>the run-dependent list (two <code>IoClauseConformanceTests</code> cases, STRINGS only);</li>
+<li>the three nondeterministic cases (<code>timing_channel.caldril</code>, <code>examples/simple_iso.caldril</code> and <code>.rproj</code>);</li>
+<li>the native-only criteria beyond clause 18 (<code>--max-fibers</code>, <code>--max-queue</code>, caldril-trace and caldril-debug runs);</li>
+<li>the in-suite-only criteria beyond clause 17;</li>
+<li>B0's declared facts:
+<ul>
+<li><code>DefinitelyAssignsLocals</code>, checked by default, with TypeScript opting out;</li>
+<li>representation typing of IR nodes, not nominal;</li>
+<li><code>CompletedAfterEmission</code>;</li>
+</ul>
+</li>
+<li>P1's single verification of each reference, in the decoder.</li>
+</ul>
+<p><strong>The VM checks:</strong> after Gate C, the VM checks the element class of every reference stored into an array, and the receiver class of every virtual call.
+Before then, tests pin today's safe behaviour, and VM-VER-014 gains a sentence saying its move agreements are not the safety boundary.</p>
+<p><strong>Open items, by the step that takes them:</strong></p>
+<ul>
+<li><strong>H2:</strong>
+<ul>
+<li>the 12 B-native against B-WebAssembly differences (caldril-run <code>--allow</code> refusals and rights lists);</li>
+<li>the outcome-class mapping of <code>--allow</code> refusals (native exits 2, WebAssembly refuses at load with 70);</li>
+<li>the full native-only and nondeterministic lists.</li>
+</ul>
+</li>
+<li><strong>H2 or an H1 follow-up:</strong>
+<ul>
+<li>a wall-clock limit for the compile host;</li>
+<li>counting the nondeterministic and native-only cases apart from <code>equal.executed</code> (clause 26).</li>
+</ul>
+</li>
+<li><strong>H3:</strong>
+<ul>
+<li>per-case family predictions for <code>--family</code>;</li>
+<li>leaving the nondeterministic and native-only cases out of row coverage;</li>
+<li>the cases no chokepoint records: <code>GenericPublicationTests</code>, <code>ReproducibleOutputTests</code> and <code>CompileToolOptionTests</code>, the caldril-debug sessions, the host ABI harness, and the <code>DiagnosticHost</code> and <code>RunnerClause</code> tests.</li>
+</ul>
+</li>
+<li><strong>M1:</strong>
+<ul>
+<li>World U and its pairs (ln-un, un-uw, bn-un, bw-uw), with the Unified-mark vacuity guard and Unified double-compile reproducibility;</li>
+<li>a frontend declaration for the finalizer's witness order and extensions (CMP-IR finalizer steps 2 to 4 have no caller or test);</li>
+<li>widening <code>IrRenderer</code> for <code>dump ir</code> and the reports;</li>
+<li>keeping the Legacy back half's final <code>ModuleContentDigest.Pin</code> call, or updating <code>RenameObservation.cs.txt</code> alike;</li>
+<li>the debug-information side check.</li>
+</ul>
+</li>
+<li><strong>M1 and F4:</strong> <code>IrDebugNames.Collect</code> and the MIR <code>ModuleDebugNameCollector</code> must agree on tuple display names and generic type naming.</li>
+<li><strong>The guards:</strong>
+<ul>
+<li>neither byte guard covers the <code>Caldril.Hosting.Tests</code> programs compiled outside the observed process.</li>
+<li>the guards have not been run on Windows.</li>
+</ul>
+</li>
+<li><strong>X1:</strong> CMP-EMIT-011(1) and CMP-EXTENSION-001(3) drifts (decisions 13 and 14).</li>
+<li><strong>G2:</strong>
+<ul>
+<li>the CMP-MIR-010(1) drift (Exported | Intrinsic constants);</li>
+<li>one <code>.rdbg</code> writer instead of two;</li>
+<li>a successor for MIR's <code>UninitializedCollection</code> check;</li>
+<li>moving the differential's permanent parts into chapter 18;</li>
+<li>making the two IO tests deterministic and emptying the run-dependent list at the next re-baseline.</li>
+</ul>
+</li>
+<li><strong>Small:</strong>
+<ul>
+<li>a test for CMP-SOURCE-005(10)'s "implicit Std last";</li>
+<li>correcting this document's sections 2.6 and 10.4(26): <code>VerifiedModuleFile</code> does verify, through the decoder.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="59J47KB7JY" data-kind="section">
+<h2>12. Re-plan for throughput (2026-11-30)</h2>
+<p><strong>Why.</strong>
+Six hours after approval, no Caldril construct had moved to the new back half.
+Section 3.2's order puts eight harness steps before any lowering.
+Its waves also run several families of one project in parallel, and the owner's working rules now forbid that (two streams never edit one build unit).
+The owner approved this re-plan on 2026-11-30.
+It changes the order and the grouping, not the steps' scopes or exit criteria, except where it says so.</p>
+<p><strong>Three lines in parallel, one stream per build unit:</strong></p>
+<ul>
+<li>
+<p><strong>The lowering line</strong> (the Caldril compiler unit: <code>Caldril.Compiler.Lowering</code> and the driver's switch).
+It runs the families in order, one agent per family, each starting from the previous family's commit: F1, then F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, then S1 and S2 (F8 before F9: the owner, 2026-11-30, on H3's census, because constants and Promote use the generic ABI's packing).</p>
+<ul>
+<li>The serial order replaces the parallel waves 4 to 7. Families that used to run in parallel share the lowerer, and the lowerer is one build unit.</li>
+<li>Each family ends at its own exit criterion, measured by the differential's U pairs on its cases.</li>
+</ul>
+</li>
+<li>
+<p><strong>The backend line</strong> (the <code>Caldril.Backend</code> unit).
+It builds each family's IR slice from section 4 <strong>one family ahead</strong> of the lowering line, with its own Caldril.Backend.Tests proof and the TypeScript byte guard.
+It goes F2 and F3 first, then F4 and F5, F6 and F7, F8 and F9, then F10 and F11.
+When a family's slice is done before the lowering line needs it, the lowering family consumes it unchanged.</p>
+</li>
+<li>
+<p><strong>The tools line</strong> (the build and harness scripts unit), in this order:</p>
+<ol>
+<li>the development build mode;</li>
+<li>what wave 2 leaves of H2 and H3;</li>
+<li>the X1 producer, once the backend line's finalizer work allows it.</li>
+</ol>
+<p>H3 is cut to what each family's exit needs.
+Its rows are filled family by family, beside lowering, not all before F1.</p>
+</li>
+</ul>
+<p><strong>Waves</strong>, each of which ends with one integrator gate (one build, <code>verify.fast</code>, both byte guards, and the differential with its U pairs):</p>
+<table>
+<thead>
+<tr><th>Wave</th><th>Lowering line</th><th>Backend line</th><th>Tools line</th></tr>
+</thead>
+<tbody>
+<tr><td>A</td><td>M1's remainder, F1</td><td>F2, F3 slices</td><td>development build mode, then H2 and H3 remainders</td></tr>
+<tr><td>B</td><td>F2, F3</td><td>F4, F5 slices</td><td>X1 producer</td></tr>
+<tr><td>C</td><td>F4, F5, F6, F7</td><td>F6, F7, F8, F9 slices</td><td>H3 rows for B and C, X1</td></tr>
+<tr><td>D</td><td>F8, F9, F10, F11</td><td>F10, F11 slices, F12 export builder</td><td>X1 exit</td></tr>
+<tr><td>E</td><td>F12, S1, S2, then G1 and G2 (with the integrator)</td><td>none</td><td>none</td></tr>
+</tbody>
+</table>
+<p><strong>Reviews.</strong>
+Every family has an adversarial reviewer (Opus, high; xhigh for F2, F6 and F11).
+It reads the family's commit in a detached copy, beside the next family's work, instead of after it.
+Its findings go to the next family's agent, or, for the last family of a wave, to a short fix step before the gate.
+The backend line's slices are reviewed the same way.
+Tools-line work gets the integrator's merge check only.</p>
+<p><strong>Decision 19</strong> (Caldril exports re-derived from IR, or supplied by the checker) is needed before the backend line's F4 slice, that is, before wave B.</p>
+<p><strong>The gate runs beside the next wave.</strong>
+The next wave starts from the merged tree once its build and <code>verify.fast</code> pass.
+The byte guards and the differential run beside it, and a failure is fixed forward, first.</p>
+<p><strong>Wave A results (2026-11-30).</strong></p>
+<ul>
+<li><strong>F1 landed:</strong> 136 cases execute identically under the baseline, the legacy back half and the IR back half, native and WebAssembly, with 0 different and 0 faults.
+527 cases are pending by family.
+Every Unified module compiles twice to the same bytes.</li>
+<li><strong>The development build mode landed</strong> (<code>rl run dev.build</code>).
+A one-file compiler change rebuilds in about 30 s, against 82 s, and the CI artefacts are reproducible across checkout paths.</li>
+<li><strong>Decision 19 is settled:</strong> exports are supplied by the checker.</li>
+<li><strong>Wave B:</strong> the lowering line takes F2 then F3, with their backend slices in the same stream while the TypeScript line holds a third stream.
+The tools line takes its follow-ups (the census's family predictions, the runner reading <code>coverage.json</code>, the development layout's compiler), then the native door answering runs as the other doors do.</li>
+</ul>
+</section>
+</article>

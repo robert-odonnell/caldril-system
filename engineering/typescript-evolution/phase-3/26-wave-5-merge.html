@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the wave 5 merge</title>
+<article id="XW85Y8ZFPD" data-kind="log">
+<h1>Phase 3: the wave 5 merge</h1>
+<p>History: the design note of wave 5. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 5's eight streams were merged into <code>ts-phase3</code> on 2026-11-27, one at a time, each built and tested before the next.
+This note records how the streams' numbers were assigned, what the merge itself changed, the verification, and what is left with the owner.
+Each stream's own note or record says what it built.</p>
+<section id="BZ0KK76ZDY" data-kind="section">
+<h2>Order and commits</h2>
+<table>
+<thead>
+<tr><th>Order</th><th>Stream</th><th>Merge commit</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>gate (<code>docs.check</code>, <code>wasm.test</code>, the old compiler's tests)</td><td><code>2874a94d</code></td></tr>
+<tr><td>2</td><td>grammar (<a href="25-grammar-gaps.html">25</a>)</td><td><code>b40983a9</code></td></tr>
+<tr><td>3</td><td>verifier (<a href="23-safety-revisits.html">23</a>)</td><td><code>53bb462f</code></td></tr>
+<tr><td>4</td><td>errors, both stages (<a href="07-exceptions.html">07</a> section 12)</td><td><code>5b22c712</code></td></tr>
+<tr><td>5</td><td>safety (<a href="23-safety-revisits.html">23</a>)</td><td><code>f11897e1</code></td></tr>
+<tr><td>6</td><td>task faults (<a href="08-async.html">08</a>)</td><td><code>6649037c</code></td></tr>
+<tr><td>7</td><td>async scaling (<a href="24-async-scaling.html">24</a>)</td><td><code>f7b82897</code></td></tr>
+<tr><td>8</td><td>generics (<a href="17-lowering-generics.html">17</a>)</td><td><code>840ff1b3</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="MFYWY8G07K" data-kind="section">
+<h2>Numbers</h2>
+<p>Each stream took "the next free" number for what it added, and six of them took the same number.
+Before merging, each branch got a commit renumbering its records in merge order (the table above), and two colliding spec rules: the safety stream's STD-CORE-013 became STD-CORE-014 (errors kept 013), and async scaling's VM-FIBER-011 became VM-FIBER-012 (task faults kept 011).
+Two format numbers collided and were renumbered during the merge, the later stream giving way:</p>
+<ul>
+<li><strong>Intrinsic 168.</strong>
+Errors' payload intrinsics keep 168 (<code>@trap_set_payload</code>) and 169 (<code>@trap_payload</code>); safety's <code>@is_closure</code> is 170.
+Identities run 1 to 170, 135 public.</li>
+<li><strong>RMOD section 28.</strong> Errors' <code>ERROR_CODES</code> keeps 28; generics' <code>GENERIC_DISPATCH</code> is 29. CONTRACT-RMOD is version 6.11.</li>
+</ul>
+<p>From wave 6, streams mint a ULID for each new record and spec rule and number them at merge, and format numbers that compiled code needs are reserved per stream in the wave's brief.</p>
+</section>
+<section id="2KFNWYD6VC" data-kind="section">
+<h2>What the merge changed</h2>
+<p>Beyond keeping both sides, these needed a decision:</p>
+<ul>
+<li><strong>The prelude has eleven intrinsic interfaces.</strong>
+Errors added <code>Object</code> (<code>attach_trap_payload</code>) and safety added <code>Function</code> (<code>is_closure</code>); STD-PROTO-001 and the count tests say eleven.</li>
+<li><strong>A join delivers the fault itself.</strong>
+Errors had made a failed join trap <code>InvalidIntrinsic</code>, "join failed: fiber faulted (code)"; task faults delivers the fault with its own code, message and report, and that is what stands.
+Without a kept report, the delivered trap names a program code by its display name (errors' <code>catalogueCodeOf</code> and <code>runtimeCodeName</code>).
+With both records, an <code>assert</code> in a task escapes its worker (0038) and the join delivers <code>AssertFail</code> itself (0039), so <code>AnUncaughtErrorInATaskIsThrownAgainByItsAwaiter</code> ends with <code>trap AssertFail</code>, as it did before either change.</li>
+<li><strong>Root sets.</strong>
+All three root builders use errors' <code>appendFiberRoots</code> (payloads are traced roots in every holder), visited through async scaling's <code>forEachRootedFiber</code>, keeping its rule that only a positive value is pushed.
+<code>holdsNoRoots</code> also requires no pending throw payload, so a stopped fiber is skipped exactly when <code>appendFiberRoots</code> would add nothing for it (VM-FIBER-012(3)).</li>
+<li><strong>Register moves and hand-built test modules.</strong>
+The stricter move verifier refused the errors and safety streams' hand-built VM test modules, which staged results and arguments through Ordinary handle registers.
+Their r0 to r2 (r0 to r3) take the Transport role, as both compilers' windows do, and a null is <code>I32_CONST 0</code> written into the reference register, as both compilers emit it.
+No compiled program was refused.</li>
+</ul>
+</section>
+<section id="KF9HV7E48R" data-kind="section">
+<h2>Verification at <code>840ff1b3</code></h2>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run vm.build</code>, <code>vm.test</code></td><td>8/8</td></tr>
+<tr><td><code>rl run wasm.build --test</code></td><td>portable tests 126/126 under Node</td></tr>
+<tr><td><code>rl run compiler.test</code></td><td>Caldril.Compiler.Tests 2280 of 2287 (the 7 below); RMOD fragments 329/329; Index 58/58; Caldril.TypeScript.Frontend.Tests 816/816</td></tr>
+<tr><td>TypeScript suite on <code>bin/wasm/std</code>, with wasm parity</td><td>816/816; native = wasm on all 302 kept modules</td></tr>
+<tr><td><code>rl run examples.test</code></td><td>20/20</td></tr>
+<tr><td><code>rl run wasm.test</code>, <code>hosting.test</code></td><td>pass</td></tr>
+<tr><td><code>rl run docs.check</code>, <code>conformance.check</code></td><td>pass</td></tr>
+<tr><td>Checker, <code>RILL_TS_TYPES_SAMPLE=all</code></td><td>98.0%: 458,885 lines matched of 468,265 attempted (at <code>2aa2aad</code>, 459,060 of 468,481)</td></tr>
+<tr><td>Checker, <code>RILL_TS_ERRORS_SAMPLE=all</code></td><td>94.6%: 23,473 matched of 24,820 attempted (at <code>2aa2aad</code>, 94.5%, 23,480 of 24,837)</td></tr>
+<tr><td><code>rl run repo.verify --with-wasm</code></td><td>docs, conformance, the VM, rdpg and the other .NET suites pass; it stops at the 7 known failures below, so its packaged-build, examples and wasm steps were run on their own (above)</td></tr>
+</tbody>
+</table>
+<p>The old compiler's known failures are now these 7 (the gate stream fixed the other 9 of the 16 that phase 1 recorded):</p>
+<ul>
+<li><code>Driver.CompilerExecutionTests.Stage6CompilerAndVmPromoteAsyncReferenceGraphsIntoTheRootStore</code></li>
+<li><code>Driver.CompilerExecutionTests.Stage6CompilerAndVmRoundTripAClosedStructThroughAGenericFunctionAbi</code></li>
+<li><code>Driver.CompilerExecutionTests.Stage6IsolateCompletionWakesANonSpawningJoiner</code></li>
+<li><code>Driver.StaticConstantTests.ExportedConstantsSurviveSeparateCompilation</code> (caldril/caldril and caldril/ts)</li>
+<li><code>Driver.StaticConstantTests.StaticConstantsRetainStructAndCallableValues</code></li>
+<li><code>Mir.RecordEqualityCompilerClauseTests.GenericFieldsCallsAndResultsPreserveWideAndAggregateValues</code></li>
+</ul>
+<p>Six of them are struct values trapping in the VM on <code>main</code> (the gate stream traced them to <code>3d6f06e</code> and <code>fd21fb8</code>); one is the child heap quota (below).</p>
+</section>
+<section id="N3EMQBNY6Y" data-kind="section">
+<h2>With the owner</h2>
+<p>The owner answered the first four on 2026-11-27 (14, items 44 to 47): struct values are fixed in wave 6; a child's heap quota becomes a manifest field with a roomier default; the closure test becomes <code>Object.is_closure()</code>; interface <code>==</code> is confirmed.
+Then the rest (items 48 to 51): more than 65,534 unfinished tasks is deferred; the verifier gains type flow with Transport untouched and no checked downcasts; the budget struct refuses mid-field sizes and is ABI 2.1; CONTRACT-NATIVES-007 is retired.
+</p>
+<ul>
+<li><strong>Struct values trap on <code>main</code></strong> (6 of the 7): a static-constant struct read and a struct through a generic function trap <code>InvalidLocal</code>.
+Correct programs trap; the fix is a VM change.</li>
+<li><strong>The child heap quota</strong> (1 of the 7): every child isolate reserves half its parent's heap, so a second concurrent child traps <code>BudgetExhausted</code>.
+A manifest quota field, or a different default?</li>
+<li><strong>The closure test's spelling</strong>: <code>Function.is_closure()</code> on an <code>object</code> receiver as built, a type test <code>x is Function</code>, or, now that <code>Object</code> exists, <code>Object.is_closure()</code>.</li>
+<li><strong>Interface <code>==</code></strong> reverses Caldril behaviour, as item 31 asked; confirm.</li>
+<li><strong>More than 65,534 unfinished tasks</strong> still trap <code>InvalidStore</code>: wider store ids need a default live-fiber budget.</li>
+<li><strong>The verifier's next steps</strong>: checked downcasts, and a type-flow verifier, which would reverse VM-CAP-002(4)'s Transport stance.</li>
+<li><strong>The host ABI:</strong> <code>rill_machine_set_budget</code> accepts a struct size that ends inside a field, and the ABI stayed 2.0 when fields were appended (CONTRACT-HOST-006(3)).</li>
+<li><strong>CONTRACT-NATIVES-007</strong> describes the retired ABI 1.6 generator verbs and needs a retirement record.</li>
+</ul>
+</section>
+</article>

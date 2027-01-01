@@ -1,0 +1,2 @@
+enum Color { Red, Green }
+fn main() -> i32 { let c = 5 as Color; let n: i32 = Color.Red as i32; return n; }

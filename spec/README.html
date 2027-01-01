@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Caldril documentation</title>
+<article id="73BC9EVR8R" data-kind="specification-index">
+<h1>Caldril documentation</h1>
+<p>This directory contains the specification of the Caldril system: its TypeScript compiler, module format, virtual machine and host contracts.
+It specifies definitions and requirements independently of implementation status.
+Historical implementations, migration narratives, abandoned designs, and private decision records are not specification material.</p>
+<section id="STFEWES9HC" data-kind="section">
+<h2>Design principle: safe by default</h2>
+<p>Where safety and convenience conflict, the specification makes the safe behaviour the default.
+Input that is stale, mismatched, forged or unaccounted for is refused, or traps; it is never silently accepted.
+Chapters state such refusals as requirements.
+Examples: capabilities are unforgeable across isolates (VM-CAP-002), imported modules are pinned by digest (VM-LOAD-012), stale handles trap (VM-VAL-003), conflicting native signatures are refused (VM-NATIVE-001).</p>
+</section>
+<section id="03DZ229KN1" data-kind="section">
+<h2>Authority</h2>
+<p>Every technical chapter declares one authority state:</p>
+<ul>
+<li><code>DRAFT</code> explores an unsettled contract and has no conformance authority.</li>
+<li><code>APPROVED</code> defines an accepted target for implementation.</li>
+<li><code>NORMATIVE</code> defines the supported contract whose promotion requires implementation and verification.</li>
+<li><code>LEGACY</code> describes behaviour still supported while it is being phased out.</li>
+</ul>
+<p>Authority and implementation conformance are separate fields.
+The complete lifecycle and promotion requirements are defined in <a href="00-governance/01-authority-lifecycle.html"><code>00-governance/01-authority-lifecycle.html</code></a>.</p>
+</section>
+<section id="K80JE5J62N" data-kind="section">
+<h2>Parts</h2>
+<table>
+<thead>
+<tr><th>Part</th><th>Owns</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="00-governance/README.html"><code>00-governance</code></a></td><td>authority, terminology, ownership, conformance, and documentation rules</td></tr>
+<tr><td><a href="../components/caldril-rdpg/spec/30-parser-generation/README.html"><code>30-parser-generation</code></a></td><td>the Rdpg grammar language and generated-parser contract</td></tr>
+<tr><td><a href="40-compiler/README.html"><code>40-compiler</code></a></td><td>compiler phases, intermediate representations, lowering, diagnostics, and emission</td></tr>
+<tr><td><a href="50-virtual-machine/README.html"><code>50-virtual-machine</code></a></td><td>execution, verification, memory, scheduling, isolates, ports, and world services</td></tr>
+<tr><td><a href="60-contracts-and-host-profiles/README.html"><code>60-contracts-and-host-profiles</code></a></td><td>RMOD, opcodes, intrinsics, service protocols, and host profiles</td></tr>
+</tbody>
+</table>
+<pre><code data-lang="mermaid">flowchart LR
+    Source["TypeScript source"]
+    Parser["Parser"]
+    Compiler["TypeScript compiler"]
+    Module["RMOD module"]
+    VM["Caldril VM"]
+    Host["Host profile"]
+
+    Source --&gt; Parser --&gt; Compiler --&gt; Module --&gt; VM
+    Host --&gt; VM</code></pre>
+</section>
+<section id="XZ63SAVH7N" data-kind="section">
+<h2>Reading order</h2>
+<ol>
+<li>Read the governance part before interpreting authority labels.</li>
+<li>Read the <a href="../engineering/typescript-evolution/phase-3/03-profile.html">TypeScript profile</a> for the programming model.</li>
+<li>Read Parser Generation and Compiler for source processing and lowering.</li>
+<li>Read Virtual Machine for execution semantics.</li>
+<li>Read Contracts and Host Profiles for shared binary and embedding boundaries.</li>
+</ol>
+<p>The README of each part is the exhaustive chapter index for that part.
+A file that is not reachable from these indexes is not part of the distributed specification.</p>
+</section>
+<section id="WHR0G0RFTJ" data-kind="section">
+<h2>One owner per rule</h2>
+<p>A rule is stated normatively in exactly one chapter.
+Other chapters link to its stable rule identifier instead of restating it.
+Examples and diagrams explain rules; they do not create new ones.</p>
+</section>
+<section id="976P3RSQ9W" data-kind="section">
+<h2>Reading requirements</h2>
+<p>Rule bodies define the contract; they do not assert that an implementation already satisfies it.
+Chapter authority determines the standing of those requirements.
+Present-tense definitions constrain conformance, and <code>must</code>, <code>must not</code>, and <code>may</code> express obligations, prohibitions, and permissions.
+Numbered clauses are cited as <code>RULE-ID(n)</code>; the stable parent rule ID remains the unit of existing conformance links.
+Examples, diagrams, and contract summaries are explanatory.
+Recorded evidence is not reverified by an editorial revision.
+See DOC-RULES and DOC-CONFORMANCE.</p>
+</section>
+</article>

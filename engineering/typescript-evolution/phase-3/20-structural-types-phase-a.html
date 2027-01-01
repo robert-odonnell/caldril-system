@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: structural object types, Phase A as built</title>
+<article id="HFNGT4SQZ3" data-kind="log">
+<h1>Phase 3: structural object types, Phase A as built</h1>
+<p>History: the design note of wave 3 (structural types, phase A).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Phase A of <a href="13-structural-object-types.html">13</a> section 14, on today's VM.
+Branch <code>ts-phase3-w3-shapes</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<p><strong>Wave 4</strong> (branch <code>ts-phase3-w4-ts-followups</code>; 14, item 23): R1's refusal replaces the older "does not support viewing … yet" message, which stays only as an internal assertion (section 7, decision 6).
+One mistake gives one diagnostic.</p>
+<p>Object literals, interfaces, type literals and intersections of them now compile.
+A value of such a type is the raw handle of its instance, and its members are reached through interface dispatch only.
+Section 10 records E1 and E2, which replaced Phase A's per-access box and its module-owned <code>$shape</code> nominals.</p>
+<section id="C1ZZ88ZBRY" data-kind="section">
+<h2>1. Where it lives</h2>
+<table>
+<thead>
+<tr><th>File</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Backend/Ir/Shapes.cs</code></td><td><code>IrTypeKind.Shape</code> and <code>IrType.ShapeOf(view)</code>; <code>IrShape</code> (key, interface name, slots); <code>IrClass.Conformances</code>, <code>IsLiteral</code>; <code>ToShape</code>, <code>ShapeGet</code>, <code>ShapeCall</code>, <code>ShapeSet</code></td></tr>
+<tr><td><code>Caldril.Backend/Emission/ModuleEmitter.Shapes.cs</code></td><td>one shape identity (<code>TYPES</code> kind 8) per view; itables; the conversion check (section 10)</td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.Shapes.cs</code></td><td><code>CALL_IFACE</code> on the raw receiver with Interface evidence; <code>HasType</code> and <code>Narrow</code> to a shape</td></tr>
+<tr><td><code>Lowering/TsType.Shapes.cs</code>, <code>ITypeSeam.Shapes.cs</code>, <code>CheckerTypes.Shapes.cs</code></td><td><code>TsShape</code>; the seam's shape questions; translation from the checker; the profile's rules</td></tr>
+<tr><td><code>Lowering/ShapeRules.cs</code></td><td>the member rules (R3, R4), shared by the seam and the closure</td></tr>
+<tr><td><code>Lowering/Lowerer.Shapes*.cs</code></td><td>views and literal classes; the closure and accessors (<code>.cs</code>); member access and <code>in</code> (<code>.Access</code>); literals and spread (<code>.Literals</code>); destructuring (<code>.Destructuring</code>); the conversion pass (<code>.Conversions</code>)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="QB3PQSENRE" data-kind="section">
+<h2>2. Representation</h2>
+<ul>
+<li>
+<p><strong>Views.</strong>
+There is one view per checker type (<code>TsShape</code>), and its IR type is <code>IrType.ShapeOf(view)</code>.
+The backend keys each view (note 13 section 4):</p>
+<ul>
+<li>members are sorted by UTF-8 ordinal name;</li>
+<li>a property's carrier is <code>f64</code>, <code>bool</code> or <code>string</code>, or <code>object?</code> for everything else, optional members included;</li>
+<li>a method has carriers for its parameters and result.</li>
+</ul>
+<p>Views with one key share one interface, <code>Nominal(module, ["$shape"], name, 0)</code>.
+Its name is the key text, or above 96 characters <code>S</code>, a 26-character base32 SHA-256 prefix and a display prefix.
+In a slot, a shape is <code>object</code>.</p>
+</li>
+<li>
+<p><strong>Slots.</strong>
+In key order, a property has <code>get</code> then <code>set</code>, and a method has one call slot.</p>
+</li>
+<li>
+<p><strong>Literal classes.</strong>
+There is one per (view, written key order), with no base:</p>
+<ul>
+<li>fields are in carrier form: first the written keys, then the view's omitted members, zero (absent), then hidden storage the closure adds;</li>
+<li>a literal is <code>ToShape(New(L, null, values))</code>;</li>
+<li>it is built as its contextual shape (without <code>null</code> and <code>undefined</code>), or else its own type.</li>
+</ul>
+</li>
+<li>
+<p><strong>Members with a carrier.</strong>
+A property's type is a number, boolean, string, class, shape or function.
+A method's parameters and result must also have carriers.
+Any other member refuses the whole view at its first use.</p>
+</li>
+</ul>
+</section>
+<section id="EG6RZQERFT" data-kind="section">
+<h2>3. Operations</h2>
+<table>
+<thead>
+<tr><th>Source</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>s.x</code></td><td><code>ShapeGet</code>, then <code>Narrow</code> to the static type (<code>CAST</code>, <code>TYPE_TEST</code> for a view, unbox); an optional member reads as the <code>T | undefined</code> carrier of 11 section 5</td></tr>
+<tr><td><code>s.x = v</code>, <code>s.x op= v</code></td><td><code>ToShape</code> to the member's static type if needed, then <code>Inject</code> to the carrier, then <code>ShapeSet</code></td></tr>
+<tr><td><code>s.m(a)</code></td><td>arguments to the parameter types, then to the carriers; <code>ShapeCall</code>; the result narrowed</td></tr>
+<tr><td><code>s.f(a)</code>, <code>f</code> function-typed</td><td>read, then <code>CallValue</code></td></tr>
+<tr><td>class or view into a view</td><td><code>ToShape</code> (a move)</td></tr>
+<tr><td><code>a === b</code></td><td>handle identity (<code>I32_EQ</code>), across views and classes</td></tr>
+<tr><td><code>x instanceof C</code> on a view</td><td><code>TYPE_TEST(C)</code> on the handle</td></tr>
+<tr><td><code>"k" in o</code></td><td>required member: <code>true</code> (o is still evaluated); optional: not absent (R8)</td></tr>
+<tr><td><code>{...a, k: v, ...b}</code></td><td>operands into locals left to right; each member from the last operand with it, and an absent optional does not override</td></tr>
+<tr><td><code>const {x, y = d, z: {w}, ...r} = o</code></td><td>member reads; a default only on an absent optional member, evaluated only then; rest as its type's literal class</td></tr>
+<tr><td><code>interface</code>, <code>type</code></td><td>no code</td></tr>
+</tbody>
+</table>
+<p><strong>Boxes.</strong>
+Phase A made one transient interface box (<code>MAKE_IFACE</code>) per access.
+Since E1 an access is one <code>CALL_IFACE</code> on the raw receiver, and nothing is boxed (section 10).</p>
+<p><strong>Conversion pass.</strong>
+After lowering, a pass over the IR makes every flow of an instance or another view into a view-typed slot explicit as a <code>ToShape</code>.
+Flows are:</p>
+<ul>
+<li>locals and cells, fields, and arguments of direct, virtual and constructor calls and of function values;</li>
+<li>returns, closure captures, <code>Let</code>s, array elements, and conditional branches (the conversion is pushed into each branch).</li>
+</ul>
+<p>Each conversion is a demand on the closure.
+The pass knows every backend IR node.
+One it does not know is an internal error, never skipped.</p>
+</section>
+<section id="FM1PRK3NY5" data-kind="section">
+<h2>4. The conformance closure</h2>
+<ol>
+<li><strong>Seeds.</strong>
+Each literal class lists the view it is built as.</li>
+<li><strong>Demands.</strong>
+A class demand lists the target on the class and every class derived from it.
+A view demand lists the target on every class occupying the source view.
+This runs to a fixed point in index order.
+Occupancy is per view, not per key.</li>
+<li><strong>Checks.</strong>
+<code>ShapeRules</code> checks every listing (section 5).
+A transitive listing that TypeScript accepts only because optional members make assignability non-transitive is refused, naming the class: <code>Wide</code> → <code>Mid</code> → <code>{c; readonly a?: string}</code>.</li>
+<li><strong>Conformances.</strong>
+Each class gets one per key, with <code>Views</code> listing the views of that key it occupies.
+Its slots:
+<ul>
+<li>a field gets an accessor on the declaring class, shared by subclasses: plain, boxing (<code>Inject</code>) or checked (<code>Narrow</code> in the setter);</li>
+<li>a readonly field gets a trapping setter (<code>TypeMismatch</code>, "'x' is read-only");</li>
+<li>a member the class lacks gets an absent getter and a trapping setter, or, in a literal class, hidden storage;</li>
+<li>a method is its own slot when its signature is the slot's; otherwise an adapter converts each carrier and calls the method virtually, so overrides are what run.</li>
+</ul>
+</li>
+<li><strong>Backend check.</strong>
+The backend refuses any <code>ToShape</code> whose source's occupants do not list the target's key.
+It also refuses a slot function that is not a method of the class or a base with the slot's exact signature.
+The VM's <code>MAKE_IFACE</code> remains the safety boundary.</li>
+</ol>
+</section>
+<section id="TETK86TQX1" data-kind="section">
+<h2>5. Refusals</h2>
+<p><strong>The profile's rules</strong> are checked at every flow site, in <code>CheckerTypes.Shapes.cs</code>:</p>
+<table>
+<thead>
+<tr><th>Rule</th><th>Refused</th><th>Wording begins</th></tr>
+</thead>
+<tbody>
+<tr><td>R1</td><td>a literal, shape or unrelated class as a class type, wherever a value flows (wave 4 adds parameter defaults, element writes, and an async function's returns at the promised type); <code>implements C</code> for a class</td><td>"An object literal is not an instance of the class", "… is not 'C' or a class derived from it", "This heritage clause names the class"</td></tr>
+<tr><td>R3</td><td>readonly to writable; a writable member of another type or optionality</td><td>"… the profile never converts a readonly member to a writable one", "writable members are invariant"</td></tr>
+<tr><td>R4</td><td>a class lacking a writable optional member</td><td>"'K' cannot become a 'T': it has no member"</td></tr>
+<tr><td>R5</td><td>assignability to a union of object types only by decomposition</td><td>"must be assignable to one member of"</td></tr>
+<tr><td>R6</td><td>spreading a type with methods or an index signature</td><td>"which has methods, is not in the profile"</td></tr>
+<tr><td>R8</td><td>a computed key, or a key the static type does not declare</td><td>"'in' takes a string literal key", "'in' tests a member the static type declares"</td></tr>
+<tr><td>arrays</td><td><code>T[]</code> or <code>readonly T[]</code> as <code>readonly U[]</code>, U ≠ T</td><td>"… is not viewed as a 'readonly U[]' yet … Copy it … 'xs.map(x =&gt; x)'"</td></tr>
+<tr><td>methods</td><td>a method read as a value; a method for a function-typed property</td><td>"A method is not read as a value", "A method never satisfies the function-typed property"</td></tr>
+<tr><td>private</td><td>a non-public member viewed as a shape's</td><td>"is not public"</td></tr>
+</tbody>
+</table>
+<p>An incorrect <code>implements</code> is TS2420.
+<code>ReadonlyArray&lt;T&gt;</code> is declared in <code>lib.profile.d.ts</code>, so that <code>readonly T[]</code> is not <code>T[]</code>.</p>
+<p><strong>Not in Phase A yet</strong> ("does not support … yet"):</p>
+<ul>
+<li>object literals with methods or accessors, and literals of a type with methods;</li>
+<li>optional methods;</li>
+<li>members of other types (arrays, unions);</li>
+<li>readonly members viewed covariantly other than by class derivation;</li>
+<li>method types that differ between a class and a shape;</li>
+<li>a member of a value that may be absent;</li>
+<li>the empty <code>{}</code> (it accepts primitives, R2);</li>
+<li>generic interfaces (R7);</li>
+<li>index signatures, and computed or non-identifier keys.</li>
+</ul>
+</section>
+<section id="M00CTCS4QN" data-kind="section">
+<h2>6. Evidence (note 13 section 16)</h2>
+<table>
+<thead>
+<tr><th>Item</th><th>Where</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>===</code> through views: locals, parameters and results, class fields, literal members, captures, cells, adapters, different keys</td><td><code>IdentityHoldsThroughEveryView</code>, <code>ExtendedIntersectedRecursiveAndNestedShapes</code>, backend <code>ALiteralIsReached…</code></td><td>= Node</td></tr>
+<tr><td>Class-to-shape with overrides and subclasses</td><td><code>ClassesConvertToShapesWithOverridesAndSubclasses</code></td><td>= Node</td></tr>
+<tr><td>Mutually assignable shapes</td><td><code>MutuallyAssignableShapes…</code></td><td>= Node</td></tr>
+<tr><td>Optional members and absence</td><td><code>OptionalMembersAreAbsent…</code>, <code>ReadonlyMembersAreCovariant…</code></td><td>= Node</td></tr>
+<tr><td>Spread order and evaluation order</td><td><code>SpreadCopiesStaticMembersLeftToRight</code></td><td>= Node</td></tr>
+<tr><td><code>in</code> and <code>instanceof</code></td><td>the tests above</td><td>= Node</td></tr>
+<tr><td>A trap, never a confused read, on a wrong conformance</td><td>backend <code>AnObjectWhoseClassDoesNotListTheShapeTraps…</code> (<code>MAKE_IFACE</code>: "class does not implement interface"); <code>NarrowingToAShape…</code> (<code>@cast</code>, TypeMismatch naming the interface)</td><td>traps on native and WASM</td></tr>
+<tr><td>Module contents</td><td><code>ShapesAreModuleOwnedInterfaces…</code>: one <code>$shape</code> per key, itables, <code>CALL_IFACE</code> evidence; the assembler verifies the module</td><td></td></tr>
+<tr><td>A refusal for each rule</td><td><code>TheProfileRulesAreRefusedAtTheirSource</code> (19 cases), <code>TheClosureRefusesAConversion…</code></td><td></td></tr>
+<tr><td>Native = WASM</td><td>the 11 shape modules, and every module of the suite</td><td>128 of 128 identical</td></tr>
+</tbody>
+</table>
+<p>Not produced, because the constructs do not lower yet:</p>
+<ul>
+<li>discriminant narrowing, which needs unions;</li>
+<li><code>T extends Shape</code>, which needs generics;</li>
+<li>a shape crossing modules, and a Caldril interface round trip, which need modules;</li>
+<li>JSON key order, since there is no <code>JSON</code> yet.
+Field order follows note 13 section 3, and spread order is tested.</li>
+</ul>
+</section>
+<section id="9AC1HZEST2" data-kind="section">
+<h2>7. Decisions made here</h2>
+<ol>
+<li><strong>Occupancy is per view, and the backend checks it.</strong>
+A by-key check would make unrelated classes with a common key conform to each other's targets, and R4 would then refuse correct programs.
+<code>IrConformance.Views</code> carries the frontend's proof.</li>
+<li><strong>One box per access, not per (binding, region).</strong>
+This is simpler and equally safe.
+E1 removes the box altogether, so the hoisting is deferred rather than built twice.</li>
+<li><strong>No exact bindings.</strong>
+A <code>const</code> initialized by a literal is still read through its view.
+Exact field access is an optimization for after E1.</li>
+<li><strong>A literal class per (view, written key order),</strong> not per (names, carriers).
+The static member types are then the view's, which the closure's rules need.</li>
+<li><strong>Readonly covariance is narrow in Phase A:</strong> identical types, or a derived class.
+Any other covariance would need induced conversions of member values (note 13 section 5), which are deferred.</li>
+<li><strong>R1 is reported beside the older "does not support viewing … yet" refusal.</strong>
+That refusal is kept as a backstop, so one mistake can give two diagnostics.
+<strong>Settled</strong> by the owner (14, item 23), and built in wave 4 (<code>CheckerTypes.ClassViews.cs</code>):
+<ul>
+<li>The representation check (<code>CheckRepresentable</code>) no longer reports a class viewed as a class it does not derive from, either of them nullable.
+It records the view.
+A nullable target (<code>const c: A | null = new B()</code>) used to give both messages, "converting" and R1's.</li>
+<li>After the shape rules run, a recorded view that no rule refused at its value is an internal error ("… is viewed as 'A', which is not one of its base classes, and no profile rule refused it").
+Lowering never runs on it.</li>
+<li>R1 now also covers parameter defaults, element writes (<code>xs[0] = new B()</code>), and an async function's returns and async arrow bodies, whose awaited type flows into the promised type.
+Before, only the older message refused those.</li>
+<li>A closure whose result is an unrelated class is typed at its context's function type (<code>ConvertsInside</code>), so its body's return is refused by R1 once, not also as a function conversion.</li>
+<li>Test <code>StructuralTypesTests.AClassViewIsRefusedOnceByR1</code> checks 14 sites, each with exactly one diagnostic, R1's. <code>const xs: A[] = [new B()]</code> keeps the array literal's single "does not support converting 'B[]' to 'A[]'" diagnostic (section 8).</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="PKV2RA8W7Q" data-kind="section">
+<h2>8. Deferred</h2>
+<ul>
+<li><strong>E1</strong> and <strong>E2</strong> have landed (section 10).</li>
+<li><strong>Note 13 section 14 step 4:</strong>
+<ul>
+<li>literal methods with <code>this</code>, and accessors;</li>
+<li>optional methods (<code>has:m</code>);</li>
+<li>function-typed fields for method members;</li>
+<li>discriminants and common-member reads on unions;</li>
+<li>constraints;</li>
+<li>indexing by a finite key union;</li>
+<li>narrowing targets (rule 7), which need <code>unknown</code> and <code>as</code>.</li>
+</ul>
+</li>
+<li><strong>Steps 5 to 7:</strong>
+<ul>
+<li>modules, exports and obligations;</li>
+<li>Caldril interop (<code>ForeignInterface</code>, records built from fresh literals);</li>
+<li>generic shapes; E3.</li>
+</ul>
+</li>
+<li><strong>Arrays of shapes and shapes in generic templates.</strong>
+The conversion pass does not walk <code>ExecutableProgram.Templates</code>.</li>
+<li>R1 for an array literal's elements (<code>const xs: A[] = [new B()]</code>, B unrelated to A).
+It is refused once, as an array conversion lowering does not support, not in R1's words (wave 4).</li>
+</ul>
+</section>
+<section id="MRQQPA6V2Q" data-kind="section">
+<h2>9. Measurements (Phase A)</h2>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: 350 passed (311 before: 5 backend tests and 34 frontend tests were added, and one walking-skeleton case was changed).</li>
+<li>The checker's floors (<code>TypeBaselineTests</code>, <code>ErrorBaselineTests</code>) pass.</li>
+<li>WASM parity: 128 of 128 modules identical, 11 of them shape modules.</li>
+<li>On the stub seam (<code>RILL_TS_SEAM=stub</code>), 55 of 350 fail: the 21 that failed before, unchanged, and the 34 frontend shape tests, because the stub has no shapes.</li>
+</ul>
+</section>
+<section id="RE8E32FG7B" data-kind="section">
+<h2>10. E1 and E2</h2>
+<p>Built on branch <code>ts-phase3-w4-shapes-vm</code>, on <code>ts-phase3</code> at <code>5a28aec</code>.
+Date: 2026-11-26.
+E1 (interface calls on a raw receiver) and E2 (program-wide shape identities), as settled.
+With E1 in, the structural-types slice meets its gate.</p>
+<section id="ZQGZ59S9DK" data-kind="section">
+<h3>E1: interface calls on a raw receiver</h3>
+<ul>
+<li><strong>What a member access is now.</strong>
+<code>s.x</code>, <code>s.x = v</code> and <code>s.m(a)</code> emit one <code>CALL_IFACE argc, r1, flags=1, slot</code> with <code>IndirectCallEvidence(Interface, S, slot, signature)</code>.
+The receiver is the raw handle; there is no <code>MAKE_IFACE</code>, no temporary and no allocation per access.
+The IR did not change (note 13 section 12): only <code>FunctionEmitter.Shapes.cs</code> and an assembler entry point, <code>EmitCallInterfaceOnRawReceiver</code>, did.</li>
+<li><strong>The VM.</strong>
+<code>CallIfaceHandler</code> takes flags 1 (VM-EXEC-015): decode the handle, unwrap a box (ignoring its index), refuse a non-class, look up the class's itable for the site's interface, and trap <code>TypeMismatch</code> "class <code>C</code> does not implement interface <code>I</code>" otherwise, before any frame.
+The interface comes from a per-function site table the loader builds from the evidence (VM-LOAD-015, <code>vm/src/runtime/vm/interface_call_sites.cpp</code>): resolved through the type mapping for closed bodies and per instantiation for templates.
+The verifier accepts flags 0 or 1 and needs a site for flags 1 (VM-VER-008(3)).</li>
+<li><strong>The loader's new checks.</strong>
+Every body's evidence is checked structurally (one record per indirect call, kind and slot matching), which makes the RMOD chapter's verification-boundary claim true natively.
+Once dispatch is complete, a flags-1 site must name an <code>Interface</code> or <code>Reference</code> type that is neither a native interface nor <code>ResultCarrier</code>, and every <code>CALL_IFACE</code> site, boxed ones included (owner, item 24), is held to its interface's contract.
+No in-house module is refused: the old compiler's suite keeps its 16 known failures and nothing more, and every TypeScript test module loads.</li>
+<li><strong>Placement.</strong>
+The signature check runs after the complete dispatch merge, at the end of loading, rather than before the verifier's pass over ordinary functions: the loader verifies those before the complete merge, and an interface's contract is fixed only by that merge.
+Nothing runs before loading returns, so the order does not change what is admitted.</li>
+<li><strong>Managed side.</strong>
+<code>BytecodeVerifier</code> takes the same flag rule.
+<code>ModuleVerifier</code> refuses a flags-1 site whose dispatch type cannot be an interface.
+An imported nominal is accepted there, since a Type import does not say its kind; the loader checks it against the exporter.</li>
+</ul>
+</section>
+<section id="526M2E4RW5" data-kind="section">
+<h3>E2: program-wide shape identities</h3>
+<ul>
+<li><strong>Identities.</strong>
+Each view is a <code>ModuleTypeIdentity.Shape</code>, <code>TYPES</code> kind 8 in schema 2, with its members' names, exact static types, readonly and optional flags (<code>IrShapeMember.Declared</code>, <code>DeclaredParameters</code>, <code>IsReadonly</code> and <code>IsOptional</code>, which the frontend now fills).
+The VM interns every shape by its runtime form (names, kinds, optional-method flags, carriers) to one runtime interface, program-wide, named like <code>{x: f64; y: f64}</code>, and derives its slot contract from the identity (VM-LOAD-016).
+So equal shapes from two modules are one interface, a conversion between them is a move, and no class is a "first contributor".</li>
+<li><strong>What retired.</strong>
+The <code>$shape</code> nominals, their key-text and SHA-256 names (<code>IrShape.InterfaceName</code>, <code>NameBound</code>), and the need for type imports of imported shapes.
+The backend still keys views by their carriers, and checks that each identity's runtime form is that key.</li>
+<li><strong>Values are never boxed.</strong>
+With a shape witness, <code>MAKE_IFACE</code>, <code>@cast</code> and <code>@interface_of</code> return the raw class handle and allocate nothing, and promotion copies a raw handle as its class.
+Phase A's rule "never cast to a shape on a success path" is now a VM guarantee.</li>
+<li><strong>Storage.</strong>
+A shape is never a slot, field, executable signature, type argument, layout or class (VM-LOAD-016(3)); the backend already wrote <code>object</code> there.
+Inside another identity (<code>array&lt;{x: f64}&gt;</code>, a function type) a shape is <code>object</code> at run time.</li>
+<li><strong>Contracts and obligations.</strong>
+A contract may name a shape where its body names <code>object</code> (erasure, as for unions).
+<code>EXPORTS</code> schema 4 carries the shape-obligation table, verified structurally by both readers and pinned by the digest.</li>
+<li><strong>The old compiler</strong> reports an imported contract that names a shape instead of compiling it against <code>object</code>.</li>
+</ul>
+</section>
+<section id="2MVDNP83Z7" data-kind="section">
+<h3>Evidence</h3>
+<table>
+<thead>
+<tr><th>Item</th><th>Where</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Raw receivers, box unwrapping, the site's interface over the box's, every trap</td><td><code>interface_call_tests</code> (portable), <code>scheduler_tests</code></td><td>native and WASM</td></tr>
+<tr><td>Evidence and site checks at load, flags 0 and 1; a template site per instantiation (<code>I&lt;T&gt;</code> at two arguments) and a failing one failing its root</td><td><code>interface_call_tests</code> (portable)</td><td>native and WASM</td></tr>
+<tr><td>No allocation over 10,000 calls</td><td><code>scheduler_tests::ten thousand raw-receiver interface calls allocate nothing</code></td><td></td></tr>
+<tr><td>Kind 8 reader rules, <code>EXPORTS</code> schema 4</td><td><code>module_format_tests</code></td><td></td></tr>
+<tr><td>Interning across modules in either order, contract from the identity, storage refusals, raw handles from <code>MAKE_IFACE</code>/<code>@cast</code>/<code>@interface_of</code>, a class of one module through another module's spelling, exact-shape import matching</td><td><code>shape_identity_tests</code> (portable)</td><td>native and WASM</td></tr>
+<tr><td>Promotion with a shape witness</td><td><code>promotion_tests</code></td><td></td></tr>
+<tr><td>The old compiler reports an imported contract naming a shape</td><td><code>ImportedShapeContractTests</code></td><td></td></tr>
+<tr><td>One fingerprint vector, C# and C++</td><td><code>ShapeIdentityTests.ShapesShareTheLoadersFingerprintVector</code>, <code>shape_identity_tests</code></td><td>equal</td></tr>
+<tr><td>Managed rules and round trips</td><td><code>ModuleVerifierTests.RawReceiver</code>, <code>ShapeIdentityTests</code></td><td></td></tr>
+<tr><td>No <code>MAKE_IFACE</code> on a shape path, every access flags 1, kind-8 identities</td><td><code>StructuralTypesTests.ShapesAreProgramWideIdentitiesWithItablesAndInterfaceCalls</code></td><td></td></tr>
+<tr><td>A shape crossing modules: one interface, <code>===</code> through views, writes through either</td><td><code>CrossModuleShapeTests</code> (IR level: the new compiler links only precompiled modules)</td><td>= Node; native = WASM</td></tr>
+<tr><td>Modules without shapes unchanged</td><td>every TypeScript test module hashed on the base and on the branch</td><td>216 of 216 byte-identical; the 13 shape modules changed</td></tr>
+</tbody>
+</table>
+</section>
+<section id="DZJ8BJ5GSD" data-kind="section">
+<h3>Not done here, and why</h3>
+<ul>
+<li><strong>A recursive shape's member is <code>object</code> in its identity.</strong>
+A structural identity cannot contain itself, so a member whose exact type leads back into its own cycle of shapes (<code>interface Node { next: Node }</code>) is written <code>object</code>.
+Its runtime form is unchanged; only the contract is less exact there.
+A recursion form for <code>TYPES</code> would need its own record.
+<strong>Done in wave 5</strong> (section 11).</li>
+<li><strong>The reader requires the carriers' built-ins.</strong>
+A module with a shape lists built-in <code>object</code>, <code>void</code> or <code>bool</code> when its derived slots carry them, so the loader can name the contract's runtime types without inventing any.
+The backend interns them with every shape.</li>
+<li><strong>Obligations are not yet emitted.</strong>
+The new compiler has no exports or cross-module closure (note 13 section 14, step 5).
+The table, its readers and its verification are in place.</li>
+</ul>
+</section>
+</section>
+<section id="8HWY8JRS8B" data-kind="section">
+<h2>11. Recursive shapes in contracts</h2>
+<p>Wave 5 (settled under the standing rule; branch <code>ts-phase3-w5-generics</code>, 2026-11-27) gives a recursive shape's identity its members' exact types (note 14, "Approved under the standing rule").</p>
+<ul>
+<li><strong>The form.</strong>
+<code>TYPES</code> kind 9, in schema 2, is a back-reference: a <code>varu</code> depth naming the shape that many levels out among the shapes enclosing its use (RMOD-IDENTITY-006).
+<ul>
+<li><code>interface Link { value: number; next?: Link }</code> is <code>{next?: HR(0); value: f64}</code>.</li>
+<li>With <code>Tree { children?: Forest }</code> and <code>Forest { first: Tree; rest?: Forest }</code>, Tree is <code>{children?: {first: HR(1); rest?: HR(0)}; label: string}</code>.</li>
+</ul>
+</li>
+<li><strong>The backend's spelling.</strong>
+Each view's identity is its cycle unfolded from the view (<code>ModuleEmitter.Shapes.cs</code>, <code>UnfoldedShape</code>):
+<ul>
+<li>a view already on the path is a back-reference to its innermost occurrence;</li>
+<li>a view in the same cycle is spelled in place;</li>
+<li>a view in another cycle is that view's own identity, as before.</li>
+</ul>
+</li>
+<li><strong>Nothing changes at run time.</strong>
+A back-reference's runtime form is <code>object</code>, the carrier a shape member always had.
+So every runtime form, runtime interface, itable and slot contract is what it was.
+Only contract keys and fingerprints change (<code>HR(d)</code>), and an importer links only to the same exact identity.</li>
+<li><strong>Not minimized.</strong>
+Two modules that spell the same declarations write the same identity.
+Equivalent but differently spelled recursive shapes are different contract identities: they fail to link, safely.
+Minimization is left to a revisit.</li>
+<li><strong>Obligations.</strong>
+E2's <code>EXPORTS</code> schema 4 obligation table is still not emitted.
+The new compiler writes no contract: <code>export</code> is refused, so there is nothing to put an obligation on.
+That item of the wave-5 task (6) is skipped for that reason.</li>
+<li><strong>Evidence.</strong>
+<ul>
+<li><code>RecursiveShapeContractTests</code>: a run test against Node; the identities and a round trip through RMOD bytes; the fingerprint vector shared with the loader.</li>
+<li><code>generics_completeness_tests.cpp</code>, native and WASM: the runtime form is unchanged, an importer of a recursive contract links only to the same identity, and the same fingerprint words.</li>
+<li>The 61 shape and structural tests pass unchanged.</li>
+</ul>
+</li>
+</ul>
+</section>
+</article>

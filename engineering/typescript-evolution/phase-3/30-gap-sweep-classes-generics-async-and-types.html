@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the gap sweep of classes, generics, async and types</title>
+<article id="72W6WP427C" data-kind="log">
+<h1>Phase 3: the gap sweep of classes, generics, async and types</h1>
+<p>History: the design note of wave 7. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The new compiler refused a construct in two ways: as a rule of the profile, or because lowering did not support it yet ("does not support … yet", RILL0350).
+Ordinary TypeScript code kept hitting the second kind, and some of the first kind were worded as the second.
+This note triages every refusal site in the class, generics, async and type files, builds the gaps ordinary code hits most, and states the profile's refusals as permanent rules (03-profile.html, section 10).
+Branch <code>ts-phase3-w7-gaps-classes</code>, on <code>ts-phase3</code> at <code>6d4c4976</code>.
+Date: 2026-11-27.
+The expressions half is swept in parallel (<code>ts-phase3-w7-gaps-exprs</code>).</p>
+<p>No decision record.
+Nothing here changes the VM, the specification, RMOD's format, Std or <code>Caldril.Compiler.Core</code>: the backend's async lowering now emits a generic class where it emitted closed ones, a form RMOD v6 and the VM already have (class templates, VM-GEN).
+The reserved numbers (intrinsics 179 and 180, body patch kind 3) are unused.</p>
+<section id="S9KG6T139W" data-kind="section">
+<h2>1. Stance</h2>
+<ul>
+<li><strong>A profile refusal</strong> is a rule a program is subject to.
+Its diagnostic is permanent: it names the rule, says why, and says what to write instead, and the rule is written in 03-profile.html (no hidden rules, 14, item 40).</li>
+<li><strong>A gap</strong> is something lowering does not build yet.
+Its diagnostic keeps "does not support … yet" and names the construct exactly.</li>
+<li><strong>JavaScript quirks are refused, without asking</strong> (owner, 2026-11-27, given with this wave's brief): where the choice is whether to keep a JavaScript quirk, the profile refuses it with a clear diagnostic and writes the refusal down.
+This wave applies it to <code>var</code>, a field reached through <code>super</code>, and an object's implicit text (section 6).</li>
+<li>Every build is checked against the standing rule (14): nothing weakens safe by default (a conversion is a widening or a checked narrowing; nothing is trusted), and nothing reverses Caldril behaviour (Caldril programs compile as before; only TypeScript's async programs change their emitted task class, with identical behaviour, section 7).</li>
+</ul>
+</section>
+<section id="N41183NFS5" data-kind="section">
+<h2>2. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.ClassMembers.cs</code> (new)</td><td>Abstract classes and members, overload signatures, parameter properties, override fields, and the class rules of the profile (section 3)</td></tr>
+<tr><td><code>Lowering/Lowerer.Bridges.cs</code> (new)</td><td>Bridges for overrides whose slot types differ (section 4)</td></tr>
+<tr><td><code>Lowering/Lowerer.Adapters.cs</code> (new)</td><td>Adapters for library callbacks of other shapes (section 5)</td></tr>
+<tr><td><code>Lowering/Lowerer.ProfileRules.cs</code> (new)</td><td>The profile's refusals that lowering states (section 6)</td></tr>
+<tr><td><code>Lowering/CheckerTypes.ClassMembers.cs</code> (new), <code>Checking/Checker.ClassOverrides.cs</code> (new)</td><td>The seam reports TypeScript's own override checks (section 3.2)</td></tr>
+<tr><td><code>Lowering/Lowerer.Classes.cs</code>, <code>Lowerer.Accessors.cs</code>, <code>Lowerer.Generics.cs</code>, <code>Lowerer.GenericsCompleteness.cs</code>, <code>Lowerer.Unions.cs</code>, <code>Lowerer.Arrays.cs</code>, <code>Lowerer.Collections.cs</code>, <code>Lowerer.Library.cs</code>, <code>Lowerer.cs</code></td><td>The sites: arms calling the new files, reworded refusals, generic accessors (section 8), async templates allowed</td></tr>
+<tr><td><code>Caldril.Backend/Emission/ModuleEmitter.Async.cs</code>, <code>FunctionEmitter.Async.cs</code>, <code>FunctionEmitter.Generics.cs</code>, <code>Ir/Generics.cs</code></td><td>One generic task class; async templates (section 7)</td></tr>
+<tr><td>Outside this stream's files: <code>Lowering/CheckerTypes.Check.cs</code>, <code>Checking/Checker.cs</code>, <code>Lowering/Lowerer.Functions.cs</code>, <code>Lowering/Lowerer.Async.cs</code></td><td>Listed in section 12</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/GapSweepClassesTests.cs</code> (new)</td><td>11 tests (23 cases) from TypeScript source; twelve expectations in seven other test files (section 11)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="QJTPYSB4KA" data-kind="section">
+<h2>3. Classes</h2>
+<section id="62BGFRVSGJ" data-kind="section">
+<h3>3.1 What lowering builds</h3>
+<ul>
+<li><strong>Abstract classes and members.</strong>
+The profile lists <code>abstract</code> as in (03, section 2), but lowering refused the modifier outright.
+An abstract class is now laid out as any other.
+An abstract method or accessor has a dispatch slot whose function traps (FellOffEnd, naming the method): nothing can call it, since every instance is of a concrete class (TS2511, TS2515) and <code>super</code> cannot reach an abstract member (TS2513).
+An abstract field is laid out in its class, and the class that implements it initializes it.</li>
+<li><strong>Overload signatures</strong> of a method or constructor lay nothing out; the implementation that follows is the member, and the checker resolves calls by the signatures.
+(A function declaration's overloads are <code>Lowerer.Functions.cs</code>'s, the expressions stream's.)</li>
+<li><strong>Parameter properties</strong> (<code>constructor(private x: number, readonly y: number)</code>) are fields, stored as the constructor body's first statements, after the field initializers, as TypeScript orders class fields: a field initializer that reads one is TypeScript's error TS2729, which the checker reports.
+The binder gives the parameter's declaration the property's symbol and the body's references the parameter's (upstream's <code>getSymbolsOfParameterPropertyDeclaration</code>); both name the parameter's binding.</li>
+<li><strong>Override fields</strong> (<code>override kind = "b"</code>, or a field implementing an abstract one) are the base's field, initialized again by the class, in declaration order among its own initializers.
+A field keeps the base field's representation (section 6).</li>
+<li><strong>Private and protected constructors</strong> (the singleton pattern) are in; <code>new</code> outside the class is TypeScript's error.</li>
+</ul>
+</section>
+<section id="K952QG7R34" data-kind="section">
+<h3>3.2 The seam's override checks are TypeScript's</h3>
+<p>The seam (CheckerTypes.Check.cs, the stub-derived checks) required an override's exact signature, since a dispatch slot has one, and reported any other as TS2416, although TypeScript accepts a narrower result and wider parameters.
+It also emulated <code>noImplicitOverride</code> for methods only.
+Now:</p>
+<ul>
+<li>the profile's checker options set <code>noImplicitOverride</code> (<code>Checker.Profile</code>), which 03 section 3 lists in the fixed set;</li>
+<li>the seam calls a new checker entry, <code>CheckClassMemberOverrides</code> (upstream's checkClassLikeDeclaration reduced to the instance side's heritage check, issueMemberSpecificError, checkKindsOfPropertyMemberOverrides and checkMembersForOverrideModifier), so TypeScript's own rules report: TS2416, TS2515, TS2612, TS2423 to TS2426, TS2610, TS2611, TS4112 to TS4117;</li>
+<li>the seam's own override check keeps only the profile's: one visibility, and a generic override's slot (CheckGenericOverride).
+It checks an override field's initializer, and a private constructor's body.</li>
+</ul>
+<p>A diagnostic the checker reports for a member is located at the member, where the seam's was at its name; the message is the same.</p>
+</section>
+</section>
+<section id="JTEWX5CCK0" data-kind="section">
+<h2>4. Bridges</h2>
+<p>An override whose parameter or result types differ from the method it overrides (<code>make(): Dog</code> for <code>make(): Animal</code>, <code>feed(a: Animal)</code> for <code>feed(d: Dog)</code>, a parameter the base lacks that is optional or has a default, fewer parameters, a union parameter, a view result, a getter of a narrower type) was refused, under a message about defaults.
+A dispatch slot has one signature in every class that inherits it (CMP-GENERICS-014(2), VM-GEN-010(6)), so the override now gets a slot of its own, with its own types, and the base's slot holds a <strong>bridge</strong> with the base's types.
+The bridge converts each argument to the override's parameter type (the absent value for a parameter the base lacks), calls the override through its new slot, so that a class below is reached, and converts the result back.
+A class below that overrides with the override's types takes the new slot as usual; one with yet other types gets a bridge of its own in it, and the chain holds.</p>
+<p>Each conversion is a widening (Inject, a class to its base, ToShape into a view) or a checked narrowing (Narrow, which traps on a wrong value): nothing is trusted.
+An override needing any other conversion (a function value, a task of another result) stays refused, naming the parameter or result.
+Overrides in a generic class's hierarchy (SameGenericSlot, SameOwnGenericSlot) are not bridged yet: a bridge there would be a template (section 9, sites 33 and 38).</p>
+</section>
+<section id="61B0XP2N2R" data-kind="section">
+<h2>5. Callbacks of other shapes</h2>
+<p>A callback the runtime library calls (<code>map</code>, <code>forEach</code>, <code>filter</code>, <code>some</code>, <code>every</code>, <code>findIndex</code>, <code>sort</code>, <code>reduce</code>, a <code>Map</code>'s or <code>Set</code>'s <code>forEach</code>) whose parameters take the offered values in another representation, or whose result is in another one, was refused: the library's helpers pass each value as offered, or Inject a class instance into its base.
+The method now calls an <strong>adapter</strong>: a closure over the callback, of exactly the offered types, that converts each argument with the bridges' conversions, calls the callback and converts its result.</p>
+<p>The adapter is made only where the library calls the callback and never keeps it, so nothing can compare the two.
+A function value converted where it can be stored, returned or compared stays refused for now, with a fix-it (write <code>(d) =&gt; f(d)</code>): an adapter there would be another value, which <code>===</code> would tell apart, and a listener added and removed through two adapters would never be found.
+That conversion needs a function type with variance in the VM, or the profile's explicit rule that a converted function is a new value; neither is decided here.</p>
+</section>
+<section id="NSXS2ZJVEX" data-kind="section">
+<h2>6. The profile's refusals, made permanent</h2>
+<table>
+<thead>
+<tr><th>Construct</th><th>Rule (03-profile.html)</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>An array literal with a hole, <code>[1, , 3]</code></td><td>Section 5: arrays are dense</td><td>The VM array has no missing element</td></tr>
+<tr><td><code>o[k]</code> on a class instance</td><td>Section 2: no indexing of an ordinary object by a computed key</td><td>A class has a fixed layout</td></tr>
+<tr><td>An index signature in a class</td><td>Section 2, section 10</td><td>The same</td></tr>
+<tr><td><code>x!: T</code> on a field</td><td>Section 10</td><td>TypeScript trusts the assertion; a read could see a value its type does not hold (03 section 1, item 4: never trust)</td></tr>
+<tr><td>Generator functions and methods, also in generic code</td><td>Section 2, Q4 (deferred)</td><td>With user iterators</td></tr>
+<tr><td><code>for await…of</code></td><td>Section 2, Q4</td><td>It iterates an async iterator</td></tr>
+<tr><td><code>keys()</code>, <code>values()</code>, <code>entries()</code> as values</td><td>Section 5, Collections; Q4</td><td>An iterator is iterated or spread where it is made</td></tr>
+<tr><td><code>var</code> in a <code>for…of</code> head</td><td>Section 10 (quirk)</td><td>Function scoping and hoisting</td></tr>
+<tr><td>A field read or written through <code>super</code></td><td>Section 10 (quirk)</td><td>JavaScript reads it from the base's prototype (<code>undefined</code>) and writes it to <code>this</code></td></tr>
+<tr><td><code>String(o)</code>, <code>join</code> of objects, <code>sort()</code> of objects</td><td>Section 5, as <code>+</code></td><td>An object's text through <code>toString</code> is a JavaScript conversion</td></tr>
+<tr><td><code>Math</code>, <code>Number</code>, <code>String</code> as values</td><td>Section 6, section 10</td><td>Library namespaces are called or read where named</td></tr>
+<tr><td>A mutable override field of a narrower type</td><td>Section 3 (covariant mutable members)</td><td>A write through the base could store a value the narrower type does not hold</td></tr>
+</tbody>
+</table>
+<p>Each diagnostic names its section, and none says "yet". <code>var</code> elsewhere is <code>Lowerer.Statements.cs</code>'s, the expressions stream's; the rule written in section 10 covers both.</p>
+</section>
+<section id="TN1FSC6THH" data-kind="section">
+<h2>7. Async generic functions, methods and closures</h2>
+<p><code>async function first&lt;T&gt;(x: T): Promise&lt;T&gt;</code>, an async method of a generic class (or one with type parameters of its own) and an async closure made in generic code were refused: the backend made one closed task class per result type, so a template's <code>Promise&lt;T&gt;</code> had none, and an async function's worker and start environment were closed functions.</p>
+<ul>
+<li><strong>One generic task class.</strong>
+A task of a value is now <code>&lt;&gt;Promise&lt;T&gt;</code> at its result, a class template whose field 1, the result, is a whole cell over two slots as every field typed by a class's type parameter is.
+The fiber's id is an i32, which no field of a generic class holds (a type argument fits one cell, VM-GEN-008(2)), so it is the field of a closed base, <code>&lt;&gt;Task</code>.
+A task of void stays the closed <code>&lt;&gt;Promise&lt;Void&gt;</code>.
+One class for every result keeps a task's type the same whoever names it: a template that returns <code>Promise&lt;T&gt;</code> and its caller at T = number name the same instantiation, <code>&lt;&gt;Promise&lt;number&gt;</code>, which per-result closed classes could not give.
+A task type no declaration names, such as a generic call's result, is built where it is used, as a constructed type is.</li>
+<li><strong>Async templates.</strong>
+An async template's body is a template; its start environment is a generic class over the template's whole vector (a method's class parameters, then its own), with its fields named as class parameters; its worker is that class's closure body, naming the vector as function parameters, and calls the body template at them.
+This is the recipe of a closure made in generic code (09-generics.html, section 5, step 7).
+The wrapper allocates the task (a generic object allocated with no values keeps NEW_OBJECT's zero fields), spawns the worker's fiber and returns the task.
+An async closure made in generic code is a closure template already; its body's copy cannot be a second closure body of the environment (CMP-GENERICS-015), so it is a free template taking the environment as its first parameter, which its local 0 already is.</li>
+<li><strong>The await</strong> reads the failure flag, message and error object at the generic class's field slots, and the result with a wide load.</li>
+<li><strong>Behaviour is unchanged</strong>: the body runs when the caller next suspends, an error its body throws is thrown again at the await, and a finished task's value is read at once (03, section 5).
+Every async program now emits the generic task class instead of its closed ones; the scaling programs were timed against the compiler from before this change, with no systematic difference (section 11).</li>
+<li><strong>Still refused</strong>: a promise of an array, whose element type does not pack into a task type yet (Ir/Async.cs).</li>
+</ul>
+</section>
+<section id="98PAJ1XJR0" data-kind="section">
+<h2>8. Accessors of generic classes</h2>
+<p>A generic class's getter and setter are templates, as its methods are: declared through DeclareTemplateMethod under their slot keys (<code>get:x</code>, <code>set:x</code>), dispatched through the generic slot when a class below overrides them, through the closed base's slot when they override one, and called directly otherwise, at the declaring class's arguments.
+A closed class over an instantiation (<code>class Numbers extends Cell&lt;number&gt;</code>) inherits them, and an abstract generic getter is implemented below.
+<code>super.x</code> reaching a generic base's accessor is not built yet.</p>
+</section>
+<section id="XGWZA7VQKV" data-kind="section">
+<h2>9. The triage</h2>
+<p>Every refusal site in the files of this stream at <code>6d4c4976</code>: the calls of <code>Unsupported</code>, <code>UnsupportedValue</code> and <code>NotYet</code>, the "not supported yet" errors, and the places that make a <code>TsUnsupported</code> type, which lowering then refuses at its use.
+Three of the 198 matches are the helpers' definitions (<code>Lowerer.cs:223</code>, <code>Lowerer.Collections.cs:73</code>, <code>Lowerer.Generics.cs:962</code>), so there are <strong>195 sites</strong>.
+Commonness is for ordinary TypeScript code: H(igh), M(edium), L(ow).
+Difficulty: E(asy), M(edium), H(ard).
+Outcome: <strong>Closed</strong> (built), <strong>Permanent</strong> (a profile rule, section 6), <strong>Left</strong> (with the reason).</p>
+<section id="VGQD9H2F4M" data-kind="section">
+<h3>9.1 Classes, generics and accessors</h3>
+<table>
+<thead>
+<tr><th>#</th><th>Site</th><th>Construct (example)</th><th>Kind</th><th>Common</th><th>Hard</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Classes:39</td><td>A class with no name (<code>export default class {}</code>)</td><td>Gap</td><td>L</td><td>E</td><td>Left: rare in the profile's programs</td></tr>
+<tr><td>2</td><td>Classes:45</td><td>A class modifier (<code>abstract class</code>)</td><td>Gap</td><td>H</td><td>M</td><td><strong>Closed</strong> for <code>abstract</code>; <code>declare class</code> (ambient) left, L</td></tr>
+<tr><td>3</td><td>Classes:76</td><td>Another heritage (<code>extends mixin(Base)</code>, a class expression, a Caldril class)</td><td>Gap</td><td>L–M</td><td>H</td><td>Left: mixins return classes from functions; a Caldril base is 03 8.6's "not yet"</td></tr>
+<tr><td>4</td><td>Classes:166</td><td>Another member kind (<code>[key: string]: number</code>)</td><td>Profile</td><td>M</td><td>—</td><td><strong>Permanent</strong> (index signature)</td></tr>
+<tr><td>5</td><td>Classes:173</td><td>A member modifier (<code>abstract m()</code>)</td><td>Gap</td><td>H</td><td>M</td><td><strong>Closed</strong> for <code>abstract</code>; <code>declare</code> and <code>accessor</code> left, L</td></tr>
+<tr><td>6</td><td>Classes:179</td><td>A member not named by an identifier (<code>#count</code>, <code>"a-b"()</code>, <code>[k]()</code>)</td><td>Gap</td><td>M (<code>#x</code>)</td><td>M</td><td>Left: a private name's reads and writes are <code>Lowerer.Expressions.cs</code>'s (the other stream); the message now names the case</td></tr>
+<tr><td>7</td><td>Classes:184</td><td><code>x!: T</code>, <code>m?()</code></td><td>Profile / gap</td><td>M / L</td><td>—</td><td><strong>Permanent</strong> for <code>!</code>; an optional method left, L</td></tr>
+<tr><td>8</td><td>Classes:193</td><td>A method without a body (<code>abstract area(): number;</code>, overloads)</td><td>Gap</td><td>H</td><td>M</td><td><strong>Closed</strong></td></tr>
+<tr><td>9</td><td>Classes:196</td><td>A generator method</td><td>Profile (Q4)</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>10</td><td>Classes:205</td><td><code>private constructor()</code></td><td>Gap</td><td>M</td><td>E</td><td><strong>Closed</strong>; <code>readonly</code>/<code>override</code> on a constructor are TypeScript's errors</td></tr>
+<tr><td>11</td><td>Classes:217</td><td><code>override x = 1</code></td><td>Gap</td><td>H</td><td>E</td><td><strong>Closed</strong></td></tr>
+<tr><td>12</td><td>Classes:222</td><td>A redeclared inherited field (<code>x = 2</code> over <code>x = 1</code>)</td><td>Gap</td><td>H</td><td>E</td><td><strong>Closed</strong> (TS4114 without <code>override</code>); a method or accessor redeclared as a field is TypeScript's error, reworded</td></tr>
+<tr><td>13</td><td>Classes:230</td><td>A field whose type has no carrier</td><td>Gap</td><td>M</td><td>—</td><td>Left: the type's own gap (9.4); the message names the type</td></tr>
+<tr><td>14</td><td>Generics:286</td><td>An async or generator method of a generic class</td><td>Gap / profile</td><td>M</td><td>H</td><td><strong>Closed</strong> (async, section 7); a generator is the profile's</td></tr>
+<tr><td>15, 16</td><td>Generics:295, 300</td><td>A generic method overriding with another own arity</td><td>Gap</td><td>L</td><td>H</td><td>Left: a slot binds one callable; virtual generic methods cover equal arity</td></tr>
+<tr><td>17</td><td>Generics:365</td><td><code>async function f&lt;T&gt;()</code></td><td>Gap</td><td>M–H</td><td>H</td><td><strong>Closed</strong> (section 7)</td></tr>
+<tr><td>18</td><td>Generics:367</td><td>Another modifier on a generic function (<code>declare</code>)</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>19</td><td>Generics:373</td><td>A generic generator, or a generic function with no name</td><td>Profile / gap</td><td>L</td><td>—</td><td><strong>Permanent</strong> for the generator; <code>export default function&lt;T&gt;</code> left, L</td></tr>
+<tr><td>20</td><td>Generics:380</td><td>A function named <code>main</code></td><td>Gap</td><td>L</td><td>E</td><td>Left: the entry point's name; mangling would lift it</td></tr>
+<tr><td>21</td><td>Generics:386</td><td>A generic function without a body (overloads)</td><td>Gap</td><td>M</td><td>M</td><td>Left: the non-generic overloads are <code>Lowerer.Functions.cs</code>'s; both should land together</td></tr>
+<tr><td>22</td><td>Generics:453</td><td>A type argument with no carrier (<code>f&lt;void&gt;()</code>, <code>unknown</code>)</td><td>Gap</td><td>L</td><td>—</td><td>Left: the type's own gap</td></tr>
+<tr><td>23</td><td>Generics:484</td><td>A method used as a value</td><td>Profile, "for now"</td><td>M</td><td>M</td><td>Left: the profile refuses it for now</td></tr>
+<tr><td>24, 36</td><td>Generics:493, GenericsCompleteness:191</td><td>A member of TypeScript's <code>Box&lt;any&gt;</code> narrowing</td><td>Gap</td><td>L</td><td>M</td><td>Left: 17-lowering-generics.html section 9</td></tr>
+<tr><td>25</td><td>Generics:843</td><td><code>new Box&lt;number&gt;</code> without parentheses</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>26</td><td>Generics:846</td><td><code>new</code> of an instantiation lowering cannot type</td><td>Gap</td><td>L</td><td>—</td><td>Left: a backstop</td></tr>
+<tr><td>27</td><td>Generics:882</td><td><code>===</code> between <code>T</code> and another type</td><td>Gap</td><td>L–M</td><td>M</td><td>Left: no common representation</td></tr>
+<tr><td>28</td><td>Generics:894</td><td>An async (or generator) closure in generic code</td><td>Gap / profile</td><td>L–M</td><td>H</td><td><strong>Closed</strong> (async, section 7); the generator is the profile's</td></tr>
+<tr><td>29</td><td>Generics:896</td><td>A named function expression in generic code</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>30</td><td>Generics:898</td><td>A generic arrow function in generic code</td><td>Gap</td><td>L–M</td><td>H</td><td>Left: generic function values</td></tr>
+<tr><td>31</td><td>Generics:942</td><td>A closure in its own initializer, the binding generic</td><td>Gap</td><td>L</td><td>M</td><td>Left</td></tr>
+<tr><td>33, 38</td><td>GenericsCompleteness:135, GenericBases:240</td><td>An override in a generic hierarchy whose types differ</td><td>Gap</td><td>L</td><td>M</td><td>Left: the bridge would be a template (section 4)</td></tr>
+<tr><td>34</td><td>GenericsCompleteness:151</td><td>A generic class over a closed class over an instantiation</td><td>Gap (VM)</td><td>L</td><td>H</td><td>Left: a VM gap in closed classes over instantiations</td></tr>
+<tr><td>35</td><td>GenericsCompleteness:170</td><td>An async (or generator) closed override of a generic method</td><td>Gap / profile</td><td>L</td><td>M</td><td><strong>Closed</strong> (async); the generator is the profile's</td></tr>
+<tr><td>37</td><td>GenericBases:56</td><td>A base class type argument with no carrier</td><td>Gap</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>39</td><td>Accessors:27</td><td>An accessor of a generic class</td><td>Gap</td><td>M</td><td>M</td><td><strong>Closed</strong> (section 8)</td></tr>
+<tr><td>40</td><td>Accessors:34</td><td>An accessor modifier (<code>abstract get x()</code>)</td><td>Gap</td><td>M</td><td>E</td><td><strong>Closed</strong> for <code>abstract</code>; <code>declare</code> left</td></tr>
+<tr><td>41</td><td>Accessors:40</td><td>An accessor without a name or body</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>42</td><td>Accessors:139</td><td><code>super.field</code></td><td>Profile (quirk)</td><td>L</td><td>—</td><td><strong>Permanent</strong>; <code>super.m</code> as a value stays a gap (methods as values)</td></tr>
+<tr><td>43</td><td>Accessors:152</td><td><code>super.field = v</code></td><td>Profile (quirk)</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>44</td><td>Enums:22</td><td><code>declare enum</code></td><td>Gap</td><td>L</td><td>E</td><td>Left: ambient</td></tr>
+</tbody>
+</table>
+</section>
+<section id="2HZV9Z515H" data-kind="section">
+<h3>9.2 Unions, arrays, collections and the library</h3>
+<table>
+<thead>
+<tr><th>#</th><th>Site</th><th>Construct (example)</th><th>Kind</th><th>Common</th><th>Hard</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>45</td><td>Unions:106</td><td>An override whose slot types differ</td><td>Gap</td><td>M–H</td><td>M</td><td><strong>Closed</strong> (bridges, section 4)</td></tr>
+<tr><td>46</td><td>Unions:115</td><td>Assigning a member of a union (<code>u.x = 1</code>)</td><td>Gap</td><td>L–M</td><td>M</td><td>Left</td></tr>
+<tr><td>47</td><td>Unions:144</td><td>A function value converted to another function type</td><td>Gap</td><td>M</td><td>M</td><td>Left: identity (section 5); fix-it written</td></tr>
+<tr><td>48, 49, 50, 51, 58</td><td>Unions:167, 258, 263, 282, 493</td><td>A value, <code>as</code> or <code>??</code> of a type with no carrier</td><td>Gap</td><td>—</td><td>—</td><td>Left: the types' own gaps (9.4)</td></tr>
+<tr><td>52, 53</td><td>Unions:342, 389</td><td><code>typeof</code> of a value with no carrier</td><td>Gap</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>54, 56</td><td>Unions:424, 460</td><td>A union member read at a type with no carrier</td><td>Gap</td><td>L</td><td>M</td><td>Left</td></tr>
+<tr><td>55</td><td>Unions:445</td><td>A union member that is a method, read</td><td>Profile, "for now"</td><td>L</td><td>—</td><td>Left: methods as values</td></tr>
+<tr><td>57</td><td>Unions:490</td><td>A void method of a union of classes, as a value</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>59</td><td>Unions:563</td><td>A union member without the method</td><td>Backstop</td><td>—</td><td>—</td><td>Left: TypeScript refuses it first</td></tr>
+<tr><td>60</td><td>Unions:571</td><td>A union's methods with different parameters</td><td>Gap</td><td>L–M</td><td>M</td><td>Left: a dispatch adapter, as section 4's</td></tr>
+<tr><td>61, 62</td><td>Unions:610, 712</td><td>An optional chain of another type or link (<code>a?.[i]</code>, <code>f?.()</code>)</td><td>Gap</td><td>M</td><td>M</td><td>Left: optional chains are mostly <code>Lowerer.OptionalChains.cs</code>'s</td></tr>
+<tr><td>63</td><td>Arrays:41</td><td>An empty array literal without context, an array of a type with no carrier</td><td>Gap</td><td>M</td><td>—</td><td>Left: annotate (fix-it), or the type's gap</td></tr>
+<tr><td>64</td><td>Arrays:102</td><td>An array hole</td><td>Profile</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>65</td><td>Arrays:129</td><td>Spreading a non-array (<code>[..."abc"]</code>)</td><td>Gap</td><td>M</td><td>M</td><td>Left</td></tr>
+<tr><td>66, 69</td><td>Arrays:151, 169</td><td><code>a?.[i]</code></td><td>Gap</td><td>M</td><td>M</td><td>Left (69 is TypeScript's error when assigned)</td></tr>
+<tr><td>67, 71</td><td>Arrays:155, 181</td><td>An index of another type</td><td>Gap</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>68, 70</td><td>Arrays:160, 176</td><td>Indexing (or assigning) an element of a non-array</td><td>Profile / gap</td><td>M</td><td>—</td><td><strong>Permanent</strong> for a class instance; other values left</td></tr>
+<tr><td>72, 73, 74</td><td>Arrays:325, 330, 397</td><td>A rest element of a tuple type, over nested literals; object patterns in an array pattern</td><td>Gap</td><td>M</td><td>M</td><td>Left: tuples (9.4)</td></tr>
+<tr><td>75</td><td>Arrays:542</td><td><code>for await…of</code></td><td>Profile (Q4)</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>76</td><td>Arrays:547</td><td><code>for (x of xs)</code> with an outer binding</td><td>Gap</td><td>L–M</td><td>E</td><td>Left</td></tr>
+<tr><td>77</td><td>Arrays:553</td><td><code>for (var x of xs)</code></td><td>Profile (quirk)</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>78</td><td>Arrays:602</td><td><code>for…of</code> over another iterable</td><td>Gap</td><td>M</td><td>H</td><td>Left: user iterators (Q4)</td></tr>
+<tr><td>79, 80</td><td>ArrayLength:32, 40</td><td><code>length</code> of a non-array; compound on an expression</td><td>Backstop / gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>81</td><td>Collections:64</td><td>Another member of a Map or Set</td><td>Gap</td><td>L</td><td>E</td><td>Left: the library's coverage</td></tr>
+<tr><td>83</td><td>Collections:86</td><td>A Map or Set of a type parameter</td><td>Gap</td><td>M</td><td>H</td><td>Left: the library's helpers are closed (as 107)</td></tr>
+<tr><td>84</td><td>Collections:92</td><td><code>new Map</code> without parentheses</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>85, 86, 87, 93, 94, 96</td><td>Collections:112, 123, 127, 255, 283, 367</td><td>A Map from other than pair literals; spreading <code>entries()</code> or a Map; an entry as a value</td><td>Gap</td><td>M</td><td>H</td><td>Left: tuple values, a design of their own</td></tr>
+<tr><td>88, 89, 95</td><td>Collections:145, 155, 294</td><td>A Set from, or spread into, another element type</td><td>Gap</td><td>L</td><td>M</td><td>Left</td></tr>
+<tr><td>90</td><td>Collections:167</td><td><code>keys()</code> as a value</td><td>Profile (Q4)</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>91, 92</td><td>Collections:231, 244</td><td>Iterating a value of another type</td><td>Gap</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>97, 98, 99</td><td>Library:72, 80, 95</td><td>Optional chaining on a library member (<code>xs?.push(1)</code>)</td><td>Gap</td><td>M</td><td>M</td><td>Left: optional chains</td></tr>
+<tr><td>100</td><td>Library:100</td><td>A library method as a value (<code>xs.map</code> unread)</td><td>Profile, "for now"</td><td>L</td><td>—</td><td>Left: methods as values</td></tr>
+<tr><td>101</td><td>Library:121</td><td><code>length</code> of another type</td><td>Gap</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>102</td><td>Library:133</td><td><code>Math</code> as a value</td><td>Profile</td><td>L</td><td>—</td><td><strong>Permanent</strong></td></tr>
+<tr><td>103</td><td>Library:145</td><td><code>String(o)</code></td><td>Profile / gap</td><td>L</td><td>—</td><td><strong>Permanent</strong> for an object; a nullable or union value left</td></tr>
+<tr><td>104, 116</td><td>Library:155, 449</td><td>A library function or member with no binding</td><td>Gap</td><td>M</td><td>E–M</td><td>Left: the library's coverage, the runtime library in TypeScript's</td></tr>
+<tr><td>105, 106</td><td>Library:191, 195</td><td>A string or array method on another receiver</td><td>Backstop</td><td>—</td><td>—</td><td>Left</td></tr>
+<tr><td>107</td><td>Library:273</td><td>An array method on <code>T[]</code></td><td>Gap</td><td>H</td><td>H</td><td>Left: the backend refuses an array of a type parameter in a template ("its elements need the generic ABI's storage"), and the library's helpers are closed functions; both are the next generics step (section 10)</td></tr>
+<tr><td>108</td><td>Library:299</td><td><code>includes</code> on elements without equality</td><td>Gap</td><td>L</td><td>M</td><td>Left</td></tr>
+<tr><td>109, 110</td><td>Library:307, 311</td><td><code>join</code>, <code>sort()</code> of objects</td><td>Profile</td><td>L</td><td>—</td><td><strong>Permanent</strong>; nullable elements left</td></tr>
+<tr><td>111</td><td>Library:322</td><td><code>map</code> with a void callback</td><td>Gap</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>112, 113</td><td>Library:369, 375</td><td>A callback of another shape</td><td>Gap</td><td>M</td><td>M</td><td><strong>Closed</strong> (adapters, section 5)</td></tr>
+<tr><td>114</td><td>Library:386</td><td>A spread argument to a library method</td><td>Gap</td><td>M</td><td>M</td><td>Left</td></tr>
+<tr><td>115</td><td>Library:430</td><td>Converting an argument to another type</td><td>Gap</td><td>L–M</td><td>—</td><td>Left</td></tr>
+</tbody>
+</table>
+</section>
+<section id="BQ3Q0XM0KS" data-kind="section">
+<h3>9.3 Caldril modules</h3>
+<p>The refusals of <code>Lowerer.Caldril.cs</code> are mostly deliberate: a Caldril type with no exact TypeScript form is refused by RillUses before lowering, and these sites are lowering's own.
+None was closed: those with an exact form are rare in ordinary code.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Site</th><th>Construct</th><th>Kind</th><th>Common</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>118</td><td>Caldril:253</td><td>A static method of a Caldril class template, or one with its own type parameters</td><td>Gap (exact form)</td><td>L</td><td>Left</td></tr>
+<tr><td>119, 136</td><td>Caldril:265, 534</td><td>A method or field of a Caldril value that may be absent</td><td>Gap</td><td>L</td><td>Left: narrow it, or optional chains</td></tr>
+<tr><td>120, 121, 122</td><td>Caldril:270, 287, 293</td><td>A template's method through a derived class; an interface template's; a virtual one of a template</td><td>Gap (exact form)</td><td>L</td><td>Left</td></tr>
+<tr><td>123</td><td>Caldril:313</td><td><code>new</code> of a Caldril interface</td><td>Backstop</td><td>—</td><td>Left: TypeScript's error</td></tr>
+<tr><td>124, 135</td><td>Caldril:315, 527</td><td>An instance at these arguments; a template's field</td><td>Gap</td><td>L</td><td>Left</td></tr>
+<tr><td>125, 126, 129</td><td>Caldril:348, 377, 433</td><td>A value, result or type argument of a type with no exact form</td><td>Deliberate</td><td>—</td><td>Left: the rules for Caldril imports refuse them first</td></tr>
+<tr><td>127, 128</td><td>Caldril:409, 414</td><td>A Caldril value converted to an unrelated type</td><td>Backstop</td><td>—</td><td>Left</td></tr>
+<tr><td>130</td><td>Caldril:454</td><td><code>===</code> on Caldril interface values</td><td>Gap (exact form)</td><td>L</td><td>Left</td></tr>
+<tr><td>131</td><td>Caldril:469</td><td>A class constant of a template</td><td>Gap</td><td>L</td><td>Left</td></tr>
+<tr><td>132, 133</td><td>Caldril:483, 485</td><td>A Caldril method or member as a value</td><td>Profile, "for now"</td><td>L</td><td>Left</td></tr>
+<tr><td>134, 137</td><td>Caldril:505, 545</td><td>A compound assignment to a field of an expression; another field</td><td>Gap</td><td>L</td><td>Left</td></tr>
+</tbody>
+</table>
+</section>
+<section id="C58DPF6ENS" data-kind="section">
+<h3>9.4 Types without a translation (CheckerTypes, TsType)</h3>
+<p>These make a <code>TsUnsupported</code>, which lowering refuses where it is used, naming the type.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Site</th><th>Type</th><th>Common</th><th>Hard</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>138</td><td>CheckerTypes:218</td><td>The polymorphic <code>this</code> in a signature (<code>add(p): this</code>, fluent builders)</td><td>M–H</td><td>M</td><td>Left: the call's result must be narrowed to the receiver's class at the call, in <code>Lowerer.Expressions.cs</code> (the other stream); mapping <code>this</code> to its constraint alone would lose the subclass</td></tr>
+<tr><td>139, 140</td><td>CheckerTypes:263, 288</td><td>A type in its own translation; a type parameter outside the vocabulary</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>141, 143, 144, 145</td><td>CheckerTypes:298, 313, 316, 320</td><td>A non-object type (<code>bigint</code>, <code>symbol</code>, <code>object</code>); a library interface with type parameters (<code>Iterable&lt;T&gt;</code>); a non-anonymous object type, tuples among them; a library class object</td><td>M (tuples)</td><td>H</td><td>Left: tuple values need a design of their own (Map entries, rest elements and <code>Object.entries</code>-like code wait on them)</td></tr>
+<tr><td>142</td><td>CheckerTypes:308</td><td>A class neither the program's nor the library's error classes</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>146</td><td>CheckerTypes:321</td><td>A function type with optional, rest or type parameters, or overloads</td><td>M</td><td>M</td><td>Left: a function value's slots are its parameters exactly</td></tr>
+<tr><td>147, 148, 149</td><td>CheckerTypes.Generics:46, 54, 57</td><td>An instantiation with an argument the vocabulary lacks</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>150, 151</td><td>CheckerTypes.Async:32, 36</td><td>A promise of a type with no carrier, or of a promise</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>152</td><td>CheckerTypes.Async:72</td><td>Returning a value of type <code>void</code> from an async function</td><td>L</td><td>E</td><td>Left</td></tr>
+<tr><td>153, 154, 155</td><td>CheckerTypes.Unions:35, 43, 51</td><td>A union with a member the vocabulary lacks, or of classes and primitives at once</td><td>M</td><td>M</td><td>Left</td></tr>
+<tr><td>156, 157, 158</td><td>CheckerTypes.Collections:23, 26, 30</td><td>A Map or Set of other arguments</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>159</td><td>CheckerTypes.Arrays:21</td><td>An array of <code>void</code> or of a type with no carrier</td><td>L</td><td>—</td><td>Left</td></tr>
+<tr><td>160</td><td>CheckerTypes.Shapes:94</td><td>A shape member typed by a union of shapes</td><td>L</td><td>M</td><td>Left</td></tr>
+<tr><td>161, 162</td><td>CheckerTypes.Caldril:31, 34</td><td>A Caldril template at an argument TypeScript cannot name</td><td>—</td><td>—</td><td>Left: deliberate</td></tr>
+</tbody>
+</table>
+</section>
+<section id="FASR0VDJHY" data-kind="section">
+<h3>9.5 The stub typer</h3>
+<p>Sites 163 to 198 (<code>StubTypes.cs</code>, 17; <code>StubTypes.Expressions.cs</code>, 19) are the stub typer's, the comparison seam behind <code>RILL_TS_SEAM=stub</code>.
+The compiler never uses it, and its checks are deleted when the seam reports checkSourceFile's diagnostics (CheckerTypes.Check.cs's header).
+<strong>Left</strong>: not on the compiler's path.</p>
+</section>
+<section id="7JXDYSXCBZ" data-kind="section">
+<h3>9.6 Totals</h3>
+<table>
+<thead>
+<tr><th>Outcome</th><th>Sites</th></tr>
+</thead>
+<tbody>
+<tr><td>Closed</td><td><strong>15</strong>: 2, 5, 8, 10, 11, 12, 14, 17, 28, 35, 39, 40, 45, 112, 113</td></tr>
+<tr><td>Made permanent (the profile's rule)</td><td><strong>16</strong>: 4, 7, 9, 19, 42, 43, 64, 68, 70, 75, 77, 90, 102, 103, 109, 110</td></tr>
+<tr><td>Left</td><td><strong>164</strong>: 83 lowering gaps and backstops (sections 9.1 and 9.2), 20 of Caldril modules (9.3), 25 type translations (9.4), 36 of the stub typer (9.5)</td></tr>
+<tr><td>Total</td><td><strong>195</strong></td></tr>
+</tbody>
+</table>
+<p>Five closed sites keep a rare case refused (<code>declare</code> on a class, member or accessor; a readonly or override constructor, TypeScript's error), and several permanent sites keep a gap for values that are not objects (<code>String()</code> of a nullable number), each named in the table.
+Beyond the sites, the sweep built what had no site of its own: parameter properties (a parameter refusal in <code>Lowerer.Functions.cs</code>), TypeScript's override diagnostics in the seam, and noImplicitOverride for fields and accessors.</p>
+</section>
+</section>
+<section id="WRVTPHSHX9" data-kind="section">
+<h2>10. Next, by value</h2>
+<ol>
+<li><strong>Arrays of a type parameter in templates</strong> (sites 83, 107): <code>class Stack&lt;T&gt; { items: T[] = [] }</code> is the most common generic class, and the backend refuses <code>T[]</code> in a template until the generic ABI stores an array's elements; then the library's array and collection helpers become templates (or the runtime library written in TypeScript provides them).
+VM and library work, with a record.</li>
+<li><strong>The polymorphic <code>this</code></strong> (site 138): fluent builders.
+The call site narrows the result to the receiver's class, a checked narrowing that always holds.</li>
+<li><strong>Private names</strong> (<code>#x</code>, site 6), with the expressions stream.</li>
+<li><strong>Tuple values</strong> (9.2 and 9.4): Map entries as values, rest elements of tuples, spreading <code>entries()</code>.</li>
+<li>Optional parameters in function types (site 146), optional chains on calls (61, 62, 97 to 99), and the generic hierarchy's bridges (33, 38).</li>
+</ol>
+</section>
+<section id="M8RDCEY3GF" data-kind="section">
+<h2>11. Verification</h2>
+<p>Native = WASM parity, the registry gates and their numbers are in the stream's final report.</p>
+<ul>
+<li><code>GapSweepClassesTests</code> (new): 11 tests, 23 cases, from TypeScript source, run on the native VM; each program's output was compared with <code>node --experimental-strip-types</code>, or with <code>--experimental-transform-types</code> for parameter properties, which strip-only mode cannot run.
+One differs from Node by the profile's async timing (P-2), as its comment says.</li>
+<li>Twelve expectations changed in seven files, each a refusal that is now built or worded as the profile's rule: <code>UnionsAndNarrowingTests</code> (an override adding a default, now bridged), <code>EnumsStaticsAccessorsTests</code> (an accessor of a generic class, now a template), <code>AsyncLoweringTests</code> and <code>GenericsLoweringTests</code> (an async generic function, method and closure, now lowered), <code>Backend/AsyncTests</code> (async templates lowered; the reserved names now include <code>&lt;&gt;Promise</code> and <code>&lt;&gt;Task</code>), <code>MapAndSetTests</code> (an iterator as a value), <code>RuntimeLibraryTests</code> (<code>join</code> and <code>sort()</code> of objects, <code>Math</code> as a value).</li>
+<li>The async change touches every async program's emitted task class, so the scaling programs (100,000 sequential awaits; 70 batches of 1,000 tasks) were timed with the compiler from before (<code>bin/caldril-compile</code>) and after, three runs each under a load average near 30: 3 to 13 s either way, with no systematic difference.
+Their 10-second tests time out only under load and pass alone.</li>
+</ul>
+</section>
+<section id="SGBKV80J37" data-kind="section">
+<h2>12. For the integrator and the owner</h2>
+<ul>
+<li><strong>Edits outside this stream's files</strong>: <code>Lowering/CheckerTypes.Check.cs</code> (the class check's two constructor filters, the override-field arm, CheckField's inherited-field branch, CheckOverride reduced to the profile's, and one call into <code>CheckerTypes.ClassMembers.cs</code>); <code>Checking/Checker.cs</code> (<code>NoImplicitOverride</code> in <code>Checker.Profile</code>); <code>Lowering/Lowerer.Functions.cs</code> (a parameter property's modifiers accepted, one condition); <code>Lowering/Lowerer.Async.cs</code> (TaskTypeOf's result kinds); the backend files of section 2. The <code>InheritedSignature</code> helper of <code>CheckerTypes.GenericBases.cs</code> is now unused.</li>
+<li><strong>The owner's quirk rule</strong> of 2026-11-27 is recorded here (section 1) and in 03 section 10; note 14 has no item for it yet.</li>
+<li><strong>For the owner</strong> (a safety question, not decided here): a field read before it is initialized, through a method a field initializer calls, reads its representation's zero (0, <code>false</code>, the absent value), silently, where JavaScript reads <code>undefined</code>.
+This was so before this wave, and parameter properties (stored after the initializers) add a way to reach it; 03 section 10 now states it.
+The safe stance would be a trap, as a module binding read before its declaration traps (03 section 8.3); that needs a per-field initialized check and is left Proposed.
+The owner chose the trap (14, item 66), built in wave 8 (03 section 10).</li>
+</ul>
+</section>
+</article>

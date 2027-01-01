@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Opcode table review</title>
+<article id="0V5Q9QR43N" data-kind="log">
+<h1>Opcode table review</h1>
+<p>The handwritten OPCODE table already has executable descriptor/parity/encoding tests linked by exact <code>spec:</code> citations in the fragment suite, even where its prose names implementations rather than test methods.
+<code>OpcodeBoundaryClauseConformanceTests</code> additionally exercises register zero, the largest u16 index, and refusal of the next index.
+These tests do not establish the following editorial or historical obligations.</p>
+<table>
+<thead>
+<tr><th>Clause</th><th>Exact limitation and review obligation</th></tr>
+</thead>
+<tbody>
+<tr id="X8NQWNTE9D" data-kind="table-row"><td>OPCODE-001(1)</td><td>Today's pinned catalog and parity tests establish current identities, not that no identity was reused in any prior published version. Establishing historical stability requires an authoritative release baseline and review of changes against it. No such baseline is created by a current enum assertion.</td></tr>
+<tr id="YFNEJX0PEM" data-kind="table-row"><td>OPCODE-005(1), version-change portion</td><td>Encoded bounds are tested at both boundaries. Requiring those bounds to change only with a format-version change additionally requires comparison with a published historical baseline. A current-process unit test has no history oracle.</td></tr>
+</tbody>
+</table>
+<p>OPCODE-004's absent generation workflow is recorded separately in <code>conformance-review-native.html</code>.
+No generated catalog is introduced by this test-only change.</p>
+</article>

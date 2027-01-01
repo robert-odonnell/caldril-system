@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Host-supplied execution substrate</title>
+<article id="HOST-SUBSTRATE" data-kind="specification">
+<h1>Host-supplied execution substrate</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Host-supplied execution substrate</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-HOST-ABI</li></ul></td></tr>
+</table>
+<section id="MWZ252KP56" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter records a direction, not a contract.
+It generalises what <code>HOST-WASM-STEP</code> already does for one resource — execution contexts — to the other platform resources the runtime takes for granted, so that a platform whose toolchain is poorer than Emscripten's, or whose host can simply do better, can supply them instead.</p>
+</section>
+<section id="CEKZNN6A1C" data-kind="section">
+<h2>Proposal status</h2>
+<p>This chapter is DRAFT and has no conformance authority.
+Nothing in it binds an implementation, and <code>HOST-SUBSTRATE</code> numbers are reserved rather than normative.
+The one part of the model that is settled is execution contexts, and that is stated by <code>HOST-STEP-005</code>, not here.</p>
+</section>
+<section id="7Y3M0SGH6Z" data-kind="section">
+<h2>Model</h2>
+<p>The runtime asks the host for the platform resources it needs, rather than reaching for them itself.
+Each resource is a separate seam, and a host that names none gets the platform default.</p>
+<p>The motivating case is not WebAssembly.
+Emscripten supplies a growable linear memory and an allocator, so the browser needs nothing here.
+The cases that do are a platform with a fixed pool and no <code>mmap</code>, a host with its own arena that wants Caldril's objects inside it, and a host that must account for or cap what the runtime takes.</p>
+</section>
+<section id="EDZVZ6GW2B" data-kind="section">
+<h2>What is host-shaped and what is not</h2>
+<p>The distinction this chapter turns on is between resources a platform supplies and semantics the language defines.</p>
+<table>
+<thead>
+<tr><th>Layer</th><th>Whose</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>Execution contexts</td><td>Host</td><td>A thread is a platform object. Settled: <code>HOST-STEP-005</code>.</td></tr>
+<tr><td>Backing pages</td><td>Host</td><td>"N bytes, and here they are back" names nothing about what is in them.</td></tr>
+<tr><td>Collection policy</td><td>Host</td><td>When to collect and how much headroom are budgeting questions, next to <code>rill_machine_set_budget</code>.</td></tr>
+<tr><td>Tracing, write barriers, object layout</td><td>Runtime</td><td>Crossing the ABI with these would publish object layout and the barrier protocol, and <code>rill_machine</code> being opaque is what lets them change.</td></tr>
+<tr><td>Stores</td><td>Runtime</td><td>An isolate has one heap (<code>VM-GC-002(1)</code>); a store is not an allocator.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="G89NGN5P8W" data-kind="section">
+<h2>Draft sketches</h2>
+<ul>
+<li>A page provider supplies and reclaims extents of backing memory, and may report a granularity it wants requests rounded to.
+It never sees what the runtime puts in them.</li>
+<li>A collection policy hook is told the heap's occupancy and answers whether to collect now, so a host can trade pause length against footprint without implementing a collector.</li>
+<li>A provider that cannot satisfy a request refuses it, and the runtime traps the allocation rather than failing later.</li>
+</ul>
+</section>
+<section id="M8RFD3S24Q" data-kind="section">
+<h2>Open questions</h2>
+<ol>
+<li>
+<p>Does a page provider hand out extents, or satisfy every allocation?
+The first keeps the GC's own free-list design; the second gives a host more control and more ways to be slow.</p>
+</li>
+<li>
+<p>Is collection policy a callback during a drive, or state read between drives?
+A callback is more precise and reenters the host at an awkward moment.</p>
+</li>
+<li>
+<p>Does a budget already answer the capping case?
+<code>rill_machine_set_budget</code> bounds several resources today, and a memory bound may belong there rather than in a new seam.</p>
+</li>
+<li>
+<p>What does a provider that refuses mean for a program mid-allocation, and which trap code says so?</p>
+</li>
+<li>
+<p>Separately from memory: where a platform offers an operation the interpreter emulates — vector arithmetic being the motivating one — the gap is a language surface rather than a host seam.
+The runtime cannot lower what a program has no way to express, so intrinsics come first (<code>CONTRACT-INTRINSICS</code>) and the platform fast path follows.
+Scalar floating-point math already lowers to the platform's own instruction through the C++ compiler and needs nothing here.</p>
+</li>
+</ol>
+</section>
+</article>

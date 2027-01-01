@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: async scaling</title>
+<article id="FS42H7E201" data-kind="log">
+<h1>Phase 3: async scaling</h1>
+<p>History: the design note of wave 5. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The owner's item 32 (14, "Revisiting what was built under the old constraint"): the scheduler's cost no longer grows with every task ever started, and store ids are reclaimed safely, so a run is not capped near 65k async calls.
+It is settled under the standing rule.
+This note records where the cost was, what changed, and the measurements.
+Branch <code>ts-phase3-w5-async-scale</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+Date: 2026-11-27.</p>
+<section id="6RB000QPVW" data-kind="section">
+<h2>1. Where the cost was</h2>
+<p>08-async.html, section 7 blamed the scheduler's pass.
+Timing the VM by part showed three walks over the fiber table, which keeps every fiber ever started (a fiber's id is its index and stays valid for a join), and a fourth after those were fixed.</p>
+<table>
+<thead>
+<tr><th>Walk</th><th>Where</th><th>Cost</th></tr>
+</thead>
+<tbody>
+<tr><td>Every scheduling pass walked the table about eight times: ports, services, isolate waits, cancellation, the quiescence checks</td><td><code>vm_fibers.cpp</code></td><td>per pass, every fiber ever started</td></tr>
+<tr><td>Every allocation built a full root set, then asked whether a collection was due</td><td>35 allocation sites, <code>maybeCollect(buildRoots())</code></td><td>per allocation, every fiber and frame</td></tr>
+<tr><td>A root builder reserved its frame vector one fiber at a time, <code>reserve(size() + stack.size())</code>, which defeats geometric growth</td><td>the three root builders</td><td>per root set, quadratic in live fibers</td></tr>
+<tr><td>With those fixed, each collection still read every fiber ever started</td><td>the three root builders</td><td>per collection, every fiber ever started</td></tr>
+</tbody>
+</table>
+<p>A program that started its tasks before awaiting them was the worst case: 1,000 tasks took 8 s (base), almost all of it in <code>NEW_OBJ_TID</code>, whose root set listed a thousand live frames, one reallocation each.</p>
+<p>Store ids were never reused (VM-STORE-002(2)).
+Every task's fiber creates a store, so 100,000 sequential awaits trapped <code>InvalidStore</code> partway, once their stores had used every id.</p>
+</section>
+<section id="RCFDYA3J3A" data-kind="section">
+<h2>2. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/src/runtime/vm/fiber_wait_index.h</code> (new)</td><td>The scheduler's index: fibers parked on a port, a service or an isolate; fibers holding a reserved port message; fibers not yet flagged for cancellation; fibers a root set reads. Each in ascending id order (section 3)</td></tr>
+<tr><td><code>vm/src/runtime/vm/vm_fibers.cpp</code></td><td>Passes read the index; <code>recordFiberStop</code> adds a parking fiber; a stopped fiber releases its frames; <code>forEachRootedFiber</code>, <code>indexedFiberCount</code></td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/memory_manager.h</code>, <code>gc_heap.*</code></td><td><code>maybeCollect(buildRoots)</code> and <code>collectionDue()</code>; after its sweep, a collection reclaims exited stores' ids</td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/store.*</code></td><td>Exited stores, the free list, child records; <code>reclaimExited</code>, <code>exhausted</code></td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/store_allocation.h</code> (new)</td><td><code>createStoreReclaiming</code>: a creation that finds every id in use collects, then tries again</td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/root_set.h</code></td><td><code>RootSetView::stores</code>, <code>appendFiberStores</code></td></tr>
+<tr><td><code>vm_exec.cpp</code>, <code>isolate/isolate.cpp</code></td><td>The three root builders read the index, carry fiber stores, no longer reserve per fiber</td></tr>
+<tr><td><code>opcodes/store_ops.h</code>, <code>intrinsics/fiber_intrinsics.h</code></td><td><code>ENTER_STORE</code> and both spawns create through <code>createStoreReclaiming</code>; an unmatched exit of a fiber's own store clears <code>ownedStore</code></td></tr>
+<tr><td>35 allocation sites in <code>intrinsics/*.h</code>, <code>opcodes/*.h</code></td><td><code>maybeCollect(v.buildRoots)</code> for <code>maybeCollect(v.buildRoots())</code>, one token each</td></tr>
+<tr><td>Spec</td><td>VM-STORE-002(2), VM-STORE-007(2), VM-STORE-010; VM-GC-003(4), (5), VM-GC-004(3); VM-FIBER-012</td></tr>
+</tbody>
+</table>
+<p>No compiler, RMOD, Host ABI, intrinsic or Std change.</p>
+</section>
+<section id="2QS9Y6ZF1C" data-kind="section">
+<h2>3. Why scheduling is unchanged</h2>
+<ul>
+<li>A pass used to walk the table in id order, and test each fiber against a condition, such as "blocked on a port that has a message".</li>
+<li>The index keeps, for each wake source, the ids of the fibers that may satisfy its condition, in ascending order, and the pass tests the same condition on them.
+It therefore wakes the same fibers in the same order, and the ready queue is unchanged.</li>
+<li><strong>A fiber cannot be missing from a set.</strong>
+A fiber only parks itself, by stopping <code>Blocked</code>, and every runner of a fiber (<code>step</code>, <code>resume</code>, <code>run</code>) records that stop in <code>recordFiberStop</code>, which adds it.
+A fiber created already parked, as tests do, is added when a pass first sees it.</li>
+<li>An entry that no longer satisfies its set's condition is dropped by the next pass that reads the set, so a stale entry costs one test.</li>
+<li>The cancellation list drops a fiber once it is flagged or stopped, since a flag is never cleared.
+It is compacted whenever it doubles.</li>
+<li>The test <code>scheduler_index_tests::a pass wakes port waiters past finished fibers in the order the table walk does</code> builds the same table twice, 2,400 stopped fibers and four receivers.
+The public <code>pumpIsolateMessages</code> (the walk) and the scheduler's indexed pass wake the same three receivers in the same order.</li>
+</ul>
+<p>The root set is the same argument.
+A stopped fiber never changes again.
+One with no frame, no store but root and no positive result or exception payload contributes nothing, so leaving it out leaves the same root set in the same order.
+Fibers created since the last pass are always read: a collection can run in the middle of the fiber that spawned them.</p>
+</section>
+<section id="Z0G20TVMVX" data-kind="section">
+<h2>4. Store ids</h2>
+<p>An exited store's id is reused only once a full collection proves that nothing names it (VM-STORE-010):</p>
+<ul>
+<li><strong>no surviving slot.</strong>
+Marking skips an exited store's slots (VM-GC-007(1)), so the sweep frees them all and advances each slot's generation.
+The sweep also records the owners of the slots it keeps, as a second guard;</li>
+<li><strong>no fiber.</strong>
+Fibers name their current, spawn-time and pushed stores, which the root set carries;</li>
+<li><strong>no store record as parent.</strong>
+So an ancestor walk never passes through a reused id.
+Reclaiming a child can free its parent in the same pass.</li>
+</ul>
+<p>A stale handle names a slot and a generation, so it fails on its generation however often the store id and the slot are reused.
+<code>async_scaling_tests::a handle into an exited store still traps after its id and slot are reused</code> keeps one in a register through 100,000 reuses, natively and in WebAssembly.</p>
+<p>When every id is in use, <code>ENTER_STORE</code> and the spawns collect once, then try again.
+A loop that enters and exits stores without allocating, so without collecting, therefore runs on too (200,000 entries in the portable test).</p>
+<p><strong>What remains</strong> is 65,534 stores alive at once, so 65,534 tasks unfinished at once.
+Starting 100,000 tasks before awaiting any still traps <code>InvalidStore</code>.
+In batches of 1,000 they run (<code>AsyncScalingTests.BatchesOfStartedTasksRunFarPastTheStoreIdSpace</code>).
+Lifting that limit needs wider ids and a default budget for live stores or fibers, so a runaway program still stops cleanly.
+That is a follow-up for the owner (Consequences).</p>
+</section>
+<section id="61ZGS0BPHW" data-kind="section">
+<h2>5. Measurements</h2>
+<p>The same TypeScript programs before (<code>ts-phase3</code> at <code>2aa2aad</code>) and after, compiled once with the packaged <code>caldril-compile</code>, on the Debug native VM (<code>vm.build</code>, the VM the tests run).
+The time is CPU seconds, user plus system, best of 3 (base 16,000 and 2,000 runs: one run).
+The machine was shared with other builds.</p>
+<ul>
+<li><strong>seq N:</strong> <code>for (let i = 0; i &lt; N; i++) { total += await id(i); }</code></li>
+<li><strong>fan N:</strong> N tasks pushed into an array, then awaited in turn</li>
+<li><strong>spawn N:</strong> N tasks started and never awaited, run after the entry point returns</li>
+</ul>
+<table>
+<thead>
+<tr><th>Program</th><th>Before</th><th>After</th><th>Output (same before and after)</th></tr>
+</thead>
+<tbody>
+<tr><td>seq 1,000</td><td>0.28</td><td>0.11</td><td>499500</td></tr>
+<tr><td>seq 2,000</td><td>0.65</td><td>0.10</td><td>1999000</td></tr>
+<tr><td>seq 4,000</td><td>2.42</td><td>0.13</td><td>7998000</td></tr>
+<tr><td>seq 8,000</td><td>11.48</td><td>0.20</td><td>31996000</td></tr>
+<tr><td>seq 16,000</td><td>59.58</td><td>0.35</td><td>127992000</td></tr>
+<tr><td>seq 100,000</td><td>traps <code>InvalidStore</code></td><td>1.82</td><td>4999950000</td></tr>
+<tr><td>seq 200,000</td><td>traps <code>InvalidStore</code></td><td>3.62</td><td>19999900000</td></tr>
+<tr><td>fan 1,000</td><td>8.04</td><td>0.08</td><td>499500</td></tr>
+<tr><td>fan 2,000</td><td>62.89</td><td>0.11</td><td>1999000</td></tr>
+<tr><td>fan 4,000</td><td></td><td>0.20</td><td>7998000</td></tr>
+<tr><td>fan 8,000</td><td></td><td>0.36</td><td>31996000</td></tr>
+<tr><td>spawn 1,000</td><td>4.06</td><td>0.10</td><td></td></tr>
+<tr><td>spawn 2,000</td><td>28.93</td><td>0.13</td><td></td></tr>
+<tr><td>spawn 4,000</td><td></td><td>0.12</td><td></td></tr>
+<tr><td>spawn 16,000</td><td></td><td>0.42</td><td></td></tr>
+</tbody>
+</table>
+<p>Before, every row grew quadratically or worse (fan: 8 to 63 s from 1,000 to 2,000 tasks); larger base runs were not made.
+After, the cost per await is flat, about 18 µs on the Debug VM.</p>
+<p>Each step along the way, on the same programs (CPU seconds):</p>
+<table>
+<thead>
+<tr><th></th><th>seq 16,000</th><th>seq 100,000</th><th>seq 200,000</th><th>fan 8,000</th><th>spawn 16,000</th></tr>
+</thead>
+<tbody>
+<tr><td>base</td><td>59.58</td><td>traps</td><td>traps</td><td></td><td></td></tr>
+<tr><td>passes indexed, roots built only to collect, no per-fiber reserve</td><td>0.40</td><td>traps</td><td>traps</td><td>0.33</td><td>0.57</td></tr>
+<tr><td>store ids reclaimed</td><td>0.36</td><td>2.53</td><td>6.66</td><td></td><td></td></tr>
+<tr><td>root sets read only the fibers that hold a root</td><td>0.35</td><td>1.82</td><td>3.62</td><td>0.36</td><td>0.42</td></tr>
+</tbody>
+</table>
+<p>(The last two steps were measured while other builds ran; the final row is the table above.)</p>
+<p>Peak memory grows about 0.7 KB per stopped fiber: the table keeps each fiber's status, result and exception records for a join (VM-FIBER-012(4)).
+The WebAssembly VM (the release bundle, under Node) runs seq 100,000 in 1.64 s wall time, with the same output.</p>
+</section>
+<section id="6W4PC2X8SD" data-kind="section">
+<h2>6. Tests</h2>
+<table>
+<thead>
+<tr><th>Test</th><th>What it shows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/tests/native/store_reclamation_tests.cpp</code> (8)</td><td>reuse only after reclamation, lowest first; slot- and fiber-held ids kept; parent chains, conventional and relocating; a stale and pinned handle fails after its store id and slot are reused; live stores never reclaimed; exhausted <code>ENTER_STORE</code> and both spawns collect and reuse; the unmatched exit</td></tr>
+<tr><td><code>vm/tests/native/scheduler_index_tests.cpp</code> (4)</td><td>port wake order equals the table walk; the index forgets stopped fibers (5,000 children, a bounded index); index and table root sets are equal; no root set is built below the collection threshold, one per collection above it</td></tr>
+<tr><td><code>vm/tests/portable/async_scaling_tests.cpp</code> (4, native and WebAssembly)</td><td>100,000 spawns and joins; 200,000 store entries without allocating; a stale handle through 100,000 reuses; a live store kept while 100,000 come and go</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/AsyncScalingTests.cs</code> (3)</td><td>100,000 sequential awaits; 70 batches of 1,000 started tasks; 70,000 tasks building objects, seven kept and printed</td></tr>
+<tr><td><code>scheduler_tests::exhausted ENTER_STORE traps…</code></td><td>now exhausts the ids with live stores, since exited ones are reclaimed</td></tr>
+</tbody>
+</table>
+</section>
+<section id="8SZBZPAGEM" data-kind="section">
+<h2>7. For the integrator</h2>
+<ul>
+<li>Every edit to a shared file is one arm, one token or one call; the list is in the branch report.</li>
+<li><code>vm/CMakeLists.txt</code> gains three test sources.</li>
+<li>The generator also rewrote the conformance rows of VM-VALUES, VM-PORTS and VM-RELOC, which the new tests cite.</li>
+</ul>
+</section>
+</article>

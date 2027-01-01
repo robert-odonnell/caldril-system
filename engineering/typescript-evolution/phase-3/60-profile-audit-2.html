@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the second profile audit (wave 20)</title>
+<article id="GCQG60S12K" data-kind="log">
+<h1>Phase 3: the second profile audit (wave 20)</h1>
+<p>History: the design note of wave 20. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>A second audit of the TypeScript profile (<a href="03-profile.html">03-profile.html</a>) against the compiler that implements it (<code>Caldril.TypeScript.Frontend</code>, <code>Caldril.TypeScript.Runtime</code>), before <code>ts-phase3</code> merges into <code>main</code>.
+It repeats the method of the first audit (<a href="46-profile-audit.html">46-profile-audit.html</a>), after waves 14 to 19 (notes 47 to 58), on the base <code>2db40232</code>.
+The standard is the owner's: no hidden rules, a diagnostic that says what triggered it and cites the right rule, "yet" for a gap and the rule's name for a permanent refusal (14, items 73 to 75).</p>
+<p>Section 6 holds what a fix stream needs first: two miscompiles, one compiler crash and one silently dropped failure.</p>
+<section id="ZNCEFA17WK" data-kind="section">
+<h2>1. What was done</h2>
+<ul>
+<li><strong>Method.</strong>
+Every string a diagnostic is built from was read: 957 message lines in <code>Lowering/</code>, 190 in <code>Projects/</code>, 84 in <code>Ast/</code>, <code>Syntax/</code> and <code>Binding/</code>, and 47 in <code>Caldril.TypeScript.Runtime</code>.
+<code>Checking/</code> is the ported checker, whose diagnostics are TypeScript's own.
+224 of the lines cite the profile, a note, a record or a spec rule.
+The library declarations (<code>Library/lib.profile.d.ts</code>, 568 lines) were read whole, because they decide which names are TypeScript's own "not declared" errors.
+The profile was read whole, and each of its "not yet" statements and each entry of section 12 was matched to its diagnostic.</li>
+<li><strong>Probes.</strong>
+439 programs were compiled with the packaged toolchain (<code>bin/caldril-compile compile</code>) and run on the native VM (<code>caldril-run</code>): 433 single files and 6 projects of 2 to 4 files.
+Each program that compiled was also run under Node 24.22.3, and every difference was read against the profile.
+A difference the profile states (one absent value, code-point strings, <code>-0</code>, traps for bad indices, bound methods, task order) is not a finding.
+The harness rewrote <code>console.log(a, b)</code> to <code>console.log("", a, b)</code> so that section 6's first-argument rule did not interfere.</li>
+<li><strong>Limits kept.</strong>
+No compiler behaviour changed.
+Twelve diagnostic strings changed in their citation only.
+The stale comments of <code>lib.profile.d.ts</code> (section 6, item 12) were left, since the file is compiled into the toolchain.</li>
+</ul>
+<p>Counts: 12 diagnostic strings and 3 places in the profile with a corrected citation; 19 rules written beside the rules they belong to and 12 cases added to section 12 (4 new entries, 8 added to existing ones); 7 pieces of stale, contradictory or misplaced text fixed, 2 of them section 12 entries narrowed, and no entry removed; no diagnostic framed by what Node does; 2 miscompiles, 1 compiler crash and 9 disagreements reported and left as they are; 5 questions for the owner.</p>
+</section>
+<section id="8MEVS6ZYXN" data-kind="section">
+<h2>2. Citations</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What was wrong</th><th>Fix</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowerer.Shapes.cs:353</code>, <code>Lowerer.Projects.cs:35</code>, <code>ProjectDeclarations.cs:593</code>, <code>ProjectImports.cs:153</code>, and <code>Caldril.Backend/Emission/ModuleEmitter.Shapes.cs:271</code></td><td>"(profile section 8.7)": no document is named</td><td>"03-profile.html section 8.7"</td></tr>
+<tr><td><code>Lowerer.Library.cs:662</code>, <code>sort</code> without a comparator</td><td>Cited "section 6, Array element text", which is <code>join</code>'s rule. The <code>sort</code> rule is its own item under "Arrays"</td><td>"03-profile.html section 6, Arrays"</td></tr>
+<tr><td><code>ProfileCheck.Surface.cs:180</code> (the enum reverse map) and <code>ProfileCheck.Assignability.cs:49</code> (a number as an enum)</td><td>"(14, item 57)": "14" names no document outside the notes</td><td>"14-owner-decisions-2026-11-26.html, item 57"</td></tr>
+<tr><td><code>Lowerer.ClassMembers.cs:36</code> (generators) and <code>Lowerer.Arrays.cs:928</code> (<code>for await…of</code>)</td><td>"(03-profile.html section 2, Q4)": Q4 is in section 7, and the rule's row is in section 10</td><td>"03-profile.html section 10; section 7, Q4"</td></tr>
+<tr><td><code>Lowerer.Exceptions.cs:328</code> and <code>:368</code> (what is thrown)</td><td>"(03-profile.html P-3)": no section</td><td>"03-profile.html section 7, P-3", as <code>Lowerer.Exceptions.cs:439</code> already says</td></tr>
+<tr><td>Profile section 2, the enum row (twice) and section 3, "A <code>number</code> where a numeric enum is expected"</td><td>Cited section 8 (modules). Enums are section 9</td><td>Section 9</td></tr>
+</tbody>
+</table>
+<p>Three test expectations changed with them: <code>EnumsStaticsAccessorsTests.cs:355</code>, <code>ProfileAuditTests.cs:8</code> and <code>GenericArrayMethodTests.cs:276</code> (its two <code>sort</code> cases now expect "section 6, Arrays"; its <code>join</code> cases still expect "Array element text").</p>
+<p>Every other citation was opened and stands: 03-profile.html sections 2, 2.1, 3, 3.1, 4, 5, 6 (with "Arrays", "Array element text" and "console"), 7 (Q4, P-3), 8, 8.2, 8.3, 8.4, 8.7, 9, 10 (with "Iterators", "Index signatures" and "Function values"), 11 and 12; R1, R3, R4, R5, R6 and R8, and function-type variance; 27-modules.html sections 10 and 15; 34-runtime-library-in-typescript.html section 7; VM-LOAD-018(5).</p>
+</section>
+<section id="CD3NSGCV9G" data-kind="section">
+<h2>3. Refusals and behaviours with no written rule</h2>
+<p>Written beside the rules they belong to, as the code has them:</p>
+<table>
+<thead>
+<tr><th>Where in the profile</th><th>The rule written</th></tr>
+</thead>
+<tbody>
+<tr><td>Section 2, keyed access</td><td>A computed key in a destructuring pattern is refused</td></tr>
+<tr><td>Section 3, readonly views</td><td>Item 75's rule also covers a nullable number (<code>readonly (number | undefined)[]</code>) and a tuple position</td></tr>
+<tr><td>Section 3, readonly views</td><td><code>Circle[]</code> as <code>readonly Shape[]</code> is not built yet ("refused for now"). The row had lost the statement the first audit checked</td></tr>
+<tr><td>Section 4, a literal implementing a method</td><td>Method syntax never supplies a function-typed property</td></tr>
+<tr><td>Section 4 (new row)</td><td>A member's value in a fresh literal is stored under its member type's rules. The compiler does not check this: section 6, item 1</td></tr>
+<tr><td>Section 4, array patterns</td><td>A position the array lacks traps, unless its binding has a default</td></tr>
+<tr><td>Section 4, defaults</td><td>A default applies for an explicit <code>null</code>, whatever the source. The compiler does not, for a literal source: section 6, item 2</td></tr>
+<tr><td>Section 5, Conditions</td><td>Any expression of a nullable object type is a condition (a call's result). An operand of <code>&amp;&amp;</code> or <code>||</code> is not</td></tr>
+<tr><td>Section 5, Absence</td><td>The checker narrows <code>typeof x === "object"</code> as TypeScript does, and the absent value's <code>typeof</code> is <code>"undefined"</code>: an absent value traps <code>NullDeref</code> at its first read as a present one</td></tr>
+<tr><td>Section 5, Collections</td><td>An index is an integer from zero to the length minus one. Any other read or write traps, and <code>xs[xs.length] = v</code> does not append</td></tr>
+<tr><td>Section 5, Async</td><td>An error thrown in a task nobody awaits is dropped: the lowering half of the task-fault rule is not built</td></tr>
+<tr><td>Section 6</td><td><code>Extract</code> and <code>Exclude</code>; <code>Number</code>'s constants, <code>Number.isSafeInteger</code> and the global <code>isNaN</code> and <code>isFinite</code>; <code>String.fromCodePoint</code> and its <code>RangeError</code>; the <code>Promise</code> members that are not declared</td></tr>
+<tr><td>Section 10 (new row)</td><td>An error's cause (item 79). It was written only in section 8.7, among the rules for other projects</td></tr>
+<tr><td>Section 11, structural constraints</td><td>A string or an array supplies no slots for <code>T extends { length: number }</code></td></tr>
+<tr><td>Section 11, a type parameter at its constraint</td><td>Used as a value of its constraint's type, it is not converted yet</td></tr>
+<tr><td>Section 11, unions of object types</td><td>A method is called on the unnarrowed union only when every member is a class</td></tr>
+</tbody>
+</table>
+<p>Added to <strong>section 12</strong>:</p>
+<ul>
+<li>a value of a type parameter used as its constraint's type (<code>S extends string</code> returned as a <code>string</code>);</li>
+<li>a constructor type (<code>new () =&gt; T</code>);</li>
+<li>a class expression bound by <code>const</code> or passed as an argument meets section 9's rule first;</li>
+<li>in an array destructuring assignment, a target that is a member of an interface or a type literal, and a default;</li>
+<li>a default for a nested pattern; an array pattern over a string;</li>
+<li>a named function expression in generic code;</li>
+<li>a method called on a union with an interface or type literal member;</li>
+<li>a number's method through an optional chain (<code>n?.toFixed(1)</code>);</li>
+<li><code>JSON</code>, with a pointer to section 5;</li>
+<li><code>filter</code> with a type predicate, which does not narrow;</li>
+<li><code>then</code>, <code>catch</code>, <code>finally</code>, <code>Promise.race</code>, <code>allSettled</code>, <code>any</code> and <code>reject</code>;</li>
+<li>a new group, "Tasks": an error in a task nobody awaits does not fail the run.
+It is the one entry that is not a compile-time refusal, and the section's first paragraph now says so.</li>
+</ul>
+<p>How far section 12 was checked: 36 of its 46 entries were confirmed by a program, wholly or in part, each with the outcome the section describes.
+No entry was found built, so none was removed.
+Taken from the diagnostics' text, with no program that reaches them: <code>unique symbol</code>; a narrowing with no representation; an override with no bridge, a generic override's exact types and a <code>readonly</code> override field of another representation; <code>super</code> in a static member (the built case alone was run) and <code>super.m</code> read as a value; <code>infer</code> with a conditional constraint (no program reached the refusal; the parenthesized form runs); a <code>Map</code> entry pattern with a rest element or a default; the sources <code>Set</code> and <code>Array.from</code> do not take; a callback with no conversion; <code>Promise.resolve</code> and <code>Promise.all</code> with a type the profile cannot represent; <code>Math.sumPrecise</code>.</p>
+</section>
+<section id="V63YYV899Q" data-kind="section">
+<h2>4. Stale, contradictory and misplaced text</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What was wrong</th><th>Fix</th></tr>
+</thead>
+<tbody>
+<tr><td>Header</td><td>"every open question in section 7 is now settled"</td><td>"is settled"</td></tr>
+<tr><td>Section 7, Q6</td><td>Named <code>JSON.parse</code> as the example of a catchable failure. <code>JSON</code> is not built</td><td>The examples are <code>repeat</code> and a fold of an empty array</td></tr>
+<tr><td>Section 11, unions of object types</td><td>"A member read on the unnarrowed union reads the member each union member declares". A method call on <code>Circle | Shape</code> is refused</td><td>Qualified, with a pointer to section 12</td></tr>
+<tr><td>Section 12, <code>super</code> in a static member</td><td>Said it needs a base that is "a non-generic class of the program". <code>class D extends G&lt;number&gt;</code> with <code>super.make()</code> in a static method compiles and runs</td><td>Narrowed</td></tr>
+<tr><td>Section 12, <code>infer U extends C</code></td><td>A parenthesized conditional constraint compiles and runs</td><td>The entry says so</td></tr>
+<tr><td>Section 12, first paragraph</td><td>"refused at compile time … never compiled as something else", which the new "Tasks" entry is not</td><td>The exception is stated</td></tr>
+<tr><td>Items 77 and 78</td><td>Their rules were written in sections 3 and 11 with no citation, and item 78's "whether or not it declares <code>implements</code>" was missing</td><td>Cited; the clause is written</td></tr>
+</tbody>
+</table>
+<p>Items 74 to 79, each where it belongs: 74 in section 10, "Function values"; 75 in section 3 (the row and the paragraph); 76 in section 11, "Finite polymorphic recursion"; 77 in section 3, "Generic code builds…"; 78 in section 11, "Generic interfaces and aliases"; 79 in section 10, "An error's cause", and in section 8.7 for what crosses projects.</p>
+<p>Checked and left: every "not yet", "for now" and "currently" statement of sections 2.1, 3.1, 4, 8.6, 8.7, 9, 10 and 11 still has its refusal.
+No diagnostic describes what Node does.
+The contrasts with JavaScript that remain state the profile's rule first.</p>
+</section>
+<section id="9FJ9WFNF2H" data-kind="section">
+<h2>5. What the probes confirmed</h2>
+<p>Nothing in these areas differed from the profile: number text and parsing (<code>toFixed</code>, <code>toPrecision</code>, radix text, <code>Number</code>, <code>parseInt</code>, <code>parseFloat</code>), integer and bitwise arithmetic past 2³¹, code-point strings, evaluation order (arguments, property initializers, compound and logical assignment, optional chains, defaults, constructors), closures and shared bindings, <code>switch</code>, labels, <code>try</code>/<code>finally</code>, thrown objects, <code>Error.cause</code>, accessors and statics, enums, <code>Map</code> and <code>Set</code> (live iteration, <code>NaN</code>, mixed keys), views and identity, keyed access, <code>never</code>, compound carriers, finite polymorphic recursion, a generic class instance as an interface, module initialization order, live bindings and re-exports.</p>
+</section>
+<section id="Q9K9HMN3TH" data-kind="section">
+<h2>6. Left for a fix stream</h2>
+<p>Each has its program.
+Output is caldril-run's; "expected" is the profile's rule.</p>
+<section id="ZVJ8KCRYE6" data-kind="section">
+<h3>Miscompiles</h3>
+<p><strong>1. A fresh object literal's member values are neither checked nor converted.</strong>
+<code>CheckRepresentable</code> (<code>CheckerTypes.Expressions.cs:679</code>) is called for an initializer, an assignment, an argument, a return and a field, and never for a literal's property.
+<code>Lowerer.Shapes.Literals.cs:137</code> then stores the value with <code>ToCarrier(ToStatic(…))</code>, which converts nothing.
+A value that needs a refusal or a view compiles, and the VM traps where the member is first used.</p>
+<pre><code data-lang="ts">const f = (x: number | string): boolean =&gt; typeof x === "number";
+const o: { p: (x: number) =&gt; boolean } = { p: f };
+console.log(o.p(1));</code></pre>
+<p>Expected: the refusal of section 10, "Function values" (14, item 74), which <code>const g: (x: number) =&gt; boolean = f</code> gets.
+Got: <code>trap TypeMismatch: object is not assignable to 'fn(f64) -&gt; bool'</code>. The same hole, each confirmed by a program:</p>
+<table>
+<thead>
+<tr><th>The member's value</th><th>Expected</th><th>Got</th></tr>
+</thead>
+<tbody>
+<tr><td>A function over a wider parameter or with a narrower result (<code>{ f: g }</code> for <code>f: () =&gt; number | undefined</code>)</td><td>Refused (item 74)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>A generic function for a fixed signature (<code>{ f: id }</code> for <code>f: (x: number) =&gt; number</code>)</td><td>Refused (section 3.1)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>A bound method, an async function of another promise type</td><td>Refused (section 10)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>A <code>[number, number]</code> for <code>readonly [number, number | string]</code>, or for <code>readonly [number, number | undefined]</code>; a <code>[B, B]</code> for <code>readonly [A, A]</code></td><td>Refused (item 75; section 3)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>A <code>P[]</code> for <code>Named[]</code> or <code>readonly Named[]</code>, where the class <code>P</code> has <code>Named</code>'s members</td><td>Refused (section 3)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td><code>new Box(5)</code> for a member of type <code>Getter&lt;number&gt;</code> (a generic class instance as an interface)</td><td>Built: it works in a variable, an argument, an array literal and a field (item 78)</td><td><code>TypeMismatch</code></td></tr>
+</tbody>
+</table>
+<p>It is reached through every place a literal is written: a declaration, a return, an argument (<code>use({ p: f })</code>, <code>hs.push({ p: f })</code>), a default parameter, an array of literals, a member of a union, a nested literal, a class field, a generic interface (<code>Holder&lt;Narrow&gt;</code>).
+Recommendation: check each property initializer against its member's type with <code>CheckRepresentable</code>, and lower it with the conversion a variable of that type gets (<code>Coerce</code>), so that the six rows become five refusals and one working view.</p>
+<p><strong>2. A default in an array pattern is not applied when the source is an array literal.</strong>
+<code>BindPieces</code> (<code>Lowerer.Arrays.cs:644</code> to <code>668</code>) binds a literal's element directly when the literal has one at that position (line 662) and uses the default only when the literal is shorter (line 663).</p>
+<pre><code data-lang="ts">const [p = 1, q = 2] = [undefined as number | undefined, 5 as number | undefined];
+console.log(p, q);</code></pre>
+<p>Expected <code>1 5</code> (section 4: a default applies when the value is absent).
+Got <code>trap NullDeref: null is not assignable to 'number'</code>. Also with a string, an object, a nested pattern (<code>const [[a = 1, b = 2], c = 3] = [[u, 9], u]</code>) and before a rest element.
+A source in a variable, a tuple, a call's result or a parameter is right.
+Recommendation: test the element for absence as line 708 does for other sources.</p>
+</section>
+<section id="WWJ9Q9PHKN" data-kind="section">
+<h3>A compiler crash</h3>
+<p><strong>3. A default in an object pattern over a member of type <code>number | null</code>.</strong></p>
+<pre><code data-lang="ts">const o: { a: number | null } = { a: null };
+const { a = 7 } = o;
+console.log(a);</code></pre>
+<p><code>caldril-compile</code> ends with an unhandled exception: "Function 0 ('main') MOV cannot move Reference into F64 storage". The assembler's check stops the module, so nothing wrong is run.
+TypeScript types <code>a</code> as <code>number | null</code> (a default removes only <code>undefined</code>), and <code>Lowerer.Shapes.Destructuring.cs:83</code> to <code>91</code> joins the default <code>7</code>, a number, with the binding's nullable carrier through <code>ToStatic</code>, which does not box it.
+The same happens with <code>{ a?: number | null }</code>, with a renamed binding, and in a <code>for…of</code> head.
+A <code>string | null</code> member is right (<code>x</code>, by item 15).
+Recommendation: convert the default with <code>Coerce</code>.</p>
+</section>
+<section id="NSNXAW6AH3" data-kind="section">
+<h3>Disagreements</h3>
+<p><strong>4. An error thrown in a task nobody awaits is dropped, and the run exits 0.</strong></p>
+<pre><code data-lang="ts">async function bad(): Promise&lt;void&gt; { console.log("bad runs"); throw new Error("lost"); }
+bad(); console.log("after");</code></pre>
+<p>Prints <code>after</code>, <code>bad runs</code>, and exits 0 with nothing on standard error.
+So does <code>async function main() { await bad(); } main();</code>: the usual way to write a program.
+A trap in the task (an out-of-bounds read) does end the run.
+The owner decided the opposite (14, items 2 and 27), and the notes on building it record that the lowering half is not built ("an error a TypeScript task throws, and nobody awaits, is still a flag nobody reads").
+The profile did not say so until this audit.
+It is the one place where the branch drops a failure silently, against the safe-by-default rule.
+Recommendation: build the record's section 2 (the worker without a catch, and <code>fiber_await</code>) before the merge into <code>main</code>.</p>
+<p><strong>5. <code>typeof x === "object"</code> on a nullable value.</strong>
+The checker narrows as TypeScript does (<code>null</code> is an object); the run-time <code>typeof</code> of the absent value is <code>"undefined"</code> (14, item 5).</p>
+<pre><code data-lang="ts">function f(x: string | null): number { if (typeof x === "object") return -1; return x.length; }
+console.log(f(null));</code></pre>
+<p>Got <code>trap NullDeref: null is not assignable to 'string'</code>, where TypeScript's reading returns <code>-1</code>.
+The read is checked, so no value is misread, and section 5 now states it.
+A correct TypeScript program still traps.
+See question 1.</p>
+<p><strong>6. Item 74's rule says "yet" in seven places.</strong>
+The refusal at an initializer, an argument, a return and an assignment names the rule and suggests <code>(x) =&gt; f(x)</code> (<code>CheckerTypes.Expressions.cs:698</code>).
+The same conversion elsewhere gets a gap's wording:</p>
+<table>
+<thead>
+<tr><th>Reached by</th><th>Diagnostic</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td><code>maybe ?? f</code>, <code>o.p ??= f</code>, <code>static p: Narrow = f</code>, <code>const { p = f } = src</code></td><td>"does not support converting a function value to a function type with other parameter or result types yet"</td><td><code>Lowerer.Unions.cs:184</code></td></tr>
+<tr><td><code>fs.push(f)</code>, <code>m.set("a", f)</code>, <code>s.add(f)</code>, <code>new Map([["a", f]])</code>, a dictionary literal</td><td>"does not support converting a value of type '(Object) =&gt; boolean' to type '(number) =&gt; boolean' yet", with the carriers' names, not the program's types</td><td><code>Lowerer.Library.cs:766</code></td></tr>
+<tr><td><code>f as Narrow</code></td><td>"does not support 'as' from … yet"</td><td><code>Lowerer.Unions.cs:369</code></td></tr>
+<tr><td><code>{ ...src, n: 1 }</code></td><td>"does not support spreading the member 'p' … yet"</td><td><code>Lowerer.Shapes.Literals.cs:280</code></td></tr>
+<tr><td>A class instance's readonly function field through a view</td><td>"does not support viewing the readonly member 'cb' … yet"</td><td><code>ShapeRules.cs:95</code></td></tr>
+<tr><td><code>Promise.resolve(f)</code> as <code>Promise&lt;Narrow&gt;</code></td><td>"does not support converting a value of type 'Promise&lt;…&gt;' … yet"</td><td><code>CheckerTypes.Expressions.cs:702</code></td></tr>
+<tr><td><code>c ? f : g</code></td><td>"have no common representation here: the new TypeScript compiler does not convert both"</td><td><code>CheckerTypes.Joins.cs:75</code></td></tr>
+</tbody>
+</table>
+<p>Recommendation: report all seven through <code>FunctionConversionRefusal</code>'s text.</p>
+<p><strong>7. Item 75's rule has two diagnostics that disagree.</strong>
+At a variable or an argument, <code>number[]</code> as <code>readonly (number | undefined)[]</code> reads "cannot be viewed as … the VM array keeps its element type" (<code>CheckerTypes.Expressions.cs:689</code>).
+In a literal's member it reads "is not viewed as … yet" (<code>CheckerTypes.Shapes.cs:426</code>).
+Neither is item 75's text, because <code>PrimitiveUnionCopy</code> (<code>CheckerTypes.Expressions.cs:705</code>) does not count a nullable primitive.
+<code>B[]</code> as <code>readonly A[]</code>, which the profile refuses "for now", gets the same two texts, one with "yet" and one without.
+A tuple (<code>[number, number]</code> as <code>readonly [number, number | string]</code>) and a fresh literal (<code>const fs: Narrow[] = [f]</code>) are told to "copy the elements into a new array, for example '[...values]'", which fits neither.
+Recommendation: one function that decides between item 75's permanent text (the element's representation changes) and the profile's "yet" (a reference viewed as a base or an interface), used by both sites.</p>
+<p><strong>8. "yet" on a permanent rule, and a rule's name on a gap.</strong></p>
+<ul>
+<li><code>console.log</code> with a first argument that is a computed string: "does not support console.log with several arguments … yet" (<code>Lowerer.Printing.cs:35</code>).
+Section 6's rule is permanent.</li>
+<li><code>s += v</code> with a union: "Joining a string and a value of type 'string | number' with '+=' is not supported" (<code>ProfileCheck.cs:148</code>).
+Sections 5 and 12 call it not built yet.
+The absent value's case, one line above, says "yet".</li>
+<li>Generators: "is not in the profile: … deferred" (<code>Lowerer.ClassMembers.cs:36</code>) beside "are not in the profile yet" (<code>Lowerer.Functions.cs:116</code>, <code>Lowerer.Expressions.cs:152</code>).
+<code>for await…of</code>: "is not in the profile" (<code>Lowerer.Arrays.cs:928</code>) beside "is not in the profile yet" (<code>Lowerer.ForOfTargets.cs:21</code>).
+Q4 defers them, so "yet" is right.</li>
+<li>A derived constructor without <code>super(...)</code> first: "… as their first statement in this compiler" (<code>Lowerer.Classes.cs:319</code>, <code>Lowerer.GenericBases.cs:333</code>, <code>Lowerer.Projects.cs:247</code>).
+Section 10's rule is the profile's, and the message cites nothing.</li>
+</ul>
+<p><strong>9. Diagnostics that do not say what triggered them.</strong></p>
+<ul>
+<li>"does not support properties of a value of type 'A | B' yet" for a write through a union (<code>u.x = 9</code>), and "… of type '{ p: number; q: number; }'" for <code>[o.p, o.q] = [o.q, o.p]</code> (<code>Lowerer.Generics.cs:708</code>, <code>Lowerer.Expressions.cs:814</code>).</li>
+<li>"does not support a variable of type '?' yet" for a default on a nested pattern (<code>Lowerer.Shapes.Destructuring.cs:123</code>).</li>
+<li>"does not support converting a value of type 'Object | null' to type 'number' yet" for <code>[a = 7, b] = xs</code> (<code>Lowerer.Library.cs:766</code>).</li>
+<li>"does not support this parameter (a parameter needs a name and a number, boolean, string or class annotation) yet" for a parameter of a constructor type (<code>Lowerer.Functions.cs:79</code>).
+The parenthesis is from the first slice.</li>
+<li>"A condition must be of type 'boolean', not 'boolean | null'" for <code>while (o &amp;&amp; c &lt; 3)</code>: the operand <code>o</code> is the cause (<code>ProfileCheck.cs:64</code>).</li>
+<li>"For the value 'n', The new TypeScript compiler does not support viewing the readonly member 'v' …" (<code>CheckerTypes.Shapes.cs:463</code> with <code>ShapeRules.cs:95</code>).</li>
+</ul>
+<p><strong>10. <code>filter</code> with a type predicate does not narrow.</strong>
+<code>xs.filter((x): x is number =&gt; x !== undefined)</code> is a <code>(number | undefined)[]</code>: <code>lib.profile.d.ts:184</code> and <code>:222</code> declare only the <code>boolean</code> predicate.
+The program then fails with TypeScript's own errors, far from the cause.
+Section 12 now lists it.
+Recommendation: declare the overload, and lower it as a fresh array at the narrowed element type.</p>
+<p><strong>11. A value of a type parameter is not converted to its constraint's type.</strong>
+<code>function f&lt;S extends string&gt;(s: S): string { return s; }</code> gets "does not support converting a value of type 'S' to type 'string' yet". It is the first cause of two of the five corpus programs that do not pass (<code>approval-workflow</code>, <code>fp-toolkit</code>; note 58).
+Section 12 now lists it.</p>
+<p><strong>12. Stale comments in <code>lib.profile.d.ts</code>.</strong>
+Lines 99 to 100 say lowering supports one argument to <code>console.log</code>; line 179 says <code>join</code> takes numbers, strings and booleans; lines 203 to 204 say <code>sort()</code> without a comparator orders numbers and booleans by their text, which wave 14 removed.
+Section 6 has the rules.</p>
+</section>
+</section>
+<section id="DH00F37KRP" data-kind="section">
+<h2>7. Questions for the owner</h2>
+<ol>
+<li><strong><code>typeof x === "object"</code> on a value that may be absent</strong> (item 5 of this note's section 6).
+Recommendation: refuse it in the profile check, with the fix-it <code>x !== null</code>: <code>typeof null === "object"</code> is the JavaScript quirk item 5 removed, and a refusal is visible where the trap is not.
+The alternative, teaching the ported checker the profile's <code>typeof</code>, changes upstream's narrowing, which item 12 keeps exact.</li>
+<li><strong>Does the unbuilt lowering half of the task-fault rule block the merge into <code>main</code>?</strong>
+Recommendation: yes.
+The decision is made (items 2 and 27), and until it is built a program whose <code>main()</code> rejects reports success.</li>
+<li><strong><code>Circle[]</code> as <code>readonly Shape[]</code>: still "for now", or permanent like item 75?</strong>
+Recommendation: keep it "not yet". Both views hold references, so a view is sound; only the VM array's element type stands in the way, and lifting it needs a record.
+The two diagnostics should then both say "yet".</li>
+<li><strong><code>console.error</code>: a gap or a refusal?</strong>
+The diagnostic says "does not support … yet"; section 6 says it "is refused" because the console capability has standard output only.
+Recommendation: a gap.
+A standard-error path is additive, and the profile should say "not built yet".</li>
+<li><strong><code>xs[xs.length] = v</code> traps.</strong>
+It is now written (section 5, "Collections"), and follows from dense arrays and item 18's "append with <code>push</code>". Recommendation: keep it.</li>
+</ol>
+</section>
+<section id="XXYREB3VY7" data-kind="section">
+<h2>8. Verification</h2>
+<ul>
+<li><code>rl run compiler.build</code>, <code>rl run vm.build --target caldril-run</code>, <code>rl run package.build</code> and <code>rl run wasm.build</code>: all exit 0, before the probes and again after the citation changes.
+<code>rl run vm.build --target caldril-trace</code> builds the tool <code>InstructionBudgetTests</code> runs.</li>
+<li><code>RILL_TS_STD_DIR=&lt;worktree&gt;/bin/wasm/std dotnet test compiler/tests/Caldril.TypeScript.Frontend.Tests --no-build</code>: 1823 of 1823 pass.
+The suite includes the program corpus (180 programs).</li>
+<li><code>rl run docs.check</code> and <code>rl run conformance.check</code>: pass.</li>
+</ul>
+</section>
+<section id="M81TVZ89AK" data-kind="section">
+<h2>Integrator's note (merge into ts-phase3)</h2>
+<p>The audit ran at <code>2db40232</code>.
+It merged after wave 19's <code>generic-functions</code> (<code>b8960f84</code>), which had already built three things the audit records as not built:</p>
+<ul>
+<li>finding 11, a type parameter used as a value of its constraint's type;</li>
+<li>the two section 12 lines it added: a function declared in a block of generic code, and a named function expression there.</li>
+</ul>
+<p>All three were taken out of section 12 at merge, and a probe confirmed each at the merged head.
+Section 11's row on a type parameter at its constraint keeps <code>generic-functions</code>' wording.
+The other findings stand, and the wave 20 fix streams take them.</p>
+</section>
+<section id="NPJ6BYZS47" data-kind="section">
+<h2>Fixes (wave 20)</h2>
+<section id="4GHRM7RS1C" data-kind="section">
+<h3>Fresh literal members (finding 1)</h3>
+<p>The checker asks for the shape that lowering will construct, including the selected member of a union.
+It passes each explicit data property's value and destination slot to <code>CheckRepresentable</code>, the check used by a typed variable initializer.
+Shorthand properties and computed literal keys go through the same check.
+Lowering calls the variable store's <code>Coerce</code> before packing the value into the field.
+This also covers explicit properties beside a spread.
+A tagged spread checks and converts each override for each possible arm.</p>
+<p><code>ProfileAuditFixTests.LiteralMember</code> covers ten positions for each row below.
+The positions are a declaration, return, argument, <code>push</code>, default parameter, array element, union member, nested literal, class field and generic interface.
+Every refusal is checked for the applicable rule.
+The successful cases call the stored interface method on the native VM.</p>
+<table>
+<thead>
+<tr><th>Source value and destination</th><th align="right">Positions</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Wider function parameter, narrower function result, bound method, async function with a different promise result</td><td align="right">4 × 10</td><td>40 function-value refusals, section 10</td></tr>
+<tr><td>Generic function at a fixed signature</td><td align="right">1 × 10</td><td>10 refusals naming section 3.1</td></tr>
+<tr><td>Number pair at a readonly tuple with a primitive union or nullable number</td><td align="right">2 × 10</td><td>20 element-representation refusals, item 75</td></tr>
+<tr><td>Derived-class pair at a readonly base-class pair</td><td align="right">1 × 10</td><td>10 refusals identifying the VM array's fixed element type</td></tr>
+<tr><td>Class array at a mutable or readonly interface array</td><td align="right">2 × 10</td><td>20 element-type refusals, section 3</td></tr>
+<tr><td>Generic class instance at an interface, without an implements clause</td><td align="right">1 × 10</td><td>All 10 print <code>5</code>, matching Node 24.22.3</td></tr>
+</tbody>
+</table>
+</section>
+<section id="R6PDX4HV1P" data-kind="section">
+<h3>Destructuring defaults (findings 2 and 3)</h3>
+<p>Literal and indexed sources share the same element selection.
+The indexed path also tests the bounds before loading the element.
+The source is evaluated once, and an absent element evaluates the fallback in the binding's type.
+The tests include strings, objects, nested bindings, a trailing rest and observable evaluation order.
+A literal destructuring assignment with a nullable destination also applies its default.
+In object patterns, converting the fallback to the binding's exact representation boxes a number when the binding retains <code>null</code>.
+Required, optional, renamed and loop-head members exercise that path.
+An explicit <code>null</code> selects the default under item 15.</p>
+</section>
+<section id="5H9AVZADTC" data-kind="section">
+<h3>Predicate filters and nullable typeof (findings 10 and 5)</h3>
+<p>Both array declarations have the narrowing overload.
+Its callback can take the element, index and receiver, preserving the existing contextual type of three-argument callbacks.
+The runtime helper allocates the result at the resolved element type and converts the saved element after a successful predicate.
+Generic element types use their runtime type witnesses.
+The profile's exact-test rule applies when filtering an array of <code>unknown</code>.</p>
+<p>The profile check consults the flow type before erasing the distinction between TypeScript's <code>null</code> and <code>undefined</code>.
+The absence rule refuses either strict comparison with the <code>"object"</code> literal when the operand may be null.
+A previous null check admits the test on the present branch.
+Section 5 records the diagnostic and fix-it.</p>
+</section>
+<section id="4N5HM16RF9" data-kind="section">
+<h3>Guard on native runs</h3>
+<p>The test harness checks VM stderr immediately after collecting the process result, before a caller can inspect partial stdout or record a corpus failure.
+An unexpected <code>TypeMismatch</code> or <code>NullDeref</code> fails the test.
+Each deliberate trap test supplies its expected code on that individual invocation and still checks its original output and diagnostic.
+The guard covers source, project, direct IR, trace and corpus runs.</p>
+</section>
+<section id="KY3CGH759F" data-kind="section">
+<h3>Verification</h3>
+<table>
+<thead>
+<tr><th>Measurement</th><th>Wave 20 result</th></tr>
+</thead>
+<tbody>
+<tr><td>Literal matrix</td><td>110/110, with 100 compile-time refusals, 10 matching Node outputs and zero traps</td></tr>
+<tr><td>Full TypeScript suite</td><td>1972/1972, with 0 skipped. The 1791 non-corpus cases also passed separately</td></tr>
+<tr><td>Corpus recording</td><td>181/181 test cases. 178/180 programs pass before and after. Both remaining programs fail during compilation. The regenerated first-cause list is byte-identical to the base</td></tr>
+<tr><td>Compiler build</td><td>0 warnings, 0 errors</td></tr>
+<tr><td>Caldril compiler, RMOD fragment and Index suites</td><td>2334/2334, 362/362 and 58/58</td></tr>
+<tr><td>Native VM tests and WASM portable tests</td><td>8/8 and 180/180</td></tr>
+<tr><td>Native and WASM execution</td><td>Identical stdout bytes and exit status on 990/990 modules, including 178 corpus programs, 3 linked programs and 123 nonzero exits</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="HDMWC77AJ7" data-kind="section">
+<h2>Diagnostics (wave 20)</h2>
+<p>Findings 6–9 were checked again at <code>dc209ae2</code>, after the literal and default fixes.
+The following expectations describe the same accepted and refused programs at that base.</p>
+<table>
+<thead>
+<tr><th>Source construct</th><th>What the diagnostic names, and why</th></tr>
+</thead>
+<tbody>
+<tr><td>A stored function, including a nullish fallback or assignment, a static initializer, a destructuring default, a collection or dictionary entry, an assertion, a spread field, a readonly field, a promise result and a conditional branch</td><td>Item 74 preserves the identity of the closure. <code>FunctionConversionRefusal</code> names the argument or result that needs converting, cites section 10 and gives the forwarding arrow <code>(x) =&gt; f(x)</code>. The assertion, spread, promise and conditional formerly reported a gap in the enclosing construct. The collection calls formerly printed the runtime function signature.</td></tr>
+<tr><td>A readonly array or tuple view</td><td>The expression and shape checks ask the same question. An unboxed number or boolean entering a union, its nullable form or <code>unknown</code> requires different storage. A nullable string still holds a reference. Item 75 prescribes a fresh array or tuple at the destination type, or a wider source declaration. For a derived or implementing class, both views hold references. That case still says “yet” under item 83(a). A readonly element field becoming writable gets the member rule from R3. A fresh literal reports the element conversion that failed.</td></tr>
+<tr><td><code>console.log</code> with several arguments</td><td>A first argument that may be a string must be a literal without <code>%</code>. This is section 6's format rule. The test distinguishes it from <code>console.error</code>, for which the console grant still lacks a standard-error path (item 82).</td></tr>
+<tr><td>A string joined with <code>+=</code></td><td>Sections 5 and 12 defer joining a union of printable values here. The message says “yet” and gives the supported spelling <code>s = s + value</code>.</td></tr>
+<tr><td>Generator declarations, expressions and methods, and <code>for await…of</code></td><td>Q4 defers user iterators. The generator forms share one diagnostic. Both loop heads reach the same async-iterator diagnostic before lowering dispatches on the head. The tests for these constructs now check the gap and its citation.</td></tr>
+<tr><td>A derived constructor without <code>super(...)</code> first</td><td>Ordinary, generic-base and imported-base constructors cite the same section 10 ordering rule.</td></tr>
+<tr><td>A union member write, a member used as a destructuring target, a nested pattern default and a defaulted array assignment</td><td>The messages name the write and its receiver, the assignment target, the nested pattern, or the source element and destination binding respectively. This distinguishes an unsupported write from a supported property read and explains where the selected value still needs narrowing. When a read of <code>tag</code> follows narrowing to <code>Tagged&lt;any&gt;</code> or <code>Wrap&lt;any&gt;</code>, the diagnostic identifies that member and the missing type argument.</td></tr>
+<tr><td>An unrepresentable parameter and a nullable object in <code>o &amp;&amp; c</code></td><td>Parameters name their source type, including constructor types and nested promises. A logical expression identifies the non-boolean operand at its own span. Testing a nullable object for presence is allowed as a whole condition. It does not make the object a boolean operand.</td></tr>
+<tr><td>A stored generic function whose nested result changes representation at a call</td><td>The suite-wide diagnostic assertion also found a secondary message on <code>stored("s")</code>. It now names the nested generic type and its instantiated TypeScript type.</td></tr>
+<tr><td>An indexed write at the length</td><td>Section 5 records item 83(b). The shared VM index check reports the valid integer range for reads and writes. The runtime tests check its wording for direct accesses, a fractional index and reads performed by array helpers.</td></tr>
+</tbody>
+</table>
+<p>Every TypeScript test compilation checks all its diagnostics for <code>Object | null</code> and <code>(Object) =&gt;</code>.
+A matching spelling must occur in the TypeScript source.
+This check covers single files, multi-file projects, the corpus and secondary errors.</p>
+<table>
+<thead>
+<tr><th>Verification</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td>0 warnings and 0 errors</td></tr>
+<tr><td>TypeScript tests</td><td>2026/2026, up from 1993, with 0 skipped. The 95 focused diagnostic and regression tests also passed separately.</td></tr>
+<tr><td>Corpus</td><td>178/180 before and after. Both recordings produced the same first-cause file as <code>dc209ae2</code> (Git blob <code>124fea20589f7fef7f3bfb301edaf31188f5c2ce</code>). A separate build of the base compiler using the same libraries produced byte-identical RMOD files for all 178 passing programs.</td></tr>
+<tr><td>Compiler, RMOD fragments, Index and hosting</td><td>2355/2355, 363/363, 58/58 and 14/14</td></tr>
+<tr><td>VM and browser tests</td><td>8/8 native VM suites, 187/187 portable cases on each of native and WASM, and 47/47 browser tests</td></tr>
+<tr><td>Native and WASM replay</td><td>Byte-identical stdout and stderr and equal exit status on 999/999 modules (996 top-level and 3 linked), including all 178 passing corpus programs and 129 expected nonzero exits.</td></tr>
+</tbody>
+</table>
+</section>
+</article>

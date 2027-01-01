@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Machine model</title>
+<article id="VM-MACHINE" data-kind="specification">
+<h1>Machine model</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Machine model</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies execution-instance startup, configuration, driving modes, teardown, and terminal results.
+An instance consumes a linked program, an entry reference, configuration, and a host, and produces one <code>VmExecResult</code>.</p>
+<p>The VM exposes run-to-completion and stepping interfaces.
+Their observable startup semantics must agree in every case.
+Their execution semantics agree under the conditions <code>VM-DIAG-003(5)</code> states, and differ outside them in the two ways <code>VM-DIAG-003(6)</code> names.
+Scheduling, isolate lifecycle, RMOD encoding, and host embedding are governed by their respective chapters.</p>
+<section id="5PBPW1FJBC" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart TD
+    A["exec(...)"] --&gt; B{"entry linked and in range?"}
+    B -- no --&gt; T1["trap InvalidEntry, returned directly"]
+    B -- yes --&gt; C["build entry fiber; construct memory; register isolate"]
+    C --&gt; E{"isolate registered?"}
+    E -- no --&gt; T2["trap InvalidIntrinsic (unable to register execution isolate)"]
+    E -- yes --&gt; F["hand off to the scheduler (FiberSchedulerState)"]
+    F --&gt; G["VmExecResult (return value or trap)"]
+
+    S["VmSession::create(...)"] --&gt; B2{"entry linked and in range?"}
+    B2 -- no --&gt; TS["trap-only session: no fiber, frame, or memory built"]
+    TS --&gt; T1b["first run() surfaces InvalidEntry; step() reports Trapped"]
+    B2 -- yes --&gt; D2["build fiber; construct memory; register isolate"]
+    D2 --&gt; E2{"isolate registered?"}
+    E2 -- no --&gt; T2b["deferred trap InvalidIntrinsic on first step()/run()"]
+    E2 -- yes --&gt; RS["session returned; step()/run() drive the scheduler"]
+    RS --&gt; F</code></pre>
+<p>The startup requirements apply to both run-to-completion and session execution.
+Invalid entries must fail before executable state is created; isolate-registration failure must fail before scheduling begins.
+A session retains a startup failure until its first drive.
+The rules below define the result and state requirements for each interface without requiring them to share an implementation helper.</p>
+</section>
+<section id="3D1ZAYRQZ6" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-MACH-001" data-kind="rule">
+<h3>VM-MACH-001 — linked entry point</h3>
+<ol>
+<li id="VM-MACH-001(1)" data-kind="clause">
+<p>A machine execution instance starts from a linked program (a <code>LoadedProgram</code>) and a two-part entry reference: module index plus function index.</p>
+</li>
+<li id="VM-MACH-001(2)" data-kind="clause">
+<p>Supplying a single function or a single unlinked module directly is a convenience — the machine links it into a one-module program before execution begins.</p>
+</li>
+<li id="VM-MACH-001(3)" data-kind="clause">
+<p>Every entry surface, including the debugger-driven session, funnels through this same linked-program-plus-entry-reference contract.</p>
+</li>
+</ol>
+</section>
+<section id="VM-MACH-002" data-kind="rule">
+<h3>VM-MACH-002 — invalid entry traps first</h3>
+<ol>
+<li id="VM-MACH-002(1)" data-kind="clause">
+<p>An unlinked entry, an out-of-range module index, or an out-of-range function index must produce <code>InvalidEntry</code> with the message <code>invalid entry function</code> before any program fiber, isolate, frame, or memory manager is created.</p>
+</li>
+<li id="VM-MACH-002(2)" data-kind="clause">
+<p><code>exec()</code> must return that trap synchronously.</p>
+</li>
+<li id="VM-MACH-002(3)" data-kind="clause">
+<p>Session creation must retain a deferred startup trap without constructing executable state; the first <code>run()</code> returns the same trap and <code>step()</code> reports <code>Trapped</code>.
+These requirements also apply to an empty program.</p>
+</li>
+<li id="VM-MACH-002(4)" data-kind="clause">
+<p>Startup must not substitute a placeholder entry or treat invalid startup as successful quiescence.</p>
+</li>
+</ol>
+</section>
+<section id="VM-MACH-003" data-kind="rule">
+<h3>VM-MACH-003 — one fiber, sized from the entry function</h3>
+<ol>
+<li id="VM-MACH-003(1)" data-kind="clause">A validated start constructs exactly one runnable fiber holding a call frame for the entry function; when fresh module initialization is required, the first initializer's frame is already above it when the fiber is queued (<code>VM-EXEC-016(1)</code>).
+The entry frame's register file and local-variable slots are sized directly from the entry function's declared register count and local count; fiber id 0 is the sole initial entry in the run queue.</li>
+</ol>
+</section>
+<section id="VM-MACH-004" data-kind="rule">
+<h3>VM-MACH-004 — one isolate registry per instance</h3>
+<ol>
+<li id="VM-MACH-004(1)" data-kind="clause">
+<p>Each top-level execution instance must own one isolate registry and one root isolate.</p>
+</li>
+<li id="VM-MACH-004(2)" data-kind="clause">
+<p>Nested isolate spawns must use that execution-scoped registry rather than a global registry.</p>
+</li>
+<li id="VM-MACH-004(3)" data-kind="clause">
+<p>If the registry or root isolate cannot be created, execution must trap <code>InvalidIntrinsic</code> with the message <code>unable to register execution isolate</code> before scheduling begins.</p>
+</li>
+<li id="VM-MACH-004(4)" data-kind="clause">
+<p><code>exec()</code> returns the failure synchronously.</p>
+</li>
+<li id="VM-MACH-004(5)" data-kind="clause">
+<p>A session retains the failure and reports it on its first <code>run()</code> or <code>step()</code> before accessing the missing isolate.</p>
+</li>
+</ol>
+</section>
+<section id="VM-MACH-005" data-kind="rule">
+<h3>VM-MACH-005 — Execution-instance lifetime and teardown</h3>
+<ol>
+<li id="VM-MACH-005(1)" data-kind="clause">
+<p>The machine interface defines no caller-invoked stop or shutdown operation.</p>
+</li>
+<li id="VM-MACH-005(2)" data-kind="clause">
+<p>An instance's fibers, cancellation slots, ready queue, memory manager, and isolate registry must be released when its execution call returns, or when its stepping session is destroyed.</p>
+</li>
+<li id="VM-MACH-005(3)" data-kind="clause">
+<p>Registry teardown ends the execution scope.</p>
+</li>
+<li id="VM-MACH-005(4)" data-kind="clause">
+<p>No further isolate may be created in that scope.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The core execution session owns its fibers, heap and registry and releases them when execution returns or the session is destroyed, so the core model needs no separate teardown operation.
+Cooperative shutdown and bounded drives belong to the embedding layer (<code>CONTRACT-HOST-010</code>).</p>
+</section>
+<section id="VM-MACH-006" data-kind="rule">
+<h3>VM-MACH-006 — Scheduler boundary</h3>
+<ol>
+<li id="VM-MACH-006(1)" data-kind="clause">
+<p>Once a validated instance is built, the machine hands off to one cooperative scheduling loop that pulls fibers from the run queue and runs each until it yields, blocks, finishes, faults, or traps.
+That loop returns exactly one terminal result once every fiber has completed or any one fiber traps; an out-of-range or non-runnable fiber id popped from the run queue is itself treated as that terminal condition.</p>
+</li>
+<li id="VM-MACH-006(2)" data-kind="clause">
+<p>Reference: The algorithm inside the loop is scheduler-internal and out of scope for this chapter.</p>
+</li>
+</ol>
+</section>
+<section id="VM-MACH-007" data-kind="rule">
+<h3>VM-MACH-007 — Run-to-completion and stepping equivalence</h3>
+<ol>
+<li id="VM-MACH-007(1)" data-kind="clause">
+<p>The machine exposes two entry points onto one scheduler and one interpreter: run to completion (<code>exec</code>, and <code>VmSession::run</code>) and advance exactly one instruction boundary on the next runnable fiber (<code>VmSession::step</code>).
+Both pull the same run queue, build the same frames, and dispatch the same instructions.</p>
+</li>
+<li id="VM-MACH-007(2)" data-kind="clause">
+<p>Stepping reports Stepped, Yielded, Blocked, Finished, Faulted, or Trapped for each call, and on <code>Stepped</code> reports the executed instruction's program counter and source span.</p>
+</li>
+<li id="VM-MACH-007(3)" data-kind="clause">
+<p>An optional instruction-boundary observer (<code>VmHost.trace</code>) may be installed for the life of one instance; it observes every executed instruction and is handed each boundary as a snapshot by value, so it cannot write the instance's state.</p>
+</li>
+<li id="VM-MACH-007(4)" data-kind="clause">
+<p>The two drives differ in how far one call goes and in who waits.
+A run drives until the program reaches its one terminal outcome and waits inside the scheduler for a timer or a host completion; a step advances one boundary, leaves a fiber that can continue at the head of the run queue (<code>VM-FIBER-001(3)</code>), and reports <code>Blocked</code> rather than waiting, leaving the wait to its caller.</p>
+</li>
+<li id="VM-MACH-007(5)" data-kind="clause">
+<p>A stepped drive and a traced drive therefore reach the return value and trap outcome a plain <code>exec</code> would have reached for a program that meets the conditions of <code>VM-DIAG-003(5)</code>, and need not for one that does not (<code>VM-DIAG-003(6)</code>).</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A step boundary is not a scheduling point.
+The stepped fiber stays at the head, as a fiber does when a host execution slice runs out, so neither a debugger nor a change of slice size reorders cooperative tasks.</p>
+</section>
+<section id="VM-MACH-008" data-kind="rule">
+<h3>VM-MACH-008 — configuration and world seams</h3>
+<ol>
+<li id="VM-MACH-008(1)" data-kind="clause">
+<p>A machine execution instance accepts a garbage-collection allocation threshold, forwarded verbatim to its memory manager, and the root isolate's grants and budget (<code>VM-CAPABILITIES</code>); the default configuration grants nothing.
+Its host supplies an optional <code>ServiceDirectory</code> of world services, the world-service path outside the deterministic core; host-native calls are the separate seam specified by <code>VM-NATIVE-001</code> (<code>CONTRACT-WORLD-SERVICES</code>); without one, every service request traps <code>PeerTerminated</code>.</p>
+</li>
+<li id="VM-MACH-008(2)" data-kind="clause">
+<p>An optional shutdown signal lets another thread cancel the root isolate cooperatively, and the execution then ends as cancelled (<code>HOST-NATIVE-004</code>).</p>
+</li>
+<li id="VM-MACH-008(3)" data-kind="clause">
+<p>Embedders outside the VM reach all of this only through the Host ABI (<code>CONTRACT-HOST-ABI</code>).</p>
+</li>
+<li id="VM-MACH-008(4)" data-kind="clause">
+<p>Services complete requests from any thread and wake the requesting isolate's scheduler signal; no fiber intrinsic and no scheduler wait ever blocks on host I/O.</p>
+</li>
+</ol>
+</section>
+<section id="VM-MACH-009" data-kind="rule">
+<h3>VM-MACH-009 — one terminal outcome</h3>
+<ol>
+<li id="VM-MACH-009(1)" data-kind="clause">
+<p>An execution instance produces exactly one terminal outcome, <code>VmExecResult</code>: whether it trapped, whether isolate cancellation completed internally, a trap code, a return value or trap payload, a human-readable message, an optional source span, and a full stack trace.</p>
+</li>
+<li id="VM-MACH-009(2)" data-kind="clause">
+<p><code>formatTrap</code> renders that outcome, together with an optional source manager, into the human-readable diagnostic text used identically by both reference CLI drivers.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="DC4EXXJEWC" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="VZ60F12R3M" data-kind="table-row"><td>VM-MACH-001(1)</td><td><code>vm_debug_tests::single function module linked program and stepping agree on deterministic arithmetic</code></td><td>structural</td></tr>
+<tr id="VGHNQC8B59" data-kind="table-row"><td>VM-MACH-001(2)</td><td><code>vm_debug_tests::single function module linked program and stepping agree on deterministic arithmetic</code></td><td>structural</td></tr>
+<tr id="ZY4PSR9TC5" data-kind="table-row"><td>VM-MACH-001(3)</td><td><code>vm_debug_tests::single function module linked program and stepping agree on deterministic arithmetic</code></td><td>structural</td></tr>
+<tr id="D8JG31F923" data-kind="table-row"><td>VM-MACH-002(1)</td><td><code>vm_debug_tests::entry validation precedes the floating-point guard</code>, <code>vm_debug_tests::invalid module and function entry references never create a frame</code></td><td>structural</td></tr>
+<tr id="X8THGA4693" data-kind="table-row"><td>VM-MACH-002(2)</td><td><code>vm_debug_tests::an empty program reports the same invalid entry through run and step</code></td><td>structural</td></tr>
+<tr id="KKTAAEW7TE" data-kind="table-row"><td>VM-MACH-002(3)</td><td><code>vm_debug_tests::an empty program reports the same invalid entry through run and step</code></td><td>structural</td></tr>
+<tr id="6KANP16XSJ" data-kind="table-row"><td>VM-MACH-002(4)</td><td><code>vm_debug_tests::an empty program reports the same invalid entry through run and step</code></td><td>structural</td></tr>
+<tr id="4KQG3GB817" data-kind="table-row"><td>VM-MACH-003</td><td><code>module_initialization_tests::a stepped session runs the initializers as a run does</code>, <code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code></td><td>structural</td></tr>
+<tr id="RZP1QWXM3P" data-kind="table-row"><td>VM-MACH-004(1)</td><td><code>scheduler_tests::independent execution scopes survive a closed global registry and release pending work</code></td><td>structural</td></tr>
+<tr id="8V2PJB78CY" data-kind="table-row"><td>VM-MACH-004(2)</td><td><code>isolate_tests::nested bytecode isolate spawns and joins stay inside their execution registry</code></td><td>structural</td></tr>
+<tr id="1FAK3W4J3W" data-kind="table-row"><td>VM-MACH-004(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AA9S9SA2V6" data-kind="table-row"><td>VM-MACH-004(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VT076AFK1W" data-kind="table-row"><td>VM-MACH-004(5)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/vm_exec.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="DY0F3P7MSR" data-kind="table-row"><td>VM-MACH-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="JTRTE41AZ7" data-kind="table-row"><td>VM-MACH-005(2)</td><td><code>scheduler_tests::independent execution scopes survive a closed global registry and release pending work</code></td><td>structural</td></tr>
+<tr id="36958X1D64" data-kind="table-row"><td>VM-MACH-005(3)</td><td><code>isolate_tests::execution registry shutdown permanently closes its identity scope</code></td><td>structural</td></tr>
+<tr id="B08FZRZVS7" data-kind="table-row"><td>VM-MACH-005(4)</td><td><code>isolate_tests::execution registry shutdown permanently closes its identity scope</code></td><td>structural</td></tr>
+<tr id="87C0RQ9RCJ" data-kind="table-row"><td>VM-MACH-006(1)</td><td><code>scheduler_tests::invalid scheduler queue entries terminate once without dispatch</code></td><td>structural</td></tr>
+<tr id="C9MR41C04S" data-kind="table-row"><td>VM-MACH-006(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="BXSFE80YAQ" data-kind="table-row"><td>VM-MACH-007</td><td><code>vm_debug_tests::A resume with no breakpoints reaches the same outcome as a run</code></td><td>unattributed</td></tr>
+<tr id="P5D27YJ6KG" data-kind="table-row"><td>VM-MACH-007(1)</td><td><code>vm_debug_tests::single function module linked program and stepping agree on deterministic arithmetic</code></td><td>structural</td></tr>
+<tr id="TJ587736S8" data-kind="table-row"><td>VM-MACH-007(2)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="VA2NXHCFHA" data-kind="table-row"><td>VM-MACH-007(3)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="7ZP5G6WW83" data-kind="table-row"><td>VM-MACH-007(4)</td><td><code>vm_debug_tests::step reports an outstanding timer while run waits for that work to finish</code></td><td>structural</td></tr>
+<tr id="9MPB3E1BN3" data-kind="table-row"><td>VM-MACH-007(5)</td><td><code>vm_debug_tests::single function module linked program and stepping agree on deterministic arithmetic</code></td><td>structural</td></tr>
+<tr id="QCZRYZ67EY" data-kind="table-row"><td>VM-MACH-008(1)</td><td><code>scheduler_tests::Service requests trap on missing authority, unknown operations, and absent services</code></td><td>structural</td></tr>
+<tr id="ZFBCP1QA4D" data-kind="table-row"><td>VM-MACH-008(2)</td><td><code>machine_drive_tests::a driven machine stops when the host asks it to</code>, <code>machine_drive_tests::a driven machine that is parked stops when the host asks it to</code>, <code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="6D7T53J3Z6" data-kind="table-row"><td>VM-MACH-008(3)</td><td><code>HostAbiConformanceTests.StartingRunOrDebugFreezesHostAuthority</code></td><td>executable</td></tr>
+<tr id="7J5XPJH0YS" data-kind="table-row"><td>VM-MACH-008(4)</td><td><code>HostAbiConformanceTests.TheFourConcurrentVerbsWorkFromAServiceWorkerThread</code></td><td>executable</td></tr>
+<tr id="WRQVQB37V1" data-kind="table-row"><td>VM-MACH-009(1)</td><td><code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural</td></tr>
+<tr id="AG3WWY3JCS" data-kind="table-row"><td>VM-MACH-009(2)</td><td><code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

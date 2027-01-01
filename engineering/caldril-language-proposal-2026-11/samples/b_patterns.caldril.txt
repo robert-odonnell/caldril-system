@@ -1,0 +1,15 @@
+record Point(x: f64, y: f64);
+record Line(from: Point, to: Point);
+fn main() -> i32 {
+  let [a, [b, c]] = [1, [2, 3]];
+  let { x, y } = new Point(1.0, 2.0);
+  let { from = { x = x0, y = y0 }, to = end, } = new Line(new Point(0.0, 0.0), new Point(1.0, 1.0));
+  let mut { x = mx } = new Point(1.0, 2.0);
+  const [p, { x = qx }] = pair();
+  let pairs: [string, f64][] = [["a", 1.0]];
+  foreach ([name, value] in pairs) { use(name, value); }
+  foreach ({ x, y } in points()) { use2(x, y); }
+  foreach (item in pairs) { }
+  for (let [i, j] = [0, 1]; i < j; i++) { }
+  return a;
+}

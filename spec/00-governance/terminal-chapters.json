@@ -1,0 +1,349 @@
+{
+  "version": 1,
+  "chapters": [
+    {
+      "id": "CMP-MIR",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "SUPERSEDED",
+      "replaces": null,
+      "replacement": "CMP-INDEX"
+    },
+    {
+      "id": "CMP-MIR-LOWER",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-MIR-VERIFY",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "SUPERSEDED",
+      "replaces": null,
+      "replacement": "CMP-PIPELINE"
+    },
+    {
+      "id": "CMP-MIR-ANALYSIS",
+      "version": "0.2",
+      "formerAuthority": "DRAFT",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-BACK-HALF",
+      "version": "0.1",
+      "formerAuthority": "DRAFT",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-RENAME",
+      "version": "0.2",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-LEX",
+      "version": "0.3",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-MODULES",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-DECL",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-TYPES",
+      "version": "0.3",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-OBJECTS",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-EXPR",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-STMT",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-FUNCTIONS",
+      "version": "0.5",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-TRAPS",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-ASYNC",
+      "version": "0.3",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-GRAMMAR",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-RESERVED",
+      "version": "0.1",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-NATIVE",
+      "version": "0.1",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-SHARED-TYPES",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "LANG-INDEX",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-ORG",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-CORE",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-STRINGS",
+      "version": "0.3",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-RESULTS",
+      "version": "0.3",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-ARRAYS",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-COLLECTIONS",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-PROTOCOLS",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-IO",
+      "version": "0.3",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-TIME",
+      "version": "0.2",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-CONCURRENCY",
+      "version": "0.6",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-DI",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-TESTING",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "STDLIB-INDEX",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-LEX",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-SYNTAX",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-BIND",
+      "version": "0.3",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-HIR",
+      "version": "0.1",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-HIR-LOWER",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-TYPE-CHECK",
+      "version": "0.4",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-SEM-PASS",
+      "version": "0.2",
+      "formerAuthority": "NORMATIVE",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-CALDRIL-LOWER",
+      "version": "0.1",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    },
+    {
+      "id": "CMP-EXTENSION",
+      "version": "0.3",
+      "formerAuthority": "APPROVED",
+      "state": "WITHDRAWN",
+      "replaces": null,
+      "replacement": null
+    }
+  ]
+}

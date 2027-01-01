@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Fibers and scheduler</title>
+<article id="VM-FIBERS" data-kind="specification">
+<h1>Fibers and scheduler</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Fibers and scheduler</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-ISOLATES</li></ul></td></tr>
+</table>
+<p>This chapter specifies the fiber scheduler: the cooperative execution loop that VM-EXEC hands control to once a program starts running.
+It defines what a fiber is and the states it moves through, how the ready queue is served and refilled, how the scheduler drains its wake sources and decides a run has finished, deadlocked, or been cancelled, and the fiber-scoped intrinsics — spawn, yield, join, sleep, and the two cancellation surfaces — that change that state.</p>
+<p>Input is a fiber set seeded by VM-EXEC (one entry fiber, one reserved cancel slot, a ready queue holding only that entry fiber); output is a single <code>VmExecResult</code> reached once the scheduler exhausts every runnable and pending fiber.
+Spawning, joining, and cancelling a whole isolate from outside it belong to VM-ISOLATES; this chapter covers the scheduler that runs inside one isolate.</p>
+<section id="ZS3PT6785D" data-kind="section">
+<h2>Model</h2>
+<p>Each scheduling pass runs a ready job if there is one, drains the wake sources only when there is none, and only declares the run quiescent — picking a terminal result — once the ready queue is empty and no recognized wait kind remains outstanding.
+<code>VM-FIBER-002(2)</code> gives the one exception, a cancelled isolate with no credit left.</p>
+<pre><code data-lang="mermaid">flowchart TD
+    A[Service pass] --&gt; B{Isolate cancel requested?}
+    B --&gt;|yes| C[Flag fibers; force-wake eligible blocked ones]
+    B --&gt;|no| M{Job ready?}
+    C --&gt; M
+    M --&gt;|yes| H
+    M --&gt;|no| D[Drain expired timers]
+    D --&gt; E[Pump isolate port messages]
+    E --&gt; F[Wake ready console / file-io / isolate-join waiters]
+    F --&gt; G{Ready queue non-empty?}
+    G --&gt;|yes| H[Pop head fiber; runFiber executes it]
+    H --&gt; I[recordFiberStop updates status, joiners]
+    I --&gt; A
+    G --&gt;|no| J{Timer, port, io, fileio, or isolate join/ready pending?}
+    J --&gt;|yes| K[Wait on scheduler signal, bounded by nearest deadline]
+    K --&gt; A
+    J --&gt;|no| L[Quiescent: choose terminal VmExecResult]</code></pre>
+</section>
+<section id="81CDD0X1ZE" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-FIBER-001" data-kind="rule">
+<h3>VM-FIBER-001 — fiber states and the ready queue</h3>
+<ol>
+<li id="VM-FIBER-001(1)" data-kind="clause">
+<p>A fiber is always in exactly one of four states: <code>Runnable</code> (present in the scheduler's ready queue), <code>Blocked</code> (parked on a recorded wait kind, absent from the queue), <code>Finished</code>, or <code>Faulted</code> — the latter two terminal, so a fiber in either never runs again.</p>
+</li>
+<li id="VM-FIBER-001(2)" data-kind="clause">
+<p>The ready queue has two classes, jobs and tasks, each served first-in-first-out.
+The scheduler runs the job at the head, and takes a task only when no job is ready.
+A fiber made ready by a completion inside its isolate joins the tail of the jobs: a join, an await or a reaction whose target has finished or faulted (<code>VM-FIBER-005(2)</code>, <code>VM-FIBER-006(3)</code>), a module constant another fiber was initializing, or a turn (<code>VM-FIBER-005(5)</code>, <code>VM-FIBER-005(6)</code>).
+A fiber made ready any other way joins the tail of the tasks: the entry fiber, a spawn, a yield, a timer, a port message, a waiting host request, another isolate's end, or a cancellation.
+Three stops place fibers at the head of the jobs instead: a step-budget stop (<code>VM-FIBER-001(3)</code>), a handoff (<code>VM-FIBER-006(6)</code>), and the end of a held operation (<code>VM-FIBER-013(3)</code>).</p>
+</li>
+<li id="VM-FIBER-001(3)" data-kind="clause">
+<p>A fiber stopped only because a host's step budget ran out (<code>HOST-STEP-002</code>) stays at the head of the ready queue, ahead of every job whichever class it came from, and resumes before any other fiber: a spent budget is not a scheduling point, so a stepped run schedules fibers in the order an unbudgeted run does, and a stepped host such as WebAssembly reaches the same answer as a native run.</p>
+</li>
+<li id="VM-FIBER-001(4)" data-kind="clause">Nothing bounds the number of jobs run before a task.
+A program that always has a job ready never takes a task, as one that loops for ever never does.
+Its instruction budget (<code>HOST-STEP-002</code>, <code>VM-CAP-009</code>) and its isolate's cancellation (<code>VM-FIBER-002(1)</code>) still end it.</li>
+</ol>
+</section>
+<section id="VM-FIBER-002" data-kind="rule">
+<h3>VM-FIBER-002 — scheduling pass and quiescence</h3>
+<ol>
+<li id="VM-FIBER-002(1)" data-kind="clause">
+<p>Before every dispatch the scheduler observes its isolate's pending cancellation request, whether or not jobs are ready.
+When no job is ready it also drains every other wake source: expired timers, inbound port messages, waiting host requests that have ended, and isolates that have ended.
+A drive that may not dispatch, because its credit is spent or it is a poll (<code>HOST-STEP-002(5)</code>, <code>HOST-STEP-002(6)</code>), drains them while jobs wait: what has arrived is delivered, and its fibers join the tasks.
+While a fiber holds the turn, <code>VM-FIBER-013(2)</code> applies instead.</p>
+</li>
+<li id="VM-FIBER-002(2)" data-kind="clause">
+<p>If the ready queue is still empty afterward, the scheduler is quiescent only when none of a pending timer, a fiber blocked on a live port, a fiber whose host request is waiting, a fiber holding the turn (<code>VM-FIBER-013</code>), or a fiber waiting on another isolate's join remain outstanding.
+One case ends the scheduler with such a wait outstanding: the isolate's cancellation has been observed and no credit remains to dispatch its cleanup.
+Once ready continuations have settled, the scheduler retires the parked fibers without starting cancellation cleanup (<code>HOST-STEP-003(4)</code>).</p>
+</li>
+<li id="VM-FIBER-002(3)" data-kind="clause">
+<p>A fiber parked in a join or reaction wait and a pending completion provide no external wake source.
+When the ready queue is empty and no external wake source remains, apply <code>VM-FIBER-003(3)</code>.
+An await or reaction registered on a permanently pending completion remains blocked.</p>
+</li>
+</ol>
+</section>
+<section id="VM-FIBER-003" data-kind="rule">
+<h3>VM-FIBER-003 — terminal outcome and the entry fiber</h3>
+<ol>
+<li id="VM-FIBER-003(1)" data-kind="clause">
+<p>Fiber id 0 is the distinguished entry fiber: a run seeds exactly one fiber and one reserved, unusable cancel slot at index 0, with fiber 0 as the only initially runnable entry.</p>
+</li>
+<li id="VM-FIBER-003(2)" data-kind="clause">
+<p>The scheduler keeps servicing other fibers' runnable and pending work after fiber 0 finishes — overall completion is gated on quiescence, not merely on fiber 0's completion — and an isolate's cancellation is observed at the scheduler level even after fiber 0 has already returned.</p>
+</li>
+<li id="VM-FIBER-003(3)" data-kind="clause">
+<p>Once quiescent, the run's result is chosen in order: a fault or trap deferred during cancellation cleanup; the first fault neither join intrinsic delivered (<code>VM-FIBER-011</code>); a cancelled result if the isolate's cancellation was observed; a deadlock trap (<code>InvalidIntrinsic</code>, "no runnable fibers") if fiber 0 never finished; otherwise fiber 0's own result value.</p>
+</li>
+</ol>
+</section>
+<section id="VM-FIBER-004" data-kind="rule">
+<h3>VM-FIBER-004 — fault isolation versus trap termination</h3>
+<ol>
+<li id="VM-FIBER-004(1)" data-kind="clause">
+<p>A fiber that stops <code>Faulted</code> (an unhandled application exception) is scoped to that fiber until the scheduler quiesces: its status becomes <code>Faulted</code>, its report and exception are retained, any fiber parked in either join intrinsic wakes with that fault, and the other fibers keep running — unless the faulted fiber is the entry fiber and no isolate cancellation is active, in which case the fault immediately becomes the run's terminal result.
+A fault no join delivers becomes the run's result once the scheduler quiesces (<code>VM-FIBER-011</code>).</p>
+</li>
+<li id="VM-FIBER-004(2)" data-kind="clause">
+<p>A fiber that stops <code>Trapped</code> (a VM-level runtime error, such as an invalid opcode, register, or handle) always ends the whole run immediately regardless of which fiber trapped, unless an isolate cancellation is currently active, in which case the trap is instead held and surfaces only once the scheduler later quiesces.
+A trap raised by a failed allocation is never held: it ends the run immediately even during a cancellation, because cleanup code can need to allocate too, so no more guest work is scheduled.</p>
+</li>
+<li id="VM-FIBER-004(3)" data-kind="clause">For a typed task publish the fault and its immutable report before waking waiters.
+The task and pending deliveries take over the exception from the worker.
+Reporting requires only the report and its order under VM-FIBER-011(8).</li>
+</ol>
+</section>
+<section id="VM-FIBER-005" data-kind="rule">
+<h3>VM-FIBER-005 — join</h3>
+<ol>
+<li id="VM-FIBER-005(1)" data-kind="clause">
+<p><code>@fiber_await</code> traps for an invalid or self target id.
+For a finished target it returns its result immediately, including zero for a cancelled target (<code>VM-FIBER-008(3)</code>).
+For an unfinished target the caller parks with wait kind <code>Join</code> and registers as a waiter.</p>
+</li>
+<li id="VM-FIBER-005(2)" data-kind="clause">
+<p>When the target finishes, every parked joiner wakes with the result in its return register.
+If the target faults, a join of that target delivers its exception immediately or, for a parked joiner, when the joiner resumes, before its next instruction.</p>
+</li>
+<li id="VM-FIBER-005(3)" data-kind="clause">
+<p>A joined fault is always the target's exception, rethrown in the joiner (clause 4): no join turns it into a hard trap.</p>
+</li>
+<li id="VM-FIBER-005(4)" data-kind="clause">
+<p><code>@fiber_await</code> rethrows the target's exception.
+Handler search starts at the await instruction, with ordinary code matching and finally unwinding.
+Each await receives the same code, message and payload object (<code>VM-TRAP-012</code>).
+An unhandled rethrow reports the original raise site followed by the awaiting fiber's frames (<code>VM-TRAP-008</code>).</p>
+</li>
+<li id="VM-FIBER-005(5)" data-kind="clause"><code>@fiber_await_turn</code> is <code>@fiber_await</code> with one difference: for a target that has already finished or faulted, the caller does not continue at once.
+It joins the tail of the jobs, and receives the result, or the target's rethrown exception, when it next runs, as a joiner woken at that moment would.
+For an unfinished target it parks as <code>@fiber_await</code> does.
+It is compiler-lowered: a language whose <code>await</code> always gives the ready jobs a turn uses it.</li>
+<li id="VM-FIBER-005(6)" data-kind="clause"><code>@fiber_turn</code> places the executing fiber at the tail of the jobs: every job already ready runs before it resumes, and no task does.
+It takes no operand, gives no result and needs no host grant.</li>
+<li id="VM-FIBER-005(7)" data-kind="clause">AWAIT (181) has a u16 task register and a u8 mode.
+Mode 0 joins immediately when settled.
+Mode 1 always takes a turn as in clause 5. The instruction is the delivery site.
+A pending join uses the existing waiter order and cycle checks.
+A numeric join cannot select a typed worker.
+An unbound, stale, foreign or self target traps.
+Success continues with the existing checked result read on the closed task, or no read for void.
+A view runs its conversion on first success.
+Reading a failed task throws the original value and extends the original report with the awaiting stack.
+The joiner can repeat this operation after observation.
+Neither wakeup nor a successful join writes a result register.</li>
+</ol>
+</section>
+<section id="VM-FIBER-006" data-kind="rule">
+<h3>VM-FIBER-006 — spawn</h3>
+<ol>
+<li id="VM-FIBER-006(1)" data-kind="clause">
+<p><code>@fiber_spawn</code> and its cancellable counterpart <code>@fiber_spawn_with_cancel</code> require the target closure to take exactly one (respectively two) arguments; each allocates a new fiber with its own call stack, seeds its entry frame with the closure argument — and, for the cancellable form, the cancel-token id — and enqueues it, runnable, as a task (<code>VM-FIBER-001(2)</code>).</p>
+</li>
+<li id="VM-FIBER-006(2)" data-kind="clause">
+<p>The cancellable form additionally seeds the new fiber's cancellation flag from the given token and links the token back to the new fiber id, so a later <code>@fiber_cancel</code> on that token can target it.</p>
+</li>
+<li id="VM-FIBER-006(3)" data-kind="clause">
+<p><code>FIBER_REACT dst, source, worker</code> creates a reaction fiber and writes its isolate-local id to <code>dst</code> without suspending the caller.
+The worker is a non-null closure of type <code>() =&gt; void</code> whose entry receives its environment as its sole argument.
+The VM validates the source fiber and the closure in the executing isolate and charges one unit of the live-fiber budget before publishing the worker; an invalid operand or an exhausted fiber budget traps with no worker enqueued or registered.
+For an unfinished source, the new fiber starts blocked and is appended to the source's waiter list in the same registration order as joins and awaits; when the source finishes or faults, each still-registered waiter joins the jobs in that order.
+For an already finished or faulted source, the worker joins the jobs at once.
+A reaction starts at its entry point: registration and wakeup do not observe a source fault, which the worker's own await delivers (<code>VM-FIBER-005(4)</code>, <code>VM-FIBER-011(1)</code>).
+The operation needs no host grant.</p>
+</li>
+<li id="VM-FIBER-006(4)" data-kind="clause">
+<p><code>FIBER_PENDING id, cap</code> creates a blocked, joinable completion in the executing isolate, with a stable fiber ID and a fresh opaque settlement capability.
+It creates no execution frame or ready-queue entry.
+The VM charges one live-fiber unit before publishing either output; exhaustion of the budget or the capability space traps with <code>BudgetExhausted</code> and publishes neither.
+The capability is specific to this allocation and isolate and is never reissued.
+<code>FIBER_CLAIM won, id, cap</code> validates the pair, claims an unclaimed completion and writes true.
+Every later valid claim writes false, including after settlement.
+<code>FIBER_FULFILL id, cap</code> finishes a claimed pending completion.
+<code>FIBER_REJECT id, cap</code> faults it with the executing frame's caught throw, retaining the original exception and recording the fault in occurrence order.
+Each claim or settlement validates the pair before changing state: an invalid, stale, foreign or mismatched pair traps with <code>InvalidCapability</code>.
+Settlement without an outstanding claim, repeated settlement, or rejection without a caught throw traps with <code>InvalidIntrinsic</code>.
+Successful settlement releases the live-fiber unit once and wakes registered waiters in registration order under <code>VM-FIBER-006(3)</code>.
+These operations need no host grant and are unavailable during preparation.</p>
+</li>
+<li id="VM-FIBER-006(5)" data-kind="clause">
+<p><code>FIBER_FORWARD_FAULT forwarded, id, cap, control</code> operates once in a reaction on the terminal source recorded by <code>FIBER_REACT</code>.
+The destination is distinct from that source.
+The low 16 bits of control resolve as a THROW code operand in the executing module.
+Bit 16 selects an outstanding claim when set and first-claim mode when clear.
+Bits 17 through 31 are reserved and zero.
+The VM validates the executing reaction, terminal source, control, destination and its exact isolate-local settlement capability before modifying the output, observation, claim or waiter state.
+An invalid capability pair traps with InvalidCapability.
+An invalid reaction, consumed reaction association, invalid source or invalid outstanding claim traps with InvalidIntrinsic.
+Outstanding-claim mode requires a claimed, still-pending completion, including when the source succeeded.
+A completed claim cannot settle again in this mode.
+On fulfillment or a soft throw of the named code the operation consumes its reaction association, writes false and leaves the source for ordinary join processing.
+On another soft throw it observes the source, consumes the association and writes true.
+In first-claim mode it claims and faults the destination if still unclaimed.
+A losing claim leaves the destination as it was.
+In outstanding-claim mode it faults the claimed destination.
+Successful settlement retains the original exception and immutable report, including code, message, payload and raise site, records a single destination fault in occurrence order, releases the destination's live-fiber unit once and wakes registered waiters in registration order.
+The original source remains joinable.
+The operation exposes no exception data in guest registers and requires no host grant.
+Hard traps and cancellation keep their existing delivery and cleanup rules.</p>
+</li>
+<li id="VM-FIBER-006(6)" data-kind="clause"><code>@fiber_start id</code> hands the executing fiber's turn to <code>id</code>, which must be a fiber the executing fiber spawned (<code>VM-FIBER-006(1)</code>) that has neither run nor been started.
+Any other id traps <code>InvalidIntrinsic</code>, with the queue unchanged.
+The target moves from the tasks to the head of the jobs, and the executing fiber stops, runnable, directly behind it.
+When the target stops, the executing fiber runs next, unless the stop keeps the target ahead of it: a step-budget stop (<code>VM-FIBER-001(3)</code>), a hold (<code>VM-FIBER-013(4)</code>), or a handoff of the target's own.
+So nested handoffs resume in last-in-first-out order, and a fiber woken meanwhile joins the tail of its class behind them.
+If isolate cancellation has already run the target to unwind it, there is nothing to start: the executing fiber hands over its turn only while the target is still runnable, and otherwise continues.
+The operation charges no fiber budget beyond the spawn's, and needs no host grant.</li>
+<li id="VM-FIBER-006(7)" data-kind="clause">A fresh, live object of a class implementing the Task base binds once to a private completion in its own isolate.
+TASK_START (178) takes task and worker registers.
+Bind before handing off as in clause 6. TASK_VIEW (179) binds a fresh view to the same completion as the source task.
+TASK_ID (180) writes the stable positive identity of the source task for equality.
+An identity has no settlement or join authority.
+These three encodings use two little-endian u16 register indices in the order given, destination first for TASK_VIEW and TASK_ID.
+For FIBER_REACT the two task operands can instead be the fresh destination and the bound source.
+The worker keeps the source completion through forwarding or delivery.
+In FIBER_PENDING the first operand can be a fresh task.
+Bind the settlement seal to that completion.
+FIBER_CLAIM, FIBER_FORWARD_FAULT, FIBER_FULFILL and FIBER_REJECT use its bound task with the matching seal.
+Numeric and typed operations cannot select each other's workers.
+Preserve clauses 3 to 5 for ordering and claim rules.
+Check liveness, ownership, actual class and binding state on every use.
+Refuse task instructions during module initialization.
+The limit on live workers includes every pending task.
+Positive identities increase monotonically to 2147483647 and never wrap.
+Exhaustion traps BudgetExhausted.</li>
+</ol>
+</section>
+<section id="VM-FIBER-007" data-kind="rule">
+<h3>VM-FIBER-007 — fiber-scoped cooperative cancellation</h3>
+<ol>
+<li id="VM-FIBER-007(1)" data-kind="clause">
+<p><code>@fiber_cancel_source_new</code> allocates a token; <code>@fiber_cancel</code> marks it cancelled and, only if its associated fiber is currently <code>Blocked</code>, force-wakes that fiber, as a task, regardless of what it was waiting on — a target that is actively running is not interrupted, only flagged.</p>
+</li>
+<li id="VM-FIBER-007(2)" data-kind="clause">
+<p><code>@fiber_is_cancelled</code> observes a token's flag directly, and <code>@fiber_yield</code> additionally checks the yielding fiber's own token on every yield, setting its own cancelled flag if cancellation was requested.
+This mechanism is purely cooperative and advisory: it never itself forces a trap or an unwind.</p>
+</li>
+</ol>
+</section>
+<section id="VM-FIBER-008" data-kind="rule">
+<h3>VM-FIBER-008 — isolate-scoped forced cancellation</h3>
+<ol>
+<li id="VM-FIBER-008(1)" data-kind="clause">
+<p>Isolate cancellation is a separate, forced mechanism: once observed, the scheduler flags every non-terminal fiber and, for one that is <code>Blocked</code> and not in the middle of a <code>finally</code>, force-wakes it the same way <code>@fiber_cancel</code> does.
+It also ends a pending world-service request whose fiber is in a <code>finally</code>: the request's result is error -4, unless its answer has already arrived, and the cleanup continues from that result.</p>
+</li>
+<li id="VM-FIBER-008(2)" data-kind="clause">
+<p>A fiber that is actively running instead has the cancellation injected before its next instruction as a synthesized exception driven through the normal unwind path — deferred if a <code>finally</code> is already active, until it completes — or, if its stack is already empty, the fiber stops immediately with <code>Cancelled</code>.</p>
+</li>
+<li id="VM-FIBER-008(3)" data-kind="clause">
+<p>A <code>Cancelled</code> stop finishes the fiber with a zeroed result and wakes its joiners as if it completed normally, not as a fault.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Forced cancellation is a decision of the host or a supervisor, not a failure of the fiber's code, so joiners wake on the normal result channel rather than receiving a fault.
+Zero is the defined value of an <code>i32</code> result that was never produced.</p>
+</section>
+<section id="VM-FIBER-009" data-kind="rule">
+<h3>VM-FIBER-009 — timers and the host wait</h3>
+<ol>
+<li id="VM-FIBER-009(1)" data-kind="clause">
+<p><code>@timer_wait_ms</code> requires the calling isolate's clock grant (<code>invoke</code>), which the intrinsic table declares and the dispatch checks before the call runs (<code>INTRINSIC-004(3)</code>), and traps <code>GrantMissing</code> without it.
+With authority, it parks only the calling fiber on a deadline, never the host thread or any other fiber, and the scheduler wakes it once that deadline is drained.</p>
+</li>
+<li id="VM-FIBER-009(2)" data-kind="clause">
+<p>A program reads the clock through the clock service (<code>CONTRACT-SERVICE-002</code>), never directly: the retired intrinsic that read a monotonic clock into its result register (identity 32) has no handler, and a call to it is refused at load (<code>INTRINSIC-002(5)</code>).</p>
+</li>
+<li id="VM-FIBER-009(3)" data-kind="clause">
+<p>When the scheduler must actually wait on the host, the wait is bounded by the nearest pending timer deadline and delivered through a wake signal private to that scheduler, so notifying one isolate's scheduler never wakes an unrelated one.</p>
+</li>
+<li id="VM-FIBER-009(4)" data-kind="clause"><code>@timer_wait_ms</code> always parks.
+A duration of zero or less is due at once, so the caller resumes as a task, after every ready job.</li>
+</ol>
+</section>
+<section id="VM-FIBER-010" data-kind="rule">
+<h3>VM-FIBER-010 — a running fiber observes isolate cancellation without yielding</h3>
+<ol>
+<li id="VM-FIBER-010(1)" data-kind="clause">
+<p>Reference: The scheduler flags fibers only between fiber runs, so a fiber that never returns to it — one spinning in a loop with no yield, no timer, and no blocking call — would never see <code>VM-FIBER-008</code>'s cancellation.</p>
+</li>
+<li id="VM-FIBER-010(2)" data-kind="clause">
+<p>A running fiber therefore re-reads its own isolate's cancellation request directly, on a fixed instruction count rather than every instruction, and flags itself when it finds one set.</p>
+</li>
+<li id="VM-FIBER-010(3)" data-kind="clause">
+<p>Nothing else changes: the flag reaches the same injection point, so cancellation still arrives as a synthesized exception before an instruction, is still deferred while a <code>finally</code> is active, and still ends the fiber as <code>Cancelled</code> rather than as a fault.</p>
+</li>
+<li id="VM-FIBER-010(4)" data-kind="clause">
+<p>The poll bounds how far past a cancellation request a busy loop runs; it is not a watchdog, and the VM never cancels an isolate on its own.</p>
+</li>
+<li id="VM-FIBER-010(5)" data-kind="clause">
+<p>A loop whose body is entirely inside an active <code>finally</code> still runs to completion, as <code>VM-FIBER-008</code> requires.</p>
+</li>
+</ol>
+</section>
+<section id="VM-FIBER-011" data-kind="rule">
+<h3>VM-FIBER-011 — a fault no join delivers fails the run</h3>
+<ol>
+<li id="VM-FIBER-011(1)" data-kind="clause">
+<p>A non-entry fiber's fault is observed when AWAIT or either join intrinsic delivers the fault (<code>VM-FIBER-005(3)</code>, <code>VM-FIBER-005(4)</code>): a join of the already faulted fiber, or a join parked on it when it faulted, once the woken joiner runs.
+A fault no join delivers is unobserved, and once the scheduler is quiescent the first unobserved fault is the run's result: a trapped result with that fault's own code and message.
+Fiber 0's return value is not reported.
+A failure is never dropped silently, even when nobody joins the task that raised it.</p>
+</li>
+<li id="VM-FIBER-011(2)" data-kind="clause">
+<p>The result's report is the fault's own, which the scheduler keeps when the fiber faults, after its stack is gone: the raise site and the faulted fiber's frames, holding no heap reference.
+Its last stack line is followed by <code>fiber &lt;id&gt; faulted and was never joined</code>.</p>
+</li>
+<li id="VM-FIBER-011(3)" data-kind="clause">
+<p>Faults are listed in the order the scheduler recorded them, which the order of the ready queue (<code>VM-FIBER-001(2)</code>) makes a function of the program and its inputs.
+The first unobserved one is reported, and when others are unobserved too, <code>(1 more unjoined fault)</code> or <code>(&lt;n&gt; more unjoined faults)</code> follows the line of <code>VM-FIBER-011(2)</code>.</p>
+</li>
+<li id="VM-FIBER-011(4)" data-kind="clause">
+<p>A host reads this outcome from the exit record it already reads (<code>CONTRACT-HOST-004(3)</code>, <code>(4)</code>): the trapped status, the fault's trap code, its name and message, its frames, and the report.
+No verb, callback or field is added for it.</p>
+</li>
+<li id="VM-FIBER-011(5)" data-kind="clause">
+<p>An unobserved fault outranks a host-requested shutdown and a deadlock: the run's status is trapped, with the fault, not shutdown (<code>VM-FIBER-003(3)</code>).
+A fault raised while the isolate's cancellation is active is a cancellation failure instead (<code>VM-TRAP-011(3)</code>), which outranks it.</p>
+</li>
+<li id="VM-FIBER-011(6)" data-kind="clause">
+<p>A child isolate runs the same scheduler, so an unobserved fault in it makes its exit failed with that fault's code and message, and a join of the child traps with that code and a message carrying the child's (<code>VM-ISO-006(3)</code>).</p>
+</li>
+<li id="VM-FIBER-011(7)" data-kind="clause">
+<p>Reference: Hard traps are unchanged: one ends the run at once from any fiber (<code>VM-TRAP-011(2)</code>), ahead of any fault still waiting for a join.
+Only a catchable exception that escapes a fiber faults it.</p>
+</li>
+<li id="VM-FIBER-011(8)" data-kind="clause">A typed failure enters the same report order as numeric joins.
+Keep the immutable report under its stable identity until a join delivers it, a reaction observes it by forwarding, or the run reports it.
+A scheduled delivery alone cannot discharge that duty.
+A live task still carries the original value and report.
+Remove observed reporting entries without changing the order of the others.</li>
+</ol>
+<p><strong>Why.</strong>
+A fault that no join delivers is abandoned, and an abandoned fault must remain visible.
+The run reports a single outcome, so the fault outranks a host-requested shutdown or a deadlock that would otherwise take its place.</p>
+</section>
+<section id="VM-FIBER-012" data-kind="rule">
+<h3>VM-FIBER-012 — a scheduling pass costs in proportion to the fibers waiting on what it polls</h3>
+<ol>
+<li id="VM-FIBER-012(1)" data-kind="clause">
+<p>A scheduling pass reads only the fibers parked on a wake source it polls (a port, a waiting world-service request, another isolate's join), the fibers holding a reserved port message, the fibers created since the last pass, and, while an isolate cancellation is observed, the fibers not yet flagged for it (VM-FIBER-008(1)).
+A fiber that has stopped, or waits on a join, a timer or a module constant, costs a pass nothing; a timer costs only its entry in the timer queue (VM-FIBER-009).</p>
+</li>
+<li id="VM-FIBER-012(2)" data-kind="clause">
+<p>A scheduling pass appends woken fibers to the tasks in the wake-source order of VM-FIBER-002(1).
+Expired timer waits join in ascending deadline order, then by ascending fiber id for equal deadlines.
+A stale wait generation contributes no entry to the ready queue.
+Within each other wake source, fibers join by ascending fiber id.
+The native and WebAssembly machines use the same order.</p>
+</li>
+<li id="VM-FIBER-012(3)" data-kind="clause">
+<p>A root set (VM-GC-004(3)) likewise reads only the fibers that can hold a root: every fiber but a stopped one with no frame, and no result, exception payload or pending throw payload that could name a slot.
+It is the same root set, in the same order, as one read from every fiber.</p>
+</li>
+<li id="VM-FIBER-012(4)" data-kind="clause">
+<p>Use monotone tickets for the ordered worker table and debugger.
+An absent ticket never names another worker.
+After publishing a typed completion, waking joiners and releasing the live budget, remove the stopped worker.
+A held or suspended operation keeps its worker.
+Numeric joins retain their record while the isolate can still use the number.
+Compact obsolete report entries and waiter indices without changing order.</p>
+</li>
+</ol>
+</section>
+<section id="VM-FIBER-013" data-kind="rule">
+<h3>VM-FIBER-013 — a held host operation keeps its fiber's turn</h3>
+<ol>
+<li id="VM-FIBER-013(1)" data-kind="clause">A world-service request holds its fiber's turn from its admission to its terminal outcome, unless its operation is declared to wait (<code>CONTRACT-SERVICE-004(15)</code>).
+An isolate spawn holds until the child is ready or has failed (<code>VM-ISO-004(3)</code>).</li>
+<li id="VM-FIBER-013(2)" data-kind="clause">While a fiber holds, no other fiber of the isolate is dispatched, and the scheduler observes only the isolate's cancellation and the held operation's completion and deadline.
+Other wake sources keep what arrives.
+Other isolates are not affected.</li>
+<li id="VM-FIBER-013(3)" data-kind="clause">When the held operation ends, or isolate cancellation wakes its fiber, that fiber joins the head of the jobs, and no wake source is polled before it runs.
+A program's order and its charged units are therefore the same whether the host answers inside the call or later.</li>
+<li id="VM-FIBER-013(4)" data-kind="clause">Holding is not a stop for <code>VM-FIBER-006(6)</code>: a caller waiting behind the fiber stays behind it.</li>
+</ol>
+<p><strong>Why.</strong>
+A host call that reads as synchronous must not let the host's timing decide the program's order.
+Holding in the VM gives every service on every host one order, while the host's thread stays free, and cancellation and deadlines still end the call.</p>
+</section>
+</section>
+<section id="J2ZNSRNBD9" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="VD2JP7WTVM" data-kind="table-row"><td>VM-FIBER-001(1)</td><td><code>scheduler_tests::join-only quiescence reports deadlock instead of running a blocked entry</code></td><td>structural</td></tr>
+<tr id="2N75X7MQWM" data-kind="table-row"><td>VM-FIBER-001(2)</td><td><code>AsyncOrderTests.PromiseJobsRunBeforeTheNextTimer</code>, <code>fiber_start_tests::a handoff runs the started fiber to its first stop and then its caller</code>, <code>FiberTests.ACompletedJoinAndATurnGoBeforeTheNextSpawnedFiber</code>, <code>FiberTests.AnAsyncCallRunsItsBodyToItsFirstStopAndASpawnOnlyQueues</code>, <code>host_turn_tests::other fibers run while a waiting operation is pending</code>, <code>ready_queue_tests::a cancelled fiber resumes as a task</code>, <code>ready_queue_tests::a fiber's own completions wake jobs, which run before a spawned task</code>, <code>ready_queue_tests::a turn goes behind the ready jobs and ahead of every task</code>, <code>ready_queue_tests::a yield lets the ready jobs and the tasks already queued go first</code>, <code>ready_queue_tests::a yielding loop and a chain of spawns never hold off a timer</code>, <code>ready_queue_tests::an isolate that ends during a chain of jobs wakes its joiner after them</code>, <code>scheduler_index_tests::a pass wakes port waiters past finished fibers in the order the table walk does</code>, <code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code></td><td>structural</td></tr>
+<tr id="W3WHN847XT" data-kind="table-row"><td>VM-FIBER-001(3)</td><td><code>fiber_start_tests::a handoff runs the started fiber to its first stop and then its caller</code>, <code>machine_drive_tests::a spent step budget does not let a spawned fiber run first</code>, <code>ready_queue_tests::a task stopped by its step budget resumes before the jobs it queued</code></td><td>structural</td></tr>
+<tr id="W95HQDKK1J" data-kind="table-row"><td>VM-FIBER-001(4)</td><td><code>ready_queue_tests::an instruction limit ends an endless chain of jobs</code>, <code>ready_queue_tests::cancellation from outside ends an endless chain of jobs</code></td><td>structural</td></tr>
+<tr id="VGFA1J3F17" data-kind="table-row"><td>VM-FIBER-002(1)</td><td><code>ready_queue_tests::a poll delivers a finished request while jobs wait, and its fiber keeps its place</code>, <code>ready_queue_tests::an isolate that ends during a chain of jobs wakes its joiner after them</code>, <code>ready_queue_tests::cancellation from outside ends an endless chain of jobs</code>, <code>ready_queue_tests::nothing from outside runs before a ready job</code>, <code>scheduler_tests::isolate cancellation wakes blocked fibers before selecting the next ready fiber</code></td><td>structural</td></tr>
+<tr id="AW8CM2WWBZ" data-kind="table-row"><td>VM-FIBER-002(2)</td><td><code>vm_debug_tests::step reports an outstanding timer while run waits for that work to finish</code></td><td>structural</td></tr>
+<tr id="7MBMEXXC3F" data-kind="table-row"><td>VM-FIBER-002(3)</td><td><code>scheduler_tests::join-only quiescence reports deadlock instead of running a blocked entry</code></td><td>structural</td></tr>
+<tr id="BSM55N7SDR" data-kind="table-row"><td>VM-FIBER-003(1)</td><td><code>vm_debug_tests::execution starts only entry fiber zero and reserves cancellation token zero</code></td><td>structural</td></tr>
+<tr id="0NA01GQRBT" data-kind="table-row"><td>VM-FIBER-003(2)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code></td><td>structural</td></tr>
+<tr id="QRND0DNYG5" data-kind="table-row"><td>VM-FIBER-003(3)</td><td><code>scheduler_tests::join-only quiescence reports deadlock instead of running a blocked entry</code>, <code>task_fault_scheduler_tests::a deadlock beside an unjoined fault reports the fault</code>, <code>task_fault_tests::an unjoined fault outranks a host-requested shutdown</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code></td><td>structural</td></tr>
+<tr id="XSVKA75KDP" data-kind="table-row"><td>VM-FIBER-004(1)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code>, <code>task_fault_tests::an entry fault and a hard trap still end the run at once</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code></td><td>structural</td></tr>
+<tr id="BBDAVTW518" data-kind="table-row"><td>VM-FIBER-004(2)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code>, <code>task_fault_tests::an entry fault and a hard trap still end the run at once</code></td><td>structural</td></tr>
+<tr id="DA66JZ94DA" data-kind="table-row"><td>VM-FIBER-005(1)</td><td><code>scheduler_index_tests::the scheduler's index forgets fibers once they stop</code>, <code>scheduler_tests::Async task protocol spawns, polls, yields, joins, and reads the value</code>, <code>scheduler_tests::fiber await returns zero for a cancelled target before or after parking</code>, <code>scheduler_tests::Fiber join parks until a yielded child publishes its result</code>, <code>task_fault_tests::a join delivers the fault with its own code, message and report, and where it was joined</code></td><td>structural</td></tr>
+<tr id="SWNGARA2Y8" data-kind="table-row"><td>VM-FIBER-005(2)</td><td><code>ready_queue_tests::a fiber's own completions wake jobs, which run before a spawned task</code>, <code>scheduler_tests::Async task protocol spawns, polls, yields, joins, and reads the value</code>, <code>scheduler_tests::Fiber join parks until a yielded child publishes its result</code>, <code>task_fault_tests::a join delivers the fault with its own code, message and report, and where it was joined</code></td><td>structural</td></tr>
+<tr id="8XZR55VPFP" data-kind="table-row"><td>VM-FIBER-005(3)</td><td><code>FiberTests.ConcreteAndProtocolAwaitJoinBeforeReading</code>, <code>task_fault_tests::a join delivers the fault with its own code, message and report, and where it was joined</code></td><td>structural</td></tr>
+<tr id="CXP9WBTVSG" data-kind="table-row"><td>VM-FIBER-005(4)</td><td><code>AsyncOrderTests.AnUnawaitedThrowBeforeTheFirstAwaitFailsTheRunAtItsEnd</code>, <code>AsyncOrderTests.AThrowBeforeTheFirstAwaitReachesTheAwaitAndNotTheCall</code>, <code>AsyncTests.AnAwaitedFaultTrapsWithItsOwnCode</code>, <code>fiber_start_tests::a turn-taking await of a faulted fiber rethrows after its turn</code>, <code>FiberTests.AThrowBeforeTheFirstStopFaultsTheTaskAndNotTheCaller</code>, <code>task_fault_tests::fiber await searches the awaiter's handlers and keeps the raise site</code></td><td>structural and executable</td></tr>
+<tr id="3Z0YV0K9WF" data-kind="table-row"><td>VM-FIBER-005(5)</td><td><code>AsyncLoweringTests.AnAwaitOfAFinishedTaskTakesOneTurn</code>, <code>AsyncOrderTests.AnAwaitOfASettledPromiseLetsTheCallerContinue</code>, <code>fiber_start_tests::a fault before the first stop faults the started fiber and not its caller</code>, <code>fiber_start_tests::a turn-taking await lets every ready job go first and no task</code>, <code>fiber_start_tests::a turn-taking await of a faulted fiber rethrows after its turn</code></td><td>structural and executable</td></tr>
+<tr id="GVMGPZX57R" data-kind="table-row"><td>VM-FIBER-005(6)</td><td><code>FiberTests.ACompletedJoinAndATurnGoBeforeTheNextSpawnedFiber</code>, <code>ready_queue_tests::a turn goes behind the ready jobs and ahead of every task</code></td><td>structural</td></tr>
+<tr id="36D1QN6PP5" data-kind="table-row"><td>VM-FIBER-006</td><td><code>LoopEmissionTests.OnlyInvariantLengthsPrecedeTheBackedgeTarget</code></td><td>unattributed</td></tr>
+<tr id="484GD5FG5R" data-kind="table-row"><td>VM-FIBER-006(1)</td><td><code>ready_queue_tests::a yield lets the ready jobs and the tasks already queued go first</code>, <code>ready_queue_tests::a yielding loop and a chain of spawns never hold off a timer</code>, <code>scheduler_tests::Async task protocol spawns, polls, yields, joins, and reads the value</code></td><td>structural</td></tr>
+<tr id="XZPXZWJ317" data-kind="table-row"><td>VM-FIBER-006(2)</td><td><code>scheduler_tests::a pre-cancelled fiber token is advisory and observable by the spawned worker</code></td><td>structural</td></tr>
+<tr id="13Q079WG73" data-kind="table-row"><td>VM-FIBER-006(3)</td><td><code>fiber_start_tests::fibers woken during a handoff wait behind its caller</code>, <code>ready_queue_tests::a fiber's own completions wake jobs, which run before a spawned task</code></td><td>structural</td></tr>
+<tr id="GT84Y0G7KG" data-kind="table-row"><td>VM-FIBER-006(4)</td><td><code>module_loader_tests::Module loader - a generic Class holds a settlement as a capability</code></td><td>structural</td></tr>
+<tr id="34BYJ4BEX4" data-kind="table-row"><td>VM-FIBER-006(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="DK9S2P879N" data-kind="table-row"><td>VM-FIBER-006(6)</td><td><code>AsyncOrderTests.AnAwaitOfASettledPromiseLetsTheCallerContinue</code>, <code>AsyncOrderTests.NestedCallsReturnInTheOrderOfTheCallStack</code>, <code>fiber_start_tests::a fault before the first stop faults the started fiber and not its caller</code>, <code>fiber_start_tests::a fiber is started at most once and never after it has run</code>, <code>fiber_start_tests::a handoff runs the started fiber to its first stop and then its caller</code>, <code>fiber_start_tests::a handoff to anything but the caller's own unstarted fiber traps with the queue unchanged</code>, <code>fiber_start_tests::a hard trap before the first stop reports the calls that led to it</code>, <code>fiber_start_tests::cancellation between a handoff and its target's first instruction runs neither</code>, <code>fiber_start_tests::fibers woken during a handoff wait behind its caller</code>, <code>fiber_start_tests::nested handoffs return in the order of the call stack</code>, <code>FiberTests.AnAsyncCallRunsItsBodyToItsFirstStopAndASpawnOnlyQueues</code>, <code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code></td><td>structural and executable</td></tr>
+<tr id="QK0QKYTTN9" data-kind="table-row"><td>VM-FIBER-007(1)</td><td><code>ready_queue_tests::a cancelled fiber resumes as a task</code>, <code>scheduler_tests::Cancellation wakes a fiber parked on a timer</code>, <code>scheduler_tests::Fiber cancellation ends a waiting service request</code></td><td>structural</td></tr>
+<tr id="EY9H5WBHEA" data-kind="table-row"><td>VM-FIBER-007(2)</td><td><code>scheduler_tests::a pre-cancelled fiber token is advisory and observable by the spawned worker</code></td><td>structural</td></tr>
+<tr id="2WMQP7F7F6" data-kind="table-row"><td>VM-FIBER-008(1)</td><td><code>host_turn_tests::shutdown ends a request pending in a finally, and a second one ends what cleanup asks for later</code>, <code>ready_queue_tests::cancellation from outside ends an endless chain of jobs</code>, <code>scheduler_tests::isolate cancellation wakes blocked fibers before selecting the next ready fiber</code>, <code>scheduler_tests::shutdown from another thread ends the requests a finally waits on</code></td><td>structural</td></tr>
+<tr id="JCB89CBHSY" data-kind="table-row"><td>VM-FIBER-008(2)</td><td><code>fiber_start_tests::cancellation between a handoff and its target's first instruction runs neither</code>, <code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="PR3CT95VZ0" data-kind="table-row"><td>VM-FIBER-008(3)</td><td><code>scheduler_tests::fiber await returns zero for a cancelled target before or after parking</code>, <code>scheduler_tests::shutdown inside an active finally waits for cleanup and bypasses catch handlers</code></td><td>structural</td></tr>
+<tr id="BH4C13DBHE" data-kind="table-row"><td>VM-FIBER-009(1)</td><td><code>fiber_start_tests::fibers woken during a handoff wait behind its caller</code>, <code>FiberTests.ATimerFiberNeedsTheClockGrantAtTheCall</code>, <code>scheduler_tests::the dispatch checks @timer_wait_ms's declared clock grant before its handler runs</code>, <code>scheduler_tests::Time sleep parks on the VM timer with a clock grant</code></td><td>structural</td></tr>
+<tr id="X2EJMG46XC" data-kind="table-row"><td>VM-FIBER-009(2)</td><td><code>vm_verifier_tests::the retired direct clock read is refused at load and has no handler</code></td><td>structural</td></tr>
+<tr id="TSB0ZZEFH8" data-kind="table-row"><td>VM-FIBER-009(3)</td><td><code>scheduler_tests::Scheduler signals wake only their own waiter</code></td><td>structural</td></tr>
+<tr id="046SK0AMCQ" data-kind="table-row"><td>VM-FIBER-009(4)</td><td><code>ready_queue_tests::nothing from outside runs before a ready job</code>, <code>TimerTests.ATimerWithoutTheClockTrapsAtTheCall</code></td><td>structural and executable</td></tr>
+<tr id="VCAB7YR3VG" data-kind="table-row"><td>VM-FIBER-010(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="GYH27SEHTZ" data-kind="table-row"><td>VM-FIBER-010(2)</td><td><code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="AXYHAVS1B5" data-kind="table-row"><td>VM-FIBER-010(3)</td><td><code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="VN51AHNN4W" data-kind="table-row"><td>VM-FIBER-010(4)</td><td><code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="P8CMAKBM7T" data-kind="table-row"><td>VM-FIBER-010(5)</td><td><code>scheduler_tests::shutdown inside an active finally waits for cleanup and bypasses catch handlers</code></td><td>structural</td></tr>
+<tr id="751NQQHMMX" data-kind="table-row"><td>VM-FIBER-011(1)</td><td><code>AsyncOrderTests.AnUnawaitedThrowBeforeTheFirstAwaitFailsTheRunAtItsEnd</code>, <code>fiber_start_tests::a fault before the first stop faults the started fiber and not its caller</code>, <code>FiberTests.AThrowBeforeTheFirstStopFaultsTheTaskAndNotTheCaller</code>, <code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code>, <code>task_fault_scheduler_tests::a deadlock beside an unjoined fault reports the fault</code>, <code>task_fault_tests::a join delivers the fault with its own code, message and report, and where it was joined</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code>, <code>task_fault_tests::fiber await searches the awaiter's handlers and keeps the raise site</code>, <code>trap_raise_tests::trap_raise in a spawned fiber ends the run, where a throw faults that fiber only</code></td><td>structural and executable</td></tr>
+<tr id="M8WJFP28E1" data-kind="table-row"><td>VM-FIBER-011(2)</td><td><code>fiber_start_tests::a fault before the first stop faults the started fiber and not its caller</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code></td><td>structural</td></tr>
+<tr id="WS2STBDQTR" data-kind="table-row"><td>VM-FIBER-011(3)</td><td><code>task_fault_tests::with several unjoined faults the first is reported and the rest are counted</code></td><td>structural</td></tr>
+<tr id="WEZXV7W1P6" data-kind="table-row"><td>VM-FIBER-011(4)</td><td><code>HostAbiConformanceTests.AnUnjoinedTaskFaultIsTheExitRecordsTrap</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code></td><td>structural and executable</td></tr>
+<tr id="7N01RT38TC" data-kind="table-row"><td>VM-FIBER-011(5)</td><td><code>HostAbiConformanceTests.AnUnjoinedTaskFaultIsTheExitRecordsTrap</code>, <code>task_fault_tests::an unjoined fault outranks a host-requested shutdown</code></td><td>structural and executable</td></tr>
+<tr id="Z1FT5SQCKX" data-kind="table-row"><td>VM-FIBER-011(6)</td><td><code>task_fault_scheduler_tests::a child isolate whose task faults unjoined exits failed with the fault</code></td><td>structural</td></tr>
+<tr id="MRGXX0XFNM" data-kind="table-row"><td>VM-FIBER-011(7)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="HX23XTHMXP" data-kind="table-row"><td>VM-FIBER-012(1)</td><td><code>async_scaling_tests::a hundred thousand sequential spawns and joins run</code>, <code>AsyncScalingTests.BatchesOfStartedTasksRunFarPastASixteenBitCount</code>, <code>AsyncScalingTests.SequentialAwaitsRunFarPastASixteenBitCount</code>, <code>scheduler_index_tests::the scheduler's index forgets fibers once they stop</code></td><td>structural and executable</td></tr>
+<tr id="6VXFH0P74B" data-kind="table-row"><td>VM-FIBER-012(2)</td><td><code>ready_queue_tests::nothing from outside runs before a ready job</code>, <code>scheduler_index_tests::a pass wakes port waiters past finished fibers in the order the table walk does</code></td><td>structural</td></tr>
+<tr id="D1CED78WTT" data-kind="table-row"><td>VM-FIBER-012(3)</td><td><code>AsyncScalingTests.BatchesOfStartedTasksRunFarPastASixteenBitCount</code>, <code>scheduler_index_tests::a root set read through the index equals one read from the whole table</code></td><td>structural and executable</td></tr>
+<tr id="EPAF66VMSX" data-kind="table-row"><td>VM-FIBER-012(4)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="YWJ4PM1F6H" data-kind="table-row"><td>VM-FIBER-013(1)</td><td><code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code>, <code>host_turn_tests::other fibers run while a waiting operation is pending</code>, <code>isolate_tests::a spawn holds the turn until its child is ready</code>, <code>scheduler_tests::A waiting request parks its fiber while another fiber runs</code>, <code>ServiceTurnTests.ASlowHandlerHoldsTheTurnAndAWaitingOperationDoesNot</code></td><td>structural</td></tr>
+<tr id="P280RK58E8" data-kind="table-row"><td>VM-FIBER-013(2)</td><td><code>host_turn_tests::a hold reports its own deadline and never another fiber's timer</code>, <code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code>, <code>isolate_tests::a spawn holds the turn until its child is ready</code></td><td>structural</td></tr>
+<tr id="C5CJYDMP4W" data-kind="table-row"><td>VM-FIBER-013(3)</td><td><code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code>, <code>isolate_tests::a spawn holds the turn until its child is ready</code>, <code>ServiceTurnTests.ASlowHandlerHoldsTheTurnAndAWaitingOperationDoesNot</code></td><td>structural</td></tr>
+<tr id="5ZE6GWQXHR" data-kind="table-row"><td>VM-FIBER-013(4)</td><td><code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

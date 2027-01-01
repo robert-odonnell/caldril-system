@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>One declared intrinsic table (D4)</title>
+<article id="AK0G7EDP0R" data-kind="log">
+<h1>One declared intrinsic table (D4)</h1>
+<p>The 2026-12-02 amendment moved execution charges to the VM's metered operations (OPCODE-006).
+The intrinsic table still generates identity, signature, grant, lifecycle, dispatch and surface declarations.
+Descriptions of generated costs below record the original design.</p>
+<p>Status: the direction is <strong>Settled</strong> (D4, 2026-11-30: one declared table now, holding each intrinsic's signature, interface method, cost, required grant and lifecycle, generating every copy and checked at load, with no RMOD change).
+The design below is how to do it.
+Sections 6.3, 7.3 and 9 were <strong>Proposed</strong>; the owner accepted every recommendation on 2026-11-30, so they are <strong>Settled</strong> as recommended.
+Date: 2026-11-30.
+Basis: caldril-system <code>main</code> at <code>6267d73e</code>.</p>
+<p><strong>Built (stream <code>vmline</code>, 2026-11-30):</strong> the table is <code>caldril-contracts/intrinsics.json</code>, imported once from the C++ and C# catalogues, the ledger, the Prelude, the C0 record's cost rows and the handler switch, which agreed on every id, name, arity and retirement.
+<code>rl run intrinsics.generate</code> (a .NET file-based program, <code>scripts/intrinsics/generate.cs</code>) writes the VM's catalogue and dispatch, the assembler's catalogue, the ledger, every Prelude declaration (in place, so the <code>// spec:</code> lines and the Prelude's types stay hand-written) and the profile's <code>String</code> members; <code>rl run intrinsics.check</code> joins <code>repo.verify</code> and <code>verify.fast</code>.
+The C++ enumeration takes the C# names.
+Grants are checked by the generated dispatch (INTRINSIC-004(3)), and each module's fixed grants are reported at load through Host ABI 2.3 and <code>Caldril.Hosting</code> (INTRINSIC-004(4), T1).
+The C# verifier refuses a retired id.
+<code>Prelude.rmod</code>, <code>Std.rmod</code> and <code>Caldril.TypeScript.Runtime.rmod</code> keep their bytes.
+Not built yet: operand kinds at load (section 5, item 1; the threat model's W5: a call window is a Transport register, so the check needs the loader's provenance of what was moved into it, not the function's declared kinds); the disassembler's names; generating <code>StringMethods.All</code>, the <code>Math</code> map and the whole Prelude; the catalogue table in the contract chapter; the cost functions as code (C0's step).</p>
+<p>The owner, on the Prelude: "the prelude was my attempt to move some shitty id numbers from c++ to figured out. but thats frail and complex."
+This design takes the id numbers out of every hand-kept copy and writes each one once.
+Section 7 answers when the Prelude's part in it, and the Prelude itself, can go.</p>
+<section id="BZM5E8N4Q0" data-kind="section">
+<h2>1. Summary</h2>
+<ul>
+<li><strong>One file</strong> holds every intrinsic: its id, its name, its typed signature and machine operands, the intrinsic interface and method it is, its failure behaviour, its cost function (C0), its required grant, its handler and its lifecycle.
+It replaces <code>IntrinsicLifecycle.json</code>.</li>
+<li><strong>A generator</strong> writes from it, and only from it: the VM's ids, arities, retired set, operand kinds, grants, costs, dispatch and names; the C# catalogue; the Prelude's intrinsic declarations; the TypeScript profile's view of them; and the catalogue table in the intrinsic contract chapter.
+A check in <code>repo.verify</code> fails when any generated file differs from what the table gives.</li>
+<li><strong>At load</strong>, the VM's verifier holds every <code>CALL_INTRINSIC</code> to its entry's operand and result kinds, not only its argument count.
+The C# verifier and the backend's IR verifier hold the same.</li>
+<li><strong>A required grant is enforced where it is declared:</strong> the generated dispatch checks it before the handler runs, with one fixed trap text.
+A handler can no longer require a grant its declaration does not name, which is the id-33 class of hidden rule.
+Four live intrinsics are in that class today (section 6.1).</li>
+<li><strong>No RMOD change.</strong>
+A module still names an intrinsic by number; the numbers do not change.
+<code>Prelude.rmod</code> is expected to keep its bytes.</li>
+<li><strong>The Prelude</strong> stops being where an id is decided now.
+The Prelude module, which owns the platform's built-in types, can go only at v7 (section 7).</li>
+</ul>
+</section>
+<section id="GRDV88CY4E" data-kind="section">
+<h2>2. Every place an intrinsic is declared today</h2>
+<p>An intrinsic is declared or restated in eleven places.
+Four of them are held together by tests that compare pairs; the rest are kept by hand.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Where</th><th>What it holds</th><th>How it is kept in agreement today</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>components/caldril-vm/src/runtime/vm/intrinsic_abi.h</code></td><td>the C++ <code>enum class IntrinsicId</code> (lines 10-198, 175 names), <code>kLastIntrinsicId</code> (201), the retired set as a <code>switch</code> (208-224), the arity array indexed by id (227-251)</td><td>by hand; the arity array is a positional list of 196 numbers</td></tr>
+<tr><td>2</td><td><code>components/caldril-vm/src/runtime/vm/opcodes/call_ops.h:466-642</code></td><td>the dispatch: one <code>case</code> per live id naming its handler class, plus 20 <code>#include</code>s of handler files</td><td>by hand; an id without a <code>case</code> traps <code>InvalidIntrinsic</code> at run time ("unknown intrinsic"), and the retired id 32 still has one (<code>call_ops.h:475</code>), unreachable because the verifier refuses it</td></tr>
+<tr><td>3</td><td><code>components/caldril-vm/src/runtime/vm/intrinsics/*.h</code> (20 files, 4,389 lines)</td><td>the handlers; three of the files check a grant themselves (<code>console_intrinsics.h:25</code>, <code>time_intrinsics.h:15,31</code>, <code>service_intrinsics.h:29,139</code>)</td><td>by hand</td></tr>
+<tr><td>4</td><td><code>components/caldril-vm/src/runtime/vm/verifier.cpp:644-685</code></td><td>the load-time rule: arity, the retired set, and five special cases by id (module state needs <code>MODULE_INIT</code>; 97 must be <code>ISOLATE_SPAWN</code>; 168's operand is a reference; 87's three operands are handles)</td><td>by hand</td></tr>
+<tr><td>5</td><td><code>components/caldril-compiler/src/csharp/Caldril.Rmod.Assembler/IntrinsicCatalog.cs</code></td><td>the C# <code>enum IntrinsicId</code> (175 names, 33 of them spelled differently from the C++ ones: <code>PrintString</code> and <code>PrintStr</code>, <code>StringLength</code> and <code>StrLen</code>) and a second positional arity array</td><td><code>IntrinsicCatalogTests</code> pins the arities; nothing compares it with the C++ copy</td></tr>
+<tr><td>6</td><td><code>components/caldril-compiler/src/csharp/Caldril.Rmod.Assembler/Modules/BytecodeVerifier.cs:1354-1388</code></td><td>the C# verifier's rule: arity and the 97 special case</td><td>by hand. It does not refuse a retired id, which the VM does (<code>verifier.cpp:653</code>): the two verifiers disagree</td></tr>
+<tr><td>7</td><td><code>caldril-contracts/IntrinsicLifecycle.json</code></td><td>the ledger: id, catalogue name, arity, lifecycle, surface, Prelude name, replacement, note, for all 175 ids</td><td><code>IntrinsicLifecycleTests</code> checks it against 5 and 8</td></tr>
+<tr><td>8</td><td><code>components/caldril-compiler/std/prelude.caldril</code> (1,201 lines)</td><td>138 <code>intrinsic contract(...)</code> declarations: id, tier, failure style, documentation text, <code>method(...)</code> binding, witnesses, typed signature; and the intrinsic interfaces (<code>Array&lt;T&gt;</code>, <code>String</code>, <code>Object</code>, <code>result</code>, <code>Awaitable</code>, <code>Task</code>) whose methods those bindings fill</td><td><code>TypeCheckingSignatureTests</code> checks arities against 5. The documentation text is checked by nothing</td></tr>
+<tr><td>9</td><td><code>components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Library/lib.profile.d.ts:308-337</code></td><td>the TypeScript view of <code>String</code>'s intrinsic methods, with their documentation</td><td><code>StringMethodTests</code> checks it against the <code>String</code> that <code>Prelude.rmod</code> exports</td></tr>
+<tr><td>10</td><td>TypeScript lowering tables: <code>Lowerer.StringMethods.cs:66-100</code> (<code>StringMethods.All</code>), <code>Caldril.TypeScript.Runtime/RuntimeLibrary.Numbers.cs:22-46</code> (<code>Math</code> to id)</td><td>which intrinsic each TypeScript member is, and its parameter kinds</td><td><code>StringMethodTests</code> for the first; nothing for the second</td></tr>
+<tr><td>11</td><td><code>spec/60-contracts-and-host-profiles/04-intrinsic-contract.html</code></td><td>the counts (138 public, 5 internal, 32 retired), the retired list in prose (INTRINSIC-002(4)), and one amendment paragraph per new id</td><td>by hand</td></tr>
+</tbody>
+</table>
+<p>Beyond these, the compilers use intrinsics by enum member: 184 references in 39 C# files (the Caldril compiler's <code>BodyTyping.cs</code>, <code>FunctionLowering.cs</code>, <code>MirCompiler.cs</code>, <code>Families.cs</code>, <code>CallResolver.cs</code>, <code>BodyEmitter.cs</code>; the shared backend's emitters and <code>IrCode.cs</code>), and 153 <code>IntrinsicId::</code> references in 5 VM files.
+Each use that constructs a call states the result type itself (<code>IrCode.Intrinsic(id, resultType, ...)</code>, <code>IrCode.cs:52</code>), and the IR verifier checks only the arguments' own well-formedness (<code>IrVerifier.Body.cs:411-412</code>).
+The disassembler prints an intrinsic as a bare number (<code>vm_disasm.cpp:105-107</code>).</p>
+<p>The specification already describes the arrangement as "a checked join of four views" (CONTRACT-INTRINSICS, "Contract join"), and states that only selected identities are evidenced across the C++ and C# catalogues.
+The cost is visible in the amendment log of that chapter: each new intrinsic is a paragraph, a reservation in a wave brief, and edits in seven files.</p>
+</section>
+<section id="1KKF0NEC20" data-kind="section">
+<h2>3. The table</h2>
+<section id="T0REZYGRME" data-kind="section">
+<h3>3.1 Where and in what form</h3>
+<p><code>intrinsics.json</code> in caldril-contracts, a component of its own, because the VM, both compilers and the specification read it and none of them owns it.
+JSON because the ledger it replaces is JSON, every tool in the repository reads it without a parser of its own, and a diff of one entry is one block.
+The file is hand-edited; everything derived from it is generated.</p>
+</section>
+<section id="VZN6D55DKR" data-kind="section">
+<h3>3.2 One entry</h3>
+<pre><code data-lang="json">{
+  "id": 167,
+  "name": "StringIndexOf",
+  "lifecycle": "live",
+  "surface": "public",
+  "family": "string",
+  "prelude": "string_index_of",
+  "typeParameters": [],
+  "parameters": [
+    { "name": "s", "type": "string" },
+    { "name": "needle", "type": "string" },
+    { "name": "fromByte", "type": "i32" }
+  ],
+  "result": "i32",
+  "machine": { "operands": ["String", "String", "I32"], "result": "I32" },
+  "method": { "interface": "String", "name": "index_of" },
+  "failure": { "style": "trap", "traps": ["InvalidString"] },
+  "grant": null,
+  "cost": "1 + B(len(s) - fromByte + len(needle))",
+  "handler": "StringIndexOfHandler",
+  "flags": [],
+  "views": { "typescript": { "member": "String.index_of", "offsets": ["fromByte"] } },
+  "documentation": "the least byte offset at or after fromByte where needle's bytes occur, or -1",
+  "records": [],
+  "rules": ["STD-STR-017"]
+}</code></pre>
+</section>
+<section id="3Z19DZBG2J" data-kind="section">
+<h3>3.3 The fields</h3>
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th><th>Today's home</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>the RMOD identity, written once; never reused (INTRINSIC-005(1))</td><td>1, 5, 7, 8</td></tr>
+<tr><td><code>name</code></td><td>one name for both languages, the ledger's catalogue name (<code>StringConcat</code>, not <code>StrCat</code>)</td><td>1, 5, 7</td></tr>
+<tr><td><code>lifecycle</code></td><td><code>live</code> or <code>retired</code>; a retired entry keeps its id, name, arity, replacement and note</td><td>1, 7</td></tr>
+<tr><td><code>surface</code></td><td><code>public</code> (a Prelude declaration), <code>internal</code> (compiler-emitted, no Prelude name: 14, 171, 172), <code>legacy</code> (10, 64)</td><td>7</td></tr>
+<tr><td><code>prelude</code>, <code>typeParameters</code>, <code>parameters</code>, <code>result</code></td><td>the typed signature the compilers check calls against</td><td>8</td></tr>
+<tr><td><code>machine</code></td><td>the operand and result kinds the verifier checks at load, in <code>VmValueType</code>'s names (<code>module_image.h:31-46</code>), with <code>Generic(T)</code> for an operand whose kind follows a witness. Machine arity is the operand count, compiler-supplied hidden operands included (INTRINSIC-003(2))</td><td>1, 5 (arity only)</td></tr>
+<tr><td><code>witnesses</code></td><td><code>type_witness(0, T, exact)</code> and the reference flag, as the Prelude writes them</td><td>8</td></tr>
+<tr><td><code>method</code></td><td>the intrinsic interface and method the intrinsic is, or <code>null</code> for a free intrinsic (the owner's rule that intrinsics belong to intrinsic interfaces)</td><td>8</td></tr>
+<tr><td><code>failure</code></td><td>the style (<code>trap</code>, <code>result</code>, <code>sentinel</code>; INTRINSIC-004) and the trap codes it may raise</td><td>8, as prose</td></tr>
+<tr><td><code>grant</code></td><td><code>null</code>, a fixed grant (<code>{"service": "clock", "rights": ["invoke"]}</code>), <code>"capability"</code> (authority comes from a capability operand: mailboxes, services, isolate handles) or <code>"argument"</code> (the service its operand names: 98, 99)</td><td>3, as code</td></tr>
+<tr><td><code>cost</code></td><td>the C0 cost function, in the closed language of the C0 record</td><td>none</td></tr>
+<tr><td><code>handler</code></td><td>the handler class; the dispatch is generated from it</td><td>2</td></tr>
+<tr><td><code>flags</code></td><td>the verifier's special cases as named properties: <code>needs-module-init</code> (171, 172), <code>opcode-only: ISOLATE_SPAWN</code> (97), <code>reference-operand: 1</code> (168), <code>parks</code> (the intrinsics that block)</td><td>4</td></tr>
+<tr><td><code>views</code></td><td>how another language sees it: the TypeScript member, which parameters are checked <code>i32</code> offsets</td><td>9, 10</td></tr>
+<tr><td><code>documentation</code></td><td>the text the Prelude and <code>lib.profile.d.ts</code> show; it never states a grant or a cost, which the generator adds from <code>grant</code> and <code>cost</code></td><td>8, 9</td></tr>
+<tr><td><code>replacement</code>, <code>note</code></td><td>for a retired entry</td><td>7</td></tr>
+<tr><td><code>records</code>, <code>rules</code></td><td>the decision records and spec rules it rests on</td><td>11, as prose</td></tr>
+</tbody>
+</table>
+<p>The table also lists the Prelude's own types (<code>Token&lt;T&gt;</code>, <code>Cap&lt;S&gt;</code>, <code>Mailbox</code>, <code>Supervision</code>, <code>WorldService</code>, <code>result</code>, <code>Awaitable&lt;T&gt;</code>, <code>Task&lt;T&gt;</code>, and the interfaces <code>Array&lt;T&gt;</code>, <code>Object</code> and <code>String</code>), with their roles, so that the whole Prelude can be generated (section 7).
+An intrinsic interface's method list is not written: it is the entries whose <code>method</code> names it.</p>
+<p>The table holds intrinsics only.
+Opcodes keep the opcode contract; natives get D11's native-contract table, which is the same idea for host interfaces and is a separate record.</p>
+</section>
+<section id="8T1RXGGJNC" data-kind="section">
+<h3>3.4 Adding an intrinsic</h3>
+<p>A stream adds one entry with the id its wave brief reserved (the numbers rule of <code>engineering/ids/README.html</code> stands: compiled code needs a number before the merge), writes the handler, and runs <code>rl run intrinsics.generate</code>.
+Nothing else is edited by hand: no arity array, no enum, no <code>case</code>, no Prelude declaration, no ledger line, no count in the spec.</p>
+</section>
+</section>
+<section id="PZYFRB5Z6H" data-kind="section">
+<h2>4. What the generator writes</h2>
+<p><code>rl run intrinsics.generate</code> (a small C# tool beside the other compiler tools, since it needs only <code>System.Text.Json</code>) writes, each with a header naming the table and saying it is generated:</p>
+<table>
+<thead>
+<tr><th>Output</th><th>Replaces</th></tr>
+</thead>
+<tbody>
+<tr><td><code>components/caldril-vm/src/runtime/vm/intrinsic_table.generated.h</code>: the <code>IntrinsicId</code> enum, <code>kLastIntrinsicId</code>, <code>isRetiredIntrinsicId</code>, the arity table, the operand-kind table, the grant table, the cost functions as <code>constexpr</code> code, and the names</td><td><code>intrinsic_abi.h</code>'s body (the header keeps its name and includes the generated one)</td></tr>
+<tr><td><code>components/caldril-vm/src/runtime/vm/intrinsic_dispatch.generated.h</code>: the <code>switch</code> from id to handler, the includes, and the grant check before each handler that declares one</td><td><code>call_ops.h:466-642</code></td></tr>
+<tr><td><code>components/caldril-compiler/src/csharp/Caldril.Rmod.Assembler/IntrinsicCatalog.generated.cs</code>: the enum, arities, retired set, operand kinds, signatures and costs</td><td><code>IntrinsicCatalog.cs</code>'s body</td></tr>
+<tr><td><code>components/caldril-compiler/std/prelude.caldril</code>, whole: the 138 public declarations, in id order, with <code>grant</code> and <code>cost</code> stated in each documentation text, and the Prelude's types</td><td>the hand-written Prelude</td></tr>
+<tr><td>the <code>String</code> block of <code>lib.profile.d.ts</code> (between generated markers) and <code>StringMethods.All</code>'s data; the <code>Math</code> map of <code>RuntimeLibrary.Numbers.cs</code></td><td>9 and 10</td></tr>
+<tr><td>a catalogue table in <code>04-intrinsic-contract.html</code> between generated markers, as the conformance tables are, with every id, name, arity, surface, lifecycle, grant and cost</td><td>the counts and the retired list in prose; the per-id amendment paragraphs stop</td></tr>
+<tr><td>the disassembler's names: <code>call_intrinsic 167 ; String.index_of</code></td><td>the bare number</td></tr>
+</tbody>
+</table>
+<p><code>rl run intrinsics.check</code> generates into a scratch directory and compares; it joins <code>repo.verify</code> beside <code>ids.check</code> and <code>docs.check</code>.
+The generated files are checked in, so building the VM or the compiler needs no generator, and a reviewer sees what a table change does to every copy.</p>
+<p>Everything the compilers use by enum member keeps compiling: the members are generated with the same values.
+The C++ members take the table's names, one mechanical rename of 153 references in 5 files (the C3 rename tool's job, or a generated alias header for one release).</p>
+</section>
+<section id="Y3QW7ZCFY2" data-kind="section">
+<h2>5. What is checked at load</h2>
+<p>No RMOD change: a module still carries <code>CALL_INTRINSIC id, argc</code>, and the table is compiled into the VM.
+What the VM checks of that instruction grows.</p>
+<ol>
+<li><strong>Operand and result kinds.</strong>
+For a closed function, the verifier holds registers <code>r1..rN</code> to the entry's <code>machine.operands</code> and <code>r0</code> to its <code>machine.result</code>, through the function's declared register kinds.
+For comparison, VM-VER-008 checks argument and result types at explicit-window calls.
+Fixed-window calls stage their arguments in Transport registers.
+A <code>Generic(T)</code> operand is held to the kind its witness operand names (VM-VER-007), where the witness is a constant; otherwise it is left to the handler, as now.
+Today only the argument count is checked (<code>verifier.cpp:644-650</code>), and a handler finds a wrong kind at run time.</li>
+<li><strong>The special cases become flags.</strong>
+The five checks by id in <code>verifier.cpp:657-683</code> become rules over <code>flags</code>, so the next intrinsic with the same property needs no new code.</li>
+<li><strong>The same rule in C#.</strong>
+The C# verifier (<code>BytecodeVerifier.cs:1354</code>) is generated from the same tables and gains the retired refusal it lacks.
+The backend's IR verifier checks each <code>IrExpression.Intrinsic</code> against the entry's signature, so a frontend that states the wrong result type is caught before emission.</li>
+<li><strong>The handler set is complete.</strong>
+The generated dispatch has a <code>case</code> for every live id and none for a retired one; a live id without a handler class fails the build, not a run.</li>
+</ol>
+<p>Hand-built modules that pass today's verifier but give an intrinsic an operand of the wrong kind are refused at load.
+No compiler emits one: the shared backend and the Caldril compiler both take their operand kinds from the same signatures.
+The first build measures it on the corpus and the kept modules (the loader fuzzer's 188 seeds) before the rule is switched on.</p>
+</section>
+<section id="YWQZ8F74V5" data-kind="section">
+<h2>6. Grants: closing the id-33 class</h2>
+<section id="C0V7K2Y725" data-kind="section">
+<h3>6.1 The class</h3>
+<p>A grant check written inside a handler is invisible to everything that describes the intrinsic.
+Four live intrinsics need a grant that their declarations do not state:</p>
+<table>
+<thead>
+<tr><th>Id</th><th>Intrinsic</th><th>The handler requires</th><th>The Prelude says</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>@print_i32</code></td><td>the console grant with <code>write</code> (<code>console_intrinsics.h:22-25</code>, then the request's rights check, <code>service_intrinsics.h:138-139</code>)</td><td>"writes an i32 or traps on host console failure"</td></tr>
+<tr><td>4</td><td><code>@print_bool</code></td><td>as 1</td><td>"writes a bool or traps on host console failure"</td></tr>
+<tr><td>5</td><td><code>@print_string</code></td><td>as 1</td><td>"writes a string or traps for an invalid string handle or host console failure"</td></tr>
+<tr><td>33</td><td><code>@time_sleep_ms</code></td><td><code>clock:invoke</code> (<code>time_intrinsics.h:31-32</code>)</td><td>"parks the calling fiber on the VM timer; <strong>no world grant is needed</strong>"</td></tr>
+</tbody>
+</table>
+<p>The assessment named 33 (section 1a, item 6).
+1, 4 and 5 are the same defect, silent rather than wrong.
+The Prelude's <code>@exit</code> (3) is a third kind of drift: it says "terminates the process", and the handler ends the run (<code>fiber_intrinsics.h:52-58</code>).</p>
+</section>
+<section id="EN7AW413M3" data-kind="section">
+<h3>6.2 The fix</h3>
+<ul>
+<li>The entry's <code>grant</code> field is the only statement of a fixed grant.
+The generated dispatch checks it before the handler runs and traps <code>GrantMissing</code> with one text for every intrinsic: <code>"&lt;prelude name&gt; requires &lt;service&gt;:&lt;right&gt;"</code>. The handlers' own checks of ambient grants go.</li>
+<li>The Prelude's and <code>lib.profile.d.ts</code>'s documentation are generated from <code>documentation</code> plus <code>grant</code>, so the declaration and the enforcement are one datum.</li>
+<li>One structural test holds the rule: no handler file reads <code>ambientRights</code> or <code>ambientCapability</code>, except the two whose grant is <code>"argument"</code> (98, 99) and the console request it builds for 1, 4 and 5 after the dispatch's check.
+One run-time test shows the generated check on one intrinsic, with and without its grant.</li>
+</ul>
+</section>
+<section id="SYYXYTN026" data-kind="section">
+<h3>6.3 Checking a grant at load (Settled as recommended, 2026-11-30)</h3>
+<p>D4's text in the assessment (section 3.7) asks for the required grant to be "checked at load, as natives are". Natives are refused at load when the host has not granted what their module declares (VM-NATIVE-001).
+For intrinsics, the same refusal per module would refuse every TypeScript program run without a clock grant: <code>components/caldril-compiler/std/time.caldril:34,37</code> calls <code>@time_sleep_ms</code>, and every TypeScript program links Std.</p>
+<p><strong>Recommended:</strong></p>
+<ul>
+<li><strong>Now:</strong> enforce at the call, from the table, as 6.2 says; and at load compute each module's set of fixed grants from its intrinsic calls and report it to the host (a query beside the <code>surface</code> stream's digest query), so a host can refuse a program up front.</li>
+<li><strong>After the Std split (C4):</strong> when time and console live in Platform modules that a program links only if it uses them, refuse at load as natives do.
+A program that links no clock module then never needs the clock grant at load.</li>
+</ul>
+</section>
+</section>
+<section id="P9897F3KN2" data-kind="section">
+<h2>7. The Prelude</h2>
+<section id="7DJ3S1HNP8" data-kind="section">
+<h3>7.1 Its three roles today</h3>
+<ol>
+<li><strong>An id registry for the compilers.</strong>
+The Caldril compiler reads <code>prelude.caldril</code> as source on every compilation (<code>PreludeLoader.cs</code>, <code>PreludeCompiler.cs</code>) and takes each intrinsic's id, signature and method binding from its <code>intrinsic contract(...)</code>; the TypeScript frontend's string view is checked against it.
+This is the role the owner describes.</li>
+<li><strong>The owner of the platform's built-in types.</strong>
+<code>Prelude.rmod</code> (2,970 bytes, no functions) exports 11 types: the role interfaces and markers and the intrinsic interfaces.
+Every module names it as its module reference at ordinal 0 (<code>Prelude.cs</code>, CMP-IR-013; the VM excuses that reference from digest pinning, <code>module_image.cpp:4244</code>), and a module that imports one of its types pins its digest (RMOD-DEPENDENCY-001).</li>
+<li><strong>The documentation of each intrinsic</strong> (failure style and text), which nothing checks.</li>
+</ol>
+</section>
+<section id="ZYMKPEEC7K" data-kind="section">
+<h3>7.2 What goes, and when</h3>
+<table>
+<thead>
+<tr><th>Role</th><th>Can it go?</th><th>When</th></tr>
+</thead>
+<tbody>
+<tr><td>Id registry</td><td><strong>Yes.</strong> The table decides ids; <code>prelude.caldril</code> is generated from it, so an id is no longer written in Caldril source, and nobody keeps <code>id = N</code> in agreement with C++</td><td><strong>Now</strong>, with this design. Nothing in RMOD changes</td></tr>
+<tr><td>Documentation</td><td><strong>Yes</strong>, into the table's <code>documentation</code>, <code>failure</code>, <code>grant</code> and <code>cost</code></td><td><strong>Now</strong></td></tr>
+<tr><td>The generated <code>prelude.caldril</code> itself</td><td>It stays, generated, while the Caldril compiler binds intrinsics from Caldril declarations. The compiler can read the table instead (its <code>intrinsic contract</code> binding is one pass, <code>BindingCompiler.cs</code>), and then the file goes</td><td><strong>When the compiler reads the table</strong>: C2's binding work, not before C2's switch, so the old and new Caldril compilers are not both changed</td></tr>
+<tr><td>The Prelude module (<code>Prelude.rmod</code>)</td><td><strong>Not before v7.</strong> Its 11 types are named by every module's ordinal-0 reference and pinned by importers' digests; removing it changes what a module references</td><td><strong>At v7</strong>, when the type graph makes the built-in types the VM's own entries, defined by the table and known to the loader without a module</td></tr>
+</tbody>
+</table>
+</section>
+<section id="J16293JJJV" data-kind="section">
+<h3>7.3 At v7: intrinsics by name (Proposed)</h3>
+<p>The numbers can leave modules altogether.
+At v7, a module would list the intrinsics it calls by name in an intrinsic-import table, as it lists natives, and <code>CALL_INTRINSIC</code> would index that table.
+The loader resolves each name against the VM's table and refuses an unknown or retired name at load, with the name in the diagnostic.
+The id becomes the VM's private index: no stream reserves a number, no brief carries one, and an RMOD file does not change meaning if the VM renumbers.
+That is the "figured out" end the owner describes.
+It costs a few bytes a module and one more section kind, and belongs in the v7 batch (D6), where the format breaks once anyway.
+<strong>Recommended: yes, in the v7 design record.</strong></p>
+</section>
+</section>
+<section id="JTDBM4MV11" data-kind="section">
+<h2>8. Migration, in milestones</h2>
+<p>Each step keeps every module's bytes and behaviour, and has its own gate.</p>
+<ol>
+<li><strong>Build the table from today's copies.</strong>
+A one-time import from 5, 7 and 8, with the grant, flags and cost fields filled by hand from sections 6 and C0.
+The import fails on any disagreement between the copies.
+Gate: <code>rl run intrinsics.check</code> against today's files shows no difference except formatting.</li>
+<li><strong>Generate the C++ and C# catalogues and the dispatch.</strong>
+Gate: <code>vm.test</code>, the compiler suites, and native = WASM on the kept modules, unchanged.</li>
+<li><strong>Generate the Prelude and the TypeScript view.</strong>
+Gate: <code>Prelude.rmod</code>'s digest unchanged (the declarations carry no bytes into it), <code>StringMethodTests</code>, the corpus.</li>
+<li><strong>Move grants to the dispatch.</strong>
+Gate: the two tests of 6.2; the corpus under its usual grants.</li>
+<li><strong>Check operand kinds at load,</strong> in both verifiers and the IR verifier.
+Gate: the corpus, the kept modules and the loader fuzzer's seeds all still load.</li>
+<li><strong>Retire the ledger and the spec's hand counts.</strong>
+Gate: <code>docs.check</code>, <code>conformance.check</code>.</li>
+<li><strong>Wire the costs</strong> when C0 is built (its own gate).
+Done 2026-11-30: the table's costs compile to <code>intrinsic_cost.generated.h</code> and the opcode contract's charge table ("As built").</li>
+</ol>
+</section>
+<section id="PJ07GNA5GM" data-kind="section">
+<h2>9. Open for the owner (Proposed)</h2>
+<table>
+<thead>
+<tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
+</thead>
+<tbody>
+<tr><td>T1</td><td>Grant at load: refuse per module now, or enforce at the call and report at load until the Std split (6.3)?</td><td>Enforce at the call and report at load now; refuse at load after C4.</td></tr>
+<tr><td>T2</td><td>Where the table lives</td><td>caldril-contracts, beside the service contracts: the VM reads it as much as the compilers do.</td></tr>
+<tr><td>T3</td><td>One spelling for both languages: the C# names (the ledger's catalogue names)?</td><td>Yes; the C++ enum members are renamed once.</td></tr>
+<tr><td>T4</td><td>Intrinsics by name at v7 (7.3)?</td><td>Yes, in the v7 design record.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="D41032K7G5" data-kind="section">
+<h2>10. Spec amendments (proposed text; not applied here)</h2>
+<ul>
+<li><strong>CONTRACT-INTRINSICS, "Contract join":</strong> replace the four views with "one table, <code>caldril-contracts/intrinsics.json</code>, from which the VM catalogue, the assembler catalogue, the Prelude's declarations and the profile's view are generated; <code>rl run intrinsics.check</code> holds them equal".</li>
+<li><strong>INTRINSIC-002(1):</strong> the counts become the generated catalogue's.</li>
+<li><strong>VM-VER-009, added:</strong> "An intrinsic call's argument and result registers hold the kinds its catalogue entry declares."</li>
+<li><strong>INTRINSIC-004, added:</strong> "An intrinsic that needs a grant declares it; the VM checks it before the intrinsic runs and traps <code>GrantMissing</code> naming the intrinsic and the grant.
+No intrinsic checks a grant it does not declare."</li>
+</ul>
+</section>
+</article>

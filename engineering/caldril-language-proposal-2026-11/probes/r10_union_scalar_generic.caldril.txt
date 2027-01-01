@@ -1,0 +1,2 @@
+using Std;
+fn main() -> i32 { let l = new List<string | f64>(); return 0; }

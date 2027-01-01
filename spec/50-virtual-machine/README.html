@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Virtual machine architecture and specification</title>
+<article id="VM-INDEX" data-kind="specification-index">
+<h1>Virtual machine architecture and specification</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Virtual machine architecture and specification</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-INDEX</li></ul></td></tr>
+</table>
+<p>This part owns execution, verification, memory, scheduling, isolation, and runtime enforcement.
+Shared serialized and host-facing boundaries are owned by Contracts and Host Profiles.</p>
+<section id="E1DY2HV5CG" data-kind="section">
+<h2>Chapters</h2>
+<table>
+<thead>
+<tr><th align="right">No.</th><th>Chapter</th><th>Current authority</th><th>Scope</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">01</td><td><a href="01-machine-model.html">Machine model</a></td><td>APPROVED</td><td>execution domains, program image, deterministic core, and machine lifecycle</td></tr>
+<tr><td align="right">02</td><td><a href="02-values-slots-and-handles.html">Values, slots, and handles</a></td><td>NORMATIVE</td><td>32-bit slots, primitive values, references, opaque handles, and runtime typing</td></tr>
+<tr><td align="right">03</td><td><a href="03-runtime-layouts.html">Runtime layouts</a></td><td>NORMATIVE</td><td>objects, arrays, strings, closures, structs, reference maps, and dispatch tables</td></tr>
+<tr><td align="right">04</td><td><a href="04-loading-and-linking.html">Loading and linking</a></td><td>APPROVED</td><td>module graph, imports, exports, identities, and publication</td></tr>
+<tr><td align="right">05</td><td><a href="05-generic-instantiation.html">Generic instantiation</a></td><td>APPROVED</td><td>closed keys, symbolic recipes, patching, transactions, and budgets</td></tr>
+<tr><td align="right">06</td><td><a href="06-bytecode-verification.html">Bytecode verification</a></td><td>APPROVED</td><td>frames, operands, targets, evidence, handlers, and rejection rules</td></tr>
+<tr><td align="right">07</td><td><a href="07-execution-and-calls.html">Execution and calls</a></td><td>APPROVED</td><td>instruction dispatch, frames, registers, calls, returns, and indirect dispatch</td></tr>
+<tr><td align="right">08</td><td><a href="08-traps-and-unwinding.html">Traps and unwinding</a></td><td>APPROVED</td><td>trap categories, handlers, cleanup, precedence, and isolate termination</td></tr>
+<tr><td align="right">09</td><td><a href="09-memory-and-garbage-collection.html">Memory and garbage collection</a></td><td>NORMATIVE</td><td>heaps, roots, marking, allocation, collection, and runtime checks</td></tr>
+<tr><td align="right">11</td><td><a href="11-fibers-and-scheduler.html">Fibers and scheduler</a></td><td>APPROVED</td><td>ready queues, parking, wake sources, timers, cancellation, and completion</td></tr>
+<tr><td align="right">12</td><td><a href="12-isolates-and-supervision.html">Isolates and supervision</a></td><td>APPROVED</td><td>independent state, bootstrap, readiness, join, cancellation, and exit records</td></tr>
+<tr><td align="right">13</td><td><a href="13-ports-and-delivery.html">Ports and delivery</a></td><td>APPROVED</td><td>port handles, ownership, copied payloads, queueing, and rejection</td></tr>
+<tr><td align="right">14</td><td><a href="14-capabilities-and-world-services.html">Capabilities and world services</a></td><td>NORMATIVE</td><td>authority, grants, attenuation, budgets, and VM enforcement</td></tr>
+<tr><td align="right">15</td><td><a href="15-diagnostics-and-observability.html">Diagnostics and observability</a></td><td>NORMATIVE</td><td>traces, statistics, monitoring, and machine diagnostics</td></tr>
+<tr><td align="right">16</td><td><a href="16-vm-conformance.html">VM conformance</a></td><td>APPROVED</td><td>native tests, malformed modules, scheduling, memory, and executable modules</td></tr>
+<tr><td align="right">17</td><td><a href="17-host-natives.html">Host natives</a></td><td>APPROVED</td><td>binding at load, witnesses, <code>CALL_NATIVE</code>, host objects, and the run's result</td></tr>
+<tr><td align="right">18</td><td><a href="18-relocating-stores.html">The capture-cell flag</a></td><td>DRAFT</td><td>how a module marks a capture cell, and that a cell never crosses an isolate</td></tr>
+</tbody>
+</table>
+<p>Authority reflects each chapter's declared review state.</p>
+</section>
+<section id="M60P57DQFR" data-kind="section">
+<h2>Runtime relationships</h2>
+<pre><code data-lang="mermaid">flowchart TB
+    Machine["Machine"]
+    Isolate["Isolate"]
+    Fiber["Fiber"]
+    Heap["Heap"]
+    Port["Port table"]
+
+    Machine --&gt; Isolate
+    Isolate --&gt; Fiber
+    Isolate --&gt; Heap
+    Isolate --&gt; Port</code></pre>
+<p>Host profiles may realize isolate scheduling differently while preserving the same shared-nothing and program-visible behavior.</p>
+</section>
+</article>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the grammar gaps</title>
+<article id="SXD25TS5XR" data-kind="log">
+<h1>Phase 3: the grammar gaps</h1>
+<p>History: the design note of wave 5. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The owner narrowed 14 item 34 after measurement: fix arrow functions as a conditional's branches in the grammar, give identifiers every Unicode plane through rdpg's lexer, tighten the grammar against the invalid inputs it accepts and show that the new compiler refuses the rest, keep JavaScript's quirks refused with clear errors, and leave the frozen legacy TypeScript frontend parsing what it parses today.
+This note records how.
+Branch <code>ts-phase3-w5-grammar</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+Date: 2026-11-27.</p>
+<section id="BP4CPPCXDC" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>compiler/grammar/TypeScript.ebnf</code></td><td>A conditional's branches read again (section 2); identifiers by <code>@property</code> (section 3); five tightenings (section 4)</td></tr>
+<tr><td><code>rdpg/Rdpg.Planning/Lexing/UnicodeProperties*.cs</code> (new), <code>LexerBuilder.cs</code>, <code>Rdpg.Core</code></td><td><code>@property(ID_Start, ID_Continue)</code></td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Syntax/SyntaxChecks.cs</code> (new)</td><td>What the new compiler refuses in a tree the grammar accepted (sections 4 and 5)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Syntax/SyntaxTree.cs</code></td><td>Lexical errors in TypeScript's words; NEXT LINE named; no second complaint at a lexical error</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Ast/AstBuilder*.cs</code></td><td>The branch rules build what SingleExpression's do</td></tr>
+<tr><td><code>rdpg/tools/RdpgParserInspector/reference-go/facts.mjs</code>, <code>expected-upstream.json</code></td><td>The structural comparison reads the branch rules; the re-recorded result (section 7)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/GrammarGapsTests.cs</code>, <code>UpstreamInvalidSyntaxTests.cs</code> (new)</td><td>52 cases from TypeScript source; every invalid upstream unit the grammar accepts, compiled</td></tr>
+</tbody>
+</table>
+</section>
+<section id="6S4H5ZB01E" data-kind="section">
+<h2>2. Arrow functions as a conditional's branches</h2>
+<p><code>x ? y =&gt; ({ y }) : z =&gt; ({ z })</code> was a syntax error: the true branch's arrow function took <code>({ y }) : z =&gt; ({ z })</code> as its body, an arrow function with the return type <code>z</code>, and the conditional then had no <code>:</code>.
+TypeScript's parser reads the true branch with a flag that refuses such a return type unless another <code>:</code> follows it.</p>
+<p><strong>The rule.</strong>
+The true branch is read as any other operand when a <code>:</code> follows that reading.
+When none does, both branches are read again under a rule of their own: a parenthesised expression followed by <code>:</code> is that expression, never an arrow function's parameters with a return type, and <code>async (c) :</code> is a call of <code>async</code>.
+The rule carries along the branch, into an arrow function's expression body, the right of an assignment and both branches of a conditional inside it, but not into brackets, arguments or bodies, which are read as ever.</p>
+<table>
+<thead>
+<tr><th>Input</th><th>Reading</th></tr>
+</thead>
+<tbody>
+<tr><td><code>x ? y =&gt; ({ y }) : z =&gt; ({ z })</code></td><td>the true branch's body is <code>({ y })</code></td></tr>
+<tr><td><code>b ? (c) : d =&gt; e</code></td><td><code>(c)</code>, and the arrow function the false branch</td></tr>
+<tr><td><code>a ? (b) =&gt; (c) : d =&gt; e</code></td><td>the true branch is <code>(b) =&gt; (c)</code></td></tr>
+<tr><td><code>a ? b ? c : (d) : e =&gt; f</code></td><td>the inner false branch is <code>(d)</code></td></tr>
+<tr><td><code>a ? (b) : c =&gt; (d) : e =&gt; f</code></td><td>a syntax error, as before: the re-read leaves <code>: e =&gt; f</code> over</td></tr>
+<tr><td><code>a ? (x): string =&gt; x : null</code>, <code>a ? (x: number): string =&gt; x : y</code></td><td>as before: the first reading reaches its <code>:</code></td></tr>
+</tbody>
+</table>
+<p>The last row but one could be read either way: TypeScript takes <code>(b): c =&gt; (d)</code> as the true branch, because another <code>:</code> follows it.
+The grammar takes neither reading, as the owner asked.</p>
+<p><strong>How.</strong>
+<code>ConditionalSuffix</code> chooses, by <code>@when({ !@try(SingleExpression, ":") }, ...)</code>, between the old reading and <code>BranchExpression</code>, SingleExpression's operator table under its own name with its own <code>Branch…Suffix</code> rules.
+Its atom adds two guarded alternatives before <code>PrimaryOperand</code> (the parenthesis a <code>:</code> follows, and <code>async</code> called) and its arrow function's body is a <code>BranchExpression</code>.
+<code>ArrowHead</code> and <code>InstantiationEnd</code> moved into <code>@ll</code> so that both tables reach them; neither changes its node. rdpg needed nothing new: the trial (<code>@try</code>) and the guarded part (<code>@when</code>) are its own (rule 6).</p>
+<ul>
+<li><strong>Every conditional that parsed before parses as it did,</strong> because the old reading is chosen whenever it reaches its <code>:</code>, which every conditional that parsed did.</li>
+<li><strong>The cost</strong> is one trial of each true branch.
+Trials of nested conditionals are answered from the guard memo (RDPG-RECOVERY-021), so a branch nested d deep is read about d + 1 times.
+Over the differential's 15,451 upstream units the parser's work counter (RDPG-RECOVERY-020) went from 9,531,735 steps to 9,636,615 (1.1 % more), with all the changes of this note.</li>
+<li><strong>The new compiler</strong> builds the branch rules as SingleExpression's (<code>AstBuilder.Branches.cs</code>, and <code>Branch</code> among the suffix prefixes it strips).
+The four upstream units now agree with the reference parser fact by fact.</li>
+<li><strong>The frozen frontend</strong> was not written against <code>BranchExpression</code>, so its admission pass refuses such a conditional by name and compiles nothing of it.</li>
+</ul>
+</section>
+<section id="3VAFE3WB0E" data-kind="section">
+<h2>3. Identifiers beyond the Basic Multilingual Plane</h2>
+<p><code>WordStart</code> is <code>@property(ID_Start) | '_' | '$'</code> and <code>WordPart</code> is <code>@property(ID_Continue) | '$' | ZWNJ | ZWJ</code>, rdpg's new code-point classes.
+<code>const 𝑚 = 4;</code>, <code>#𝑚</code>, <code>𡚭𓀺ⱱ𝓮</code> lex as identifiers; a lone surrogate, an emoji and U+2E2F do not.
+On the BMP a name may now begin with six more characters (U+1885, U+1886, U+2118, U+212E, U+309B, U+309C) and continue with eighteen more (the four of those six that are not marks, and Other_ID_Continue's fourteen beyond ZWNJ and ZWJ), and U+2E2F, Pattern_Syntax, is no longer an identifier character.
+CMP-TS-022(2) is amended.</p>
+<p>An escape in a name must stand for a character the name could hold: decoded, it lexes as one identifier.
+<code>\u0031a</code> (<code>1a</code>), <code>\u0069n</code> (the keyword <code>in</code>) and <code>\uD800\uDEA7</code> (a surrogate pair written as two escapes) are TS1127 "Invalid character." in the new compiler, as TypeScript's scanner says.
+The check re-lexes the decoded name with the generated lexer, so it uses the same properties.</p>
+</section>
+<section id="7Z5KEWCC2T" data-kind="section">
+<h2>4. The invalid units the grammar accepted</h2>
+<p>The differential counted 124 upstream units the reference parser rejects and the grammar accepted.
+Each is in one class below.
+<strong>Grammar</strong> means the grammar rejects it now; <strong>compiler</strong> means the new compiler refuses it before the AST is built (<code>SyntaxChecks</code>); a TypeScript code is the diagnostic it gets.
+<code>UpstreamInvalidSyntaxTests</code> compiles every unit the recorded result still lists and asserts that none compiles and none is refused by an internal error.</p>
+<table>
+<thead>
+<tr><th>Class</th><th>Units</th><th>Where it is refused</th></tr>
+</thead>
+<tbody>
+<tr><td>Malformed escapes in strings: <code>\u{110000}</code>, <code>\u{67</code>, <code>\uff_ff</code>, <code>\xf_f</code>, <code>\u000G</code></td><td>39</td><td>compiler: TS1125, TS1198, TS1199</td></tr>
+<tr><td>Malformed escapes in untagged templates</td><td>7</td><td>compiler: TS1125, TS1198</td></tr>
+<tr><td>Escapes in names: <code>\u0031a</code>, <code>\u0069n</code></td><td>2</td><td>compiler: TS1127</td></tr>
+<tr><td>Legacy octal, leading zeros: <code>01</code>, <code>-03</code>, <code>009</code>, <code>01.0</code></td><td>14</td><td>compiler: TS1121, TS1489</td></tr>
+<tr><td><code>super</code> neither called nor read from, or with type arguments</td><td>9</td><td>grammar</td></tr>
+<tr><td><code>yield*</code> without an operand</td><td>7</td><td>grammar</td></tr>
+<tr><td>A shorthand that names no binding: <code>{ "" }</code>, <code>{ 0 }</code>, <code>{ [e] }</code>, <code>{ class }</code>, <code>var { while }</code></td><td>6</td><td>grammar</td></tr>
+<tr><td>An object pattern's rest that is a pattern: <code>{...{a}}</code></td><td>2</td><td>grammar</td></tr>
+<tr><td>A generator mark on a property: <code>*foo</code>, <code>async * x = 1</code></td><td>2</td><td>grammar</td></tr>
+<tr><td>An import named by a string with no binding: <code>import { "a b" }</code></td><td>3</td><td>grammar</td></tr>
+<tr><td>Type members with no separator: <code>{ foo: string bar: string }</code></td><td>2</td><td>compiler: TS1005</td></tr>
+<tr><td>A class field named <code>constructor</code></td><td>2</td><td>compiler: TS18006</td></tr>
+<tr><td>Triple-slash reference directives</td><td>2</td><td>compiler: the profile refuses them</td></tr>
+<tr><td><code>new A?.b()</code></td><td>1</td><td>compiler: TS1209</td></tr>
+<tr><td>Modifier runs: <code>static static</code>, <code>public public</code>, <code>abstract @dec class</code>, <code>declare</code> on a new line</td><td>10</td><td>compiler: TS1028, TS1030 (7); the AST adapter, decorators being out of profile (2); lowering, <code>declare</code> (1)</td></tr>
+<tr><td>Decorators on <code>this</code> parameters</td><td>2</td><td>AST adapter: decorators are out of profile</td></tr>
+<tr><td>Update and unary operators: <code>a++ ++</code>, <code>++a++</code>, <code>++ delete x</code>, <code>++await 42</code></td><td>8</td><td>checker: TS2357, TS2356; <code>await</code> of a number by the async lowering</td></tr>
+<tr><td><code>for await (x in y)</code></td><td>2</td><td>profile: <code>for…in</code> (and TS2304 first, in these units)</td></tr>
+<tr><td><code>&lt;number&gt; yield 0</code></td><td>1</td><td>checker (TS2318: generators are deferred)</td></tr>
+<tr><td>Others: an unnamed function declaration, <code>this?.#b</code>, <code>number&lt;string&gt;</code></td><td>3</td><td>compiler: TS1003, TS18030; the checker</td></tr>
+</tbody>
+</table>
+<p>Of the 124, the grammar now rejects 29 and the new compiler refuses the other 95: 78 in its syntax checks, 10 in the checker, and 7 in the AST adapter, the profile check or lowering.
+One unit is newly accepted by the grammar, <code>unicodeEscapesInNames02.ts/astralAsSurrogatePair.ts</code>, now that <code>_𐊧</code> lexes; its <code>\uD800\uDEA7</code> is TS1127.
+The recorded result lists 96. Each unit's class and first diagnostic are in <code>data/25-invalid-units.tsv</code> (unit paths only: no upstream text is copied).</p>
+<p><strong>Why some rules are the compiler's and not the grammar's.</strong></p>
+<ul>
+<li><em>Escapes and numbers.</em>
+The grammar could state them, in the lexer.
+But the lexer is shared, and the frozen frontend words each lexical error code it knows and throws on any other (<code>TsTokens.Describe</code>); a legacy octal number is refused by its elaborator, in its own words, and its tests say so.
+A lexer rule would change that frontend's diagnostics for no gain, so the new compiler carries TypeScript's scanner checks instead, with TypeScript's codes.</li>
+<li><em>Member separators.</em>
+As a grammar rule they need a guarded repetition, which rdpg plans as a rule that calls itself once per member: <code>lib.dom.d.ts</code> reached the nesting limit.
+The compiler checks the separators.</li>
+<li><em>Context.</em>
+A class field named <code>constructor</code>, an anonymous function declaration outside a default export, and a private name in an optional chain depend on where a form stands.</li>
+</ul>
+<p><strong>What else compiled.</strong>
+Probing each class found more than the three units that compiled (<code>instantiateTypeParameter.ts</code>, <code>invalidReferenceSyntax1.ts</code>, <code>superWithTypeArgument.ts</code>): <code>class C { constructor: number = 1 }</code>, <code>class C { *foo: number = 1 }</code>, <code>{ a: string b: string }</code>, <code>let t: "\u{110000}" | number</code>, <code>/// &lt;reference path="x" /&gt;</code>, <code>class await {}</code>, <code>class C { public public p = 1 }</code>.
+Each is refused now, and each has a case in <code>GrammarGapsTests</code>.</p>
+</section>
+<section id="MK2JVEP10W" data-kind="section">
+<h2>5. What stays refused (rule 4)</h2>
+<table>
+<thead>
+<tr><th>Quirk</th><th>How it is refused</th></tr>
+</thead>
+<tbody>
+<tr><td>NEXT LINE (U+0085) as white space</td><td>The lexer's invalid character; the new compiler names it: "U+0085 NEXT LINE is not white space or a line terminator in this profile"</td></tr>
+<tr><td>LINE SEPARATOR and PARAGRAPH SEPARATOR (U+2028, U+2029) as line terminators</td><td>The new compiler refuses them between tokens and in comments: "... is not a line terminator in this profile: end the line with a line feed". In a string or a template they are ordinary characters</td></tr>
+<tr><td><code>await</code> and <code>yield</code> as names</td><td>TS1359 "Identifier expected. 'await' is a reserved word that cannot be used here." for every binding, declaration and label, in a program file as in a module. Property names are not names: <code>o.await</code> and <code>{ yield: 1 }</code> stay valid</td></tr>
+</tbody>
+</table>
+<p>The shared lexer still ends a line at U+2028 and U+2029, as CMP-TS-022(2) says for the frozen frontend; the new compiler refuses them where they would act as one.
+The grammar still reads <code>await (x)</code> and <code>yield (x)</code> as the operators where the reference parser, outside an async function or a generator, calls a function of that name: those are the seven units whose trees differ (section 7), and no binding of that name can exist in the new compiler.</p>
+<p>Banned features stay parsed and are refused by the profile check, so the diagnostic names the profile's rule: <code>for…in</code>, <code>with</code>, regular expressions and the rest are unchanged.</p>
+</section>
+<section id="SVTP5RWB2K" data-kind="section">
+<h2>6. The frozen legacy TypeScript frontend</h2>
+<ul>
+<li><strong>Its suite.</strong>
+<code>rl run compiler.test</code>: Caldril.Compiler.Tests fails the same 16 tests as on the base, by name.
+One test changed with the grammar: the R-06 row of <code>DeferredFormsAreSyntaxErrorsNotMisreadings</code> (<code>a ? (b) : c =&gt; d</code> a syntax error) became <code>AConditionalReadAgainIsRefusedByName</code> (section 2).</li>
+<li><strong>Its trees.</strong>
+Every TypeScript input in the repository's own tests and examples at <code>2aa2aad</code>: the tracked <code>.ts</code>, <code>.mts</code> and <code>.cts</code> files and every C# string literal in the test and tool projects, 3,435 distinct texts.
+The base grammar parses 1,578 of them; the new grammar parses 1,576 of those to identical trees (the inspector's <code>treeHash</code>) and rejects 2, <code>$Word = { 'x' } ;</code> and <code>$Word = 'a', { 'a' } | ...</code>: rdpg grammar source in <code>LexerGenerationConformanceTests</code>, which the old grammar took as an object literal with a string shorthand.
+No input changed its tree.</li>
+</ul>
+</section>
+<section id="F6JWKD3PWT" data-kind="section">
+<h2>7. The differential</h2>
+<p><code>rl run rdpg.differential</code> against microsoft/TypeScript <code>502a981</code>, re-recorded with <code>--update</code>:</p>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td>Valid units rejected (<code>.ts</code> and <code>.d.ts</code>)</td><td>68 (66 + 2)</td><td>61 (59 + 2)</td></tr>
+<tr><td>Invalid <code>.ts</code> units accepted</td><td>124</td><td>96</td></tr>
+<tr><td>Units whose trees differ</td><td>7</td><td>7</td></tr>
+<tr><td>Reference facts agreed</td><td>169,345 of 169,350</td><td>169,388 of 169,393</td></tr>
+</tbody>
+</table>
+<p>The seven valid units newly accepted are the four arrow-function conditionals (<code>parserArrowFunctionExpression8</code>, <code>9</code>, <code>11</code>, <code>12</code>) and three with identifiers beyond the BMP (<code>extendedUnicodePlaneIdentifiers.ts</code>, <code>unicodeEscapesInNames02.ts</code>'s <code>extendedEscapesForAstralsInVarsAndClasses.ts</code>, <code>regularExpressionWithNonBMPFlags.ts</code>); no valid unit became rejected.
+The 61 that remain are those 14 item 34 classed: invalid by upstream's own grammar checks, banned or out-of-profile features, nonsense the reference rejects later, NEXT LINE (<code>fileWithNextLine2.ts</code>, <code>fileWithNextLine3.ts</code>, <code>sourceMap-LineBreaks.ts</code>), and <code>parserArrowFunctionExpression10.ts</code>, which stays rejected (section 2).</p>
+</section>
+<section id="WV9S9BN4ZN" data-kind="section">
+<h2>8. Not done</h2>
+<ul>
+<li>Context parameters in rdpg (ledger R-01), so that <code>await</code> and <code>yield</code> would be read as names outside async functions and generators: the owner keeps them refused.</li>
+<li>A guarded repetition planned as a loop in rdpg, which would let the grammar hold type members to their separators.</li>
+</ul>
+</section>
+</article>

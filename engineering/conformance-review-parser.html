@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Parser conformance review log</title>
+<article id="W3ZFBZ2P3K" data-kind="log">
+<h1>Parser conformance review log</h1>
+<p>This log records the remaining parser clauses for which a unit test cannot establish the stated requirement.
+Generated-text checks are structural evidence only; they do not execute the generated C++ parser.
+Test failures are retained without implementation changes.</p>
+<table>
+<thead>
+<tr><th>Clause</th><th>Justification and review evidence</th></tr>
+</thead>
+<tbody>
+<tr id="RDPG-RECOVERY-009(3)" data-kind="table-row"><td>RDPG-RECOVERY-009(3)</td><td>The absence of a counted runtime depth guard is a negative contract across all ordinary and Pratt recursion, while the available stack depth is supplied by the consuming host runtime. A finite-depth test cannot prove there is no larger hidden threshold, and deliberately exhausting the process stack terminates the test host rather than yielding a portable assertion. Review <code>ParserDslRenderer</code> rule-call/Pratt rendering and both dialects' <code>ParseCallLL</code>/<code>PrattBpCall</code> paths; generated runtime tests cover finite recursive scenarios but cannot establish the universal absence of a bound.</td></tr>
+<tr id="RDPG-CONTRACT-008" data-kind="table-row"><td>RDPG-CONTRACT-008(3), reporting requirement</td><td><code>GoldenTextNormalizationIgnoresLineEndingsAndOuterWhitespaceOnly</code> checks the mechanical normalization requirement. The additional instruction not to describe golden comparison as executed-parser conformance governs human reports, not parser behavior; review the reported evidence category. This work reports C++ generation checks as structural/generated-text evidence only.</td></tr>
+</tbody>
+</table>
+</article>

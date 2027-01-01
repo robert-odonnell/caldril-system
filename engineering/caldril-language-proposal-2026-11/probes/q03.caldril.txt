@@ -1,0 +1,2 @@
+using Std;
+fn main() -> i32 { let l = new Std.List<i32>(); return 0; }

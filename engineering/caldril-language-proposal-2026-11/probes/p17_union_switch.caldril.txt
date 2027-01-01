@@ -1,0 +1,8 @@
+record Circle(r: f64);
+record Rect(w: f64, h: f64);
+type Shape = Circle | Rect;
+fn area(s: Shape) -> f64 {
+  if (s is Circle) { return s.r * s.r; }
+  return s.w * s.h;
+}
+fn main() -> i32 { return area(new Circle(2.0)) as i32; }

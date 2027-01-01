@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Erased tuple positions and open method signatures</title>
+<article id="1BFFGCHNF7" data-kind="log">
+<h1>Erased tuple positions and open method signatures</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="1XV6R40CF3" data-kind="section">
+<h2>Reading a nested tuple</h2>
+<p>In <code>seq3</code>, the parameter of the callback has type <code>[[A, B], C]</code>.
+The outer dense array has one element type for both positions.
+Reading slot zero can therefore give the lowerer an <code>Object | null</code> expression, even though the checker knows that slot zero holds the inner pair.
+The old binding code consulted the checker for an identifier, but asked a nested pattern to index the shared carrier directly.</p>
+<p>An array binding now asks the checker for the type of the nested binding before recursing.
+The regular tuple representation lookup supplies any element type argument from the enclosing template.
+A checked conversion recovers the array allocated by the producer, so aliases still refer to that array.
+A leaf read from a tuple's hidden element parameter uses the same positional conversion as a store into that parameter.
+Both depend on the checker's fixed positions and the carrier checks at generic boundaries.
+This also applies to declaration patterns in parameters and loop heads.</p>
+<p>A catch has a different source type.
+Every thrown class instance can reach the handler and the binding has type <code>unknown</code>.
+A catch pattern cannot establish an array element or object property type.
+The diagnostic directs the author to bind a name and narrow it first.
+<a href="03-profile.html">Profile, P-3</a></p>
+</section>
+<section id="Q4ADK32MC2" data-kind="section">
+<h2>Binding a method with an enclosing type parameter</h2>
+<p>In <code>Saga&lt;C&gt;.rollBack</code> the receiver is a <code>SagaStep&lt;C&gt;</code>.
+The interface declares <code>compensate?(context: C): Promise&lt;string&gt;</code>.
+The call slot accepts a context in the same carrier across instantiations.
+A stored function needs the checked signature for the particular <code>C</code>.</p>
+<p>The read uses the same method types as a direct call.
+Its closure template names the enclosing class and function parameters in the closure body's vector.
+The environment holds the evaluated receiver.
+When called, the closure converts its arguments to the interface slot's carriers, dispatches on the captured receiver, and converts the result to its instantiated type.
+An optional read tests the presence slot before constructing the closure.
+Two present reads create two functions.
+An alias of a read keeps that function's identity.</p>
+<p>Destructuring methods from a constrained type parameter uses the same constraint view and records the same slot obligations as a member access.
+All these operations use existing VM instructions and module templates.</p>
+</section>
+<section id="6V8VYVQJ58" data-kind="section">
+<h2>Tuple positions mentioned only in a constraint</h2>
+<p>In <code>first&lt;A, B, C extends Rows&lt;A, B&gt;&gt;(rows: C)</code>, a field or method of <code>Rows</code> can supply a pair of type <code>[A, B]</code>.
+The constraint was missing from the walk that finds tuple witnesses and verifies invariant containers.
+With both arguments instantiated at <code>number</code>, a returned <code>number[]</code> could reach a read that expected an array of boxed elements.
+The walk now follows a type parameter to its constraint.
+A direct caller supplies the tuple witness there as it does for a parameter, and the same check refuses an incompatible array without a witness.</p>
+<p>The checker also compares the actual structural members with the bound after substituting the call's type arguments.
+For example, a method that returns a pair of unboxed numbers cannot supply a read that expects a readonly pair of <code>unknown</code>.
+Both sides name types in the caller at that point, so the usual closed member rules apply even in a forwarding call.
+The open dispatch slot on its own cannot establish this agreement.</p>
+</section>
+<section id="VHTR6DJKWW" data-kind="section">
+<h2>The remaining corpus diagnostic</h2>
+<p><code>saga-orchestrator</code> prints all 55 reference lines.
+In <code>parser-combinators</code>, the nested lambda now lowers.
+The next refusal occurs at <code>config.ts:87:15</code>, the call to <code>literal("-").optional()</code>.
+The body of <code>Parser&lt;T&gt;.optional</code> constructs a new <code>Parser&lt;T | undefined&gt;</code>.
+The open template chooses <code>Object | null</code> for that nominal type argument.
+Substituting <code>string</code> at this call requires a <code>Parser&lt;string | null&gt;</code>.
+Narrowing the method result cannot change the class instantiation that was allocated.
+The section 3 invariant-container check reports both carriers.
+The same refusal applies to <code>fraction.optional()</code> on that line.
+The small <code>Cell</code> test reproduces it without tuples or parser combinators.</p>
+<p>The full diagnostic dump also reports six local bindings captured before declaration by the two lazy grammar builders at <code>config.ts:105–106</code> (section 12).
+At <code>config.ts:126:17</code>, <code>located(key)</code> exposes the fixed tuple <code>[number, T]</code> as a class argument.
+Its declared array element carrier admits absence and the required closed carrier excludes it.
+Section 4's existing tuple witness applies to distinct bare binders.</p>
+</section>
+<section id="0VVF5W9RGB" data-kind="section">
+<h2>Verification</h2>
+<p>The corpus moved from 148/150 to 149/150.
+All 151 recording checks passed, including the list check.
+The remaining program stops at compilation.
+The 11 focused cases cover executable reads and destructuring, catch diagnostics, and refusal of incompatible compound carriers.</p>
+<p>The compiler build completed with zero warnings and errors.
+All 1,751 TypeScript frontend tests, 2,334 compiler tests, 362 RMOD fragment tests and 58 index tests passed.
+The VM passed all 8 tests.
+Native and WASM each passed all 180 portable tests.
+All 881 retained modules produced byte-identical stdout and matching exit status on native and WASM.</p>
+</section>
+</article>

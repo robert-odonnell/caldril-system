@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Native run profile</title>
+<article id="HOST-NATIVE-RUN" data-kind="specification">
+<h1>Native run profile</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Native run profile</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-HOST-ABI</li></ul></td></tr>
+</table>
+<section id="KV7BSHJJFD" data-kind="section">
+<h2>Model</h2>
+<p>In the native run profile, the machine owns the execution threads and its scheduler polling loop.
+A host starts a verified program with <code>rill_machine_run</code> and receives its exit record once the root execution ends.</p>
+<p>The command-line hosts run programs in this profile and grant the root isolate nothing until <code>--allow</code> names a service or its rights (<code>SERVICE-IO-009</code>).
+Every command line is then a readable record of the authority a program holds, and a service added later fails closed instead of being granted to existing callers.</p>
+</section>
+<section id="KP5ADKX5E0" data-kind="section">
+<h2>Execution model</h2>
+<p><code>caldril_host</code> is the library surface for this profile.
+Isolate execution uses machine-owned threads and scheduler wake signals.
+Host services may complete requests from their own threads; stdin readers and filesystem workers must not block an isolate's thread on host I/O.
+Whether other fibers run until a request is answered is the contract's to say (<code>VM-FIBER-013</code>), not the service's.</p>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant Host
+    participant Machine
+    participant Root as Root isolate
+    participant Child as Child isolate
+
+    Host-&gt;&gt;Machine: rill_machine_run
+    Machine-&gt;&gt;Root: start (on the calling thread)
+    Root-&gt;&gt;Child: spawn (own thread)
+    Child--&gt;&gt;Root: completion
+    Root--&gt;&gt;Machine: exit
+    Machine--&gt;&gt;Host: rill_exit_record</code></pre>
+</section>
+<section id="8FRTVT3GVC" data-kind="section">
+<h2>Rules</h2>
+<section id="HOST-NATIVE-001" data-kind="rule">
+<h3>HOST-NATIVE-001 — synchronous run</h3>
+<ol>
+<li id="HOST-NATIVE-001(1)" data-kind="clause">
+<p><code>rill_machine_run</code> runs the root isolate on the calling thread and returns once the root execution ends.</p>
+</li>
+<li id="HOST-NATIVE-001(2)" data-kind="clause">
+<p>A machine runs once.
+Its drive result is always an exit: returned, trapped, or shutdown.</p>
+</li>
+</ol>
+</section>
+<section id="HOST-NATIVE-002" data-kind="rule">
+<h3>HOST-NATIVE-002 — machine-owned threads</h3>
+<ol>
+<li id="HOST-NATIVE-002(1)" data-kind="clause">
+<p>Optional: The machine may allocate one OS thread per live isolate.</p>
+</li>
+<li id="HOST-NATIVE-002(2)" data-kind="clause">
+<p>The root and transitive spawn budgets therefore bound the number of isolate threads.</p>
+</li>
+<li id="HOST-NATIVE-002(3)" data-kind="clause">
+<p>A waiting fiber never blocks another fiber of its isolate.
+A fiber that holds its turn does (<code>VM-FIBER-013</code>), and never blocks another isolate.</p>
+</li>
+</ol>
+</section>
+<section id="HOST-NATIVE-003" data-kind="rule">
+<h3>HOST-NATIVE-003 — calls during a run</h3>
+<ol>
+<li id="HOST-NATIVE-003(1)" data-kind="clause">
+<p>While <code>rill_machine_run</code> is in progress, any thread may call only <code>rill_machine_request_shutdown</code>, <code>rill_request_complete</code>, <code>rill_request_is_ended</code> and <code>rill_request_get_info</code>.</p>
+</li>
+<li id="HOST-NATIVE-003(2)" data-kind="clause">
+<p>Every other verb belongs to the thread that drives the machine.</p>
+</li>
+<li id="HOST-NATIVE-003(3)" data-kind="clause">
+<p>Service callbacks run on isolate threads and may call the verbs of clause 1, including inside the callback.
+A native callback runs in the calling isolate's execution context, an isolate thread for a child, and may also use that context's call and value verbs and the read-only binding and type witness queries (<code>CONTRACT-NATIVES-004(7)</code>).
+Driving the machine stays with the one driving thread.</p>
+</li>
+<li id="HOST-NATIVE-003(4)" data-kind="clause">
+<p>Separate machines, including machines created from the same prepared program, may start and run concurrently on different threads.
+Each machine is driven by one thread at a time.
+A host retains a program handle while another thread uses it to create machines or query identity.
+Each machine retains the immutable verified program for its own lifetime (<code>CONTRACT-HOST-011(2)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="HOST-NATIVE-004" data-kind="rule">
+<h3>HOST-NATIVE-004 — orderly shutdown</h3>
+<ol>
+<li id="HOST-NATIVE-004(1)" data-kind="clause">
+<p><code>rill_machine_request_shutdown</code> cooperatively cancels the root isolate, and through it every descendant.</p>
+</li>
+<li id="HOST-NATIVE-004(2)" data-kind="clause">
+<p>Each pending world-service request ends as cancelled, including one made inside a <code>finally</code> (<code>VM-FIBER-008(1)</code>), and its service is told through <code>on_cancel</code>.
+Requests that cleanup makes afterwards wait for their answers, without a time limit, so a program can flush and close its files.
+A further shutdown request ends those as cancelled too, in the root and in every cancelled descendant, and any made later ends as cancelled without reaching its service.</p>
+</li>
+<li id="HOST-NATIVE-004(3)" data-kind="clause">
+<p>Cooperative cancellation runs <code>finally</code> cleanup under the terminal-precedence rule of <code>VM-ISO-007(3)</code>, <code>VM-TRAP-011(3)</code>, and <code>VM-FIBER-003(3)</code>.
+A cleanup trap takes precedence over cancellation.</p>
+</li>
+<li id="HOST-NATIVE-004(4)" data-kind="clause">
+<p>When cleanup succeeds, the run returns an exit record with status <code>RILL_EXIT_SHUTDOWN</code>.
+If cleanup traps, it returns <code>RILL_EXIT_TRAPPED</code> with that trap instead.</p>
+</li>
+<li id="HOST-NATIVE-004(5)" data-kind="clause">
+<p>A request made before the run makes the run end at once.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="TQAK7YY1R1" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>Run form.</strong>
+Synchronous only; a callback-driven run is not provided.</li>
+<li><strong>Concurrent verbs.</strong>
+Shutdown and the request verbs (HOST-NATIVE-003).
+No host-owned port verbs are defined in this version.</li>
+<li><strong>Shutdown.</strong>
+Cooperative cancellation of the root isolate (HOST-NATIVE-004).</li>
+</ol>
+</section>
+<section id="3F42H5F60K" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="GTDVJG3E29" data-kind="table-row"><td>HOST-NATIVE-001(1)</td><td><code>HostAbiConformanceTests.LoadedModuleBytesAreCopiedAndRootTraceRunsOnCallingThread</code></td><td>executable</td></tr>
+<tr id="MD5BT3GQW1" data-kind="table-row"><td>HOST-NATIVE-001(2)</td><td><code>HostAbiConformanceTests.TrapsProduceAStructuredExitRecord</code></td><td>executable</td></tr>
+<tr id="DG04145Z5Z" data-kind="table-row"><td>HOST-NATIVE-002(1)</td><td>no evidence required — permitted latitude</td><td>optional</td></tr>
+<tr id="XFMWSHB74X" data-kind="table-row"><td>HOST-NATIVE-002(2)</td><td><code>HostAbiConformanceTests.EachHostBudgetResourceIsEnforced</code></td><td>executable</td></tr>
+<tr id="QZ3CPSGETV" data-kind="table-row"><td>HOST-NATIVE-002(3)</td><td><code>HostAbiConformanceTests.DefaultHostHasNoGrantsAndAllowsFibersAndMailboxesWithoutBudget</code>, <code>HostAbiConformanceTests.PendingRequestBytesAndOpaqueClientSurviveOtherFiberCallbacks</code></td><td>executable</td></tr>
+<tr id="5SR831B0XP" data-kind="table-row"><td>HOST-NATIVE-003(1)</td><td><code>HostAbiConformanceTests.TheFourConcurrentVerbsWorkFromAServiceWorkerThread</code></td><td>executable</td></tr>
+<tr id="Y4582C17FJ" data-kind="table-row"><td>HOST-NATIVE-003(2)</td><td><code>abi_fault_tests::native callback contexts expire and their counters saturate per machine</code></td><td>structural</td></tr>
+<tr id="EVFN83BC64" data-kind="table-row"><td>HOST-NATIVE-003(3)</td><td><code>HostAbiConformanceTests.PendingRequestBytesAndOpaqueClientSurviveOtherFiberCallbacks</code></td><td>executable</td></tr>
+<tr id="7Y3RJ5SDW5" data-kind="table-row"><td>HOST-NATIVE-003(4)</td><td><code>console_tests::Separate machines register and release their own consoles concurrently</code>, <code>PreparedProgramTests.TwoThreadsRunOneProgramWithIndependentMachineState</code></td><td>structural</td></tr>
+<tr id="ZE0Y3EYQD5" data-kind="table-row"><td>HOST-NATIVE-004(1)</td><td><code>HostAbiConformanceTests.ShutdownCancelsAWaitingRequest</code></td><td>executable</td></tr>
+<tr id="KNNA7KH2AM" data-kind="table-row"><td>HOST-NATIVE-004(2)</td><td><code>host_services_tests::Host file-system service closes a file whose close request ended before it ran</code>, <code>host_turn_tests::shutdown ends a request pending in a finally, and a second one ends what cleanup asks for later</code>, <code>HostAbiConformanceTests.ShutdownCancelsAWaitingRequest</code>, <code>scheduler_tests::shutdown from another thread ends the requests a finally waits on</code></td><td>structural and executable</td></tr>
+<tr id="G4BVA0H20C" data-kind="table-row"><td>HOST-NATIVE-004(3)</td><td><code>HostAbiConformanceTests.ShutdownCleanupTrapOverridesCancellation</code>, <code>HostAbiConformanceTests.ShutdownRunsFinallyBeforeReturningItsExit</code></td><td>executable</td></tr>
+<tr id="4EYKSW8P7Y" data-kind="table-row"><td>HOST-NATIVE-004(4)</td><td><code>host_turn_tests::shutdown ends a request pending in a finally, and a second one ends what cleanup asks for later</code>, <code>HostAbiConformanceTests.ShutdownCancelsAWaitingRequest</code>, <code>HostAbiConformanceTests.ShutdownCleanupTrapOverridesCancellation</code></td><td>structural and executable</td></tr>
+<tr id="HKG0S30S2B" data-kind="table-row"><td>HOST-NATIVE-004(5)</td><td><code>HostAbiConformanceTests.ShutdownRequestedBeforeRunExecutesNoInstructions</code></td><td>executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

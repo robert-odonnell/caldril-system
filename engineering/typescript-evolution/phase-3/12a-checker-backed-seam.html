@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the checker-backed seam</title>
+<article id="V1JC0P680V" data-kind="log">
+<h1>Phase 3: the checker-backed seam</h1>
+<p>History: the design note of wave 2 (checker seam).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The ported checker (<a href="05-checker-port.html">05</a>) now answers lowering's type questions (<a href="12-lowering-over-the-ast.html">12</a> section 2) in place of the stub typer, over a library declaration file of the profile's own.
+Branch <code>ts-phase3-w2-checkertypes</code>, on <code>ts-phase3</code> at <code>b9e6b7a</code>.
+Date: 2026-11-26.</p>
+<section id="Y7FN63VF36" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>File</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowering/CheckerTypes.cs</code></td><td><code>CheckerTypes : ITypeSeam</code>: each seam member over the checker's public API, and the one translation of checker types into the vocabulary (<code>Translate</code>)</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Check.cs</code>, <code>CheckerTypes.Expressions.cs</code></td><td>The type errors: the stub's checks computed from checker types, the checker's own diagnostics, and lowering's representation rule (section 4)</td></tr>
+<tr><td><code>Library/lib.profile.d.ts</code>, <code>Library/ProfileLibrary.cs</code></td><td>The profile's library and its loading (section 2)</td></tr>
+<tr><td><code>Checking/Checker.PublicApi.cs</code></td><td>The public accessors the seam needed (section 7)</td></tr>
+<tr><td><code>TypeScriptCompiler.cs</code></td><td><code>TypeScriptTypeSeam { Checker, Stub }</code>, the checker by default; a checker exception is an internal error at the node asked about</td></tr>
+</tbody>
+</table>
+<p>Lowering, the profile check and <code>StubTypes</code> are unchanged.</p>
+</section>
+<section id="WW93ECFS2Z" data-kind="section">
+<h2>2. The library</h2>
+<p><code>lib.profile.d.ts</code> is written for this compiler, not derived from upstream's libs (03 section 6, "console: our own small declaration").
+It declares:</p>
+<ul>
+<li>the global types the checker resolves when it starts (<code>Object</code>, <code>Function</code>, <code>CallableFunction</code>, <code>NewableFunction</code>, <code>IArguments</code>, <code>Boolean</code>, <code>Number</code>, <code>String</code>, <code>RegExp</code>, <code>Array&lt;T&gt;</code>), all without members, because lowering supports none yet;</li>
+<li><code>interface Console { log(...data: unknown[]): void; error(...data: unknown[]): void; }</code> and <code>declare const console: Console</code>.</li>
+</ul>
+<p>A member not declared is an ordinary type error: <code>console.warn(...)</code> and <code>s.length</code> are TS2339.
+<code>console.error</code> is declared and refused by lowering ("only console.log is supported").</p>
+<p>Loading.
+The test harness (<code>tests/.../Checking/UpstreamLibs.cs</code>) reads upstream's libs from the checkout, parses, builds and binds each once per process, and passes them to the checker before the program.
+<code>ProfileLibrary</code> does the same for the compiler from an embedded resource (<code>Caldril.TypeScript.Frontend.Library.lib.profile.d.ts</code>): once per process (<code>Lazy</code>), the <code>.d.ts</code> name making the adapter mark it a declaration file, ambient throughout.
+Every checker shares the bound file.
+A library that does not parse, build or bind throws: a build defect, never a program's error.
+<code>GetIntrinsic</code> recognises <code>console</code> and <code>Console.log</code> by the library's symbols, never by name.</p>
+</section>
+<section id="CZ2FZV5YCH" data-kind="section">
+<h2>3. Translation</h2>
+<table>
+<thead>
+<tr><th>Checker type</th><th>Vocabulary</th></tr>
+</thead>
+<tbody>
+<tr><td>error type</td><td><code>TsError</code></td></tr>
+<tr><td><code>number</code>, <code>string</code>, <code>boolean</code>, <code>void</code>; their literal types; a union of literals of one of them (<code>1 | 2</code>)</td><td><code>TsPrimitive</code></td></tr>
+<tr><td>a non-generic class's instance type, through a <code>this</code> reference, and the <code>this</code> type</td><td><code>TsClass</code> of the binder's symbol</td></tr>
+<tr><td><code>typeof C</code></td><td><code>TsClassObject</code></td></tr>
+<tr><td>a non-generic interface of the library (<code>Console</code>)</td><td><code>TsOpaque</code></td></tr>
+<tr><td>an anonymous type with one call signature and nothing else, no type parameters, <code>this</code>, rest or optional parameters, and parameters and result in the vocabulary</td><td><code>TsFunction</code></td></tr>
+<tr><td>anything else, <code>any</code>, <code>unknown</code>, enums, unions, generics, arrays, recursive function types included; and the polymorphic <code>this</code> type as a signature's parameter or result (a method returning <code>this</code> returns a <code>B</code> when called on a <code>B</code>, and lowering types a call by the declaring class)</td><td><code>TsUnsupported(typeToString)</code></td></tr>
+</tbody>
+</table>
+<p>Symbols are the binder's: a module's local symbol maps to its export symbol (<code>GetExportSymbolOfSymbol</code>), a checker-made symbol to its single root (<code>GetRootSymbols</code>, for a base class's member seen through a derived class), <code>unknownSymbol</code> to none.
+<code>TypeToString</code> prints the checker's text for the type a <code>TsType</code> came from.</p>
+<p><strong>Closures are made at their context's type.</strong>
+A function expression without a return annotation is given the return type of the function type its context expects, when its own result converts to it inside the body: a derived class's instance returned as its base, or, for an expression body, any value where <code>void</code> is expected (the body is evaluated for its effect).
+This is the stub's rule, kept as a representation choice: the checker infers the function's own return type, and lowering has no conversion between function types.</p>
+</section>
+<section id="E7WC75J236" data-kind="section">
+<h2>4. Type errors and diagnostics</h2>
+<p>Until checkSourceFile is ported (the statements stream), the type errors come from:</p>
+<ol>
+<li><strong>The stub's checks</strong>, walked over every statement, function body and class as <code>StubTypes</code> did, with its rules and wording, but computed from the checker: assignability is the checker's relation (with upstream's elaboration into an arrow function's body and its literal generalisation), arity and parameter types are the resolved signature's, equality is <code>isTypeEqualityComparableTo</code>, names and members are <code>getSymbolAtLocation</code>'s. A return is checked only against an annotated return type, as upstream does; an unannotated function has the type its returns give it.</li>
+<li><strong>The checker's own diagnostics</strong> (circularities such as TS2502, type references, base types), after a walk that asks every question lowering may ask, so that the checker has reported all it will before lowering runs.</li>
+<li><strong>Lowering's representation rules</strong>, after TypeScript's relation accepts a value:
+<ul>
+<li>lowering stores, passes and returns a value only as the same type, or a class instance as one of its bases.
+A structural view of a class (<code>const a: A = new B()</code> with <code>B</code> having <code>A</code>'s members) and a function value of another type are refused: "does not support viewing 'B' as 'A', which is not one of its base classes, yet", "does not support converting a value of type ... to type ... yet";</li>
+<li>no value of type void is returned (<code>return f()</code> for an <code>f</code> returning void: the backend has no void value);</li>
+<li>a variable is read at its declared type: a reference control flow narrows to another type the vocabulary has is refused ("does not support a narrowed type yet").
+The checker does not narrow yet; this guards the flow stream's merge, after which lowering needs a checked downcast for it.</li>
+</ul>
+</li>
+</ol>
+<p><strong>Codes (decided).</strong>
+A diagnostic whose text is TypeScript's own carries <code>DiagnosticCode.TypeCheckError</code> (RILL0400), and TypeScript's code as the Core diagnostic's external code, <code>ExternalCode = "TS2322"</code>, with TypeScript's text alone as the message (section 10). caldril-compile prints the code before the text, <code>error RILL0400 [...]: TS2322: Type 'number' is not assignable to type 'string'.</code>, as TypeScript's CLI does.
+The stub's own wordings, the profile's refusals and lowering's limitations keep RILL0350 and no external code.
+Caldril's <code>DiagnosticCode</code> is <code>Caldril.Compiler.Core</code>'s and is not extended.
+Codes carried today: 1104, 1108, 2300, 2304, 2322, 2339, 2341, 2345, 2348, 2349, 2358, 2367, 2392, 2416, 2445, 2448, 2449, 2540, 2554, 2564, 2588, 2629, 2630, 2849, 4112, 4113, 4114, and every code the checker reports.
+Wordings that stay the stub's: the arithmetic operand, <code>this</code> outside a class, <code>super</code> outside a derived class, <code>break</code>, a missing ending return, a duplicate function implementation, a <code>readonly</code> method, a different visibility, a class in its own base expression, a conditional's branches of two types.</p>
+<p>A diagnostic both sources report at one place with one text is reported once.</p>
+<p><strong>Ready for <code>GetDiagnostics</code>.</strong>
+<code>CheckerTypes.CheckerDiagnostics()</code> returns <code>checker.Diagnostics</code>.
+When the statements stream lands <code>GetDiagnostics(file)</code>, it returns that, and the stub's checks (the walk in <code>CheckerTypes.Check.cs</code> and all of <code>CheckerTypes.Expressions.cs</code> but the representation rule and <code>ValueType</code>) are deleted.
+Expect the slice tests that pin lowering's wording for implicit <code>any</code> (<code>(x) =&gt; x</code>) to see TS7006 first.</p>
+</section>
+<section id="MV8835Z2XG" data-kind="section">
+<h2>5. Safe by default</h2>
+<ul>
+<li>The error type reaching lowering is an internal error there (<code>Lowerer.IrTypeOf</code>); <code>any</code> and <code>unknown</code> are <code>TsUnsupported</code>, refused where they are declared.
+An unresolved name is TS2304 in the checks and an internal error in lowering.</li>
+<li>Every error type the checks see comes with a diagnostic: an unknown name, an unknown member of any object type (TS2339) and a non-callable callee are reported where the checker produces the error type silently.</li>
+<li>A checker exception becomes <code>CheckerFailureException</code> and an internal error at the node; nothing is emitted.</li>
+<li>A library diagnostic is reported as an internal error.</li>
+</ul>
+</section>
+<section id="867RHWXBG3" data-kind="section">
+<h2>6. Behaviour</h2>
+<p>All 243 tests of <code>ts-phase3</code> pass, three of them changed where TypeScript disagrees with the stub:</p>
+<table>
+<thead>
+<tr><th>Test</th><th>Was</th><th>Now, and why</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const t = true; const f = false; t === f</code></td><td>ran, printed <code>false</code></td><td>TS2367: <code>true</code> and <code>false</code> have no overlap. The run test takes its booleans from a function; the refusal is a new case</td></tr>
+<tr><td><code>class A { } class B { } const a: A = new B();</code></td><td>"Type 'B' is not assignable to type 'A'"</td><td>TypeScript accepts it (empty classes are one type); refused as a structural view. The case with members keeps TS2322</td></tr>
+<tr><td><code>let g = () =&gt; g;</code></td><td>"does not support the variable 'g' ... without a type annotation"</td><td>TypeScript types it (a recursive function type), which lowering cannot represent: "does not support this return type"</td></tr>
+</tbody>
+</table>
+<p>Newly accepted, and run natively and on WASM (<code>CheckerSeamTests.ProgramsTheStubRefusedNowRun</code>): return types inferred from bodies (functions, methods, block-bodied arrows), inference across calls (an inferred function type returned and called), contextual typing into a field's initializer and through a conditional's branches, and a value-returning arrow where <code>void</code> is expected.</p>
+<p>Newly refused or reworded: an undeclared library member (TS2339 where lowering said "does not support"), structural views and function conversions (section 4), a missing property on a primitive.</p>
+<p>The slices' samples compile to byte-identical modules under both seams (<code>TheSeamsCompileTheSlicesSamplesAlike</code>).</p>
+<p><strong>The switch.</strong>
+<code>TypeScriptCompiler.Compile(..., TypeScriptTypeSeam.Stub)</code> compiles with the stub; <code>RILL_TS_SEAM=stub</code> runs the whole suite on it (20 of 275 then fail: the 17 checker-specific expectations and the 3 changed tests).
+<code>StubTypes(.Expressions, .Check).cs</code>, <code>TypeScriptTypeSeam.Stub</code> and <code>RILL_TS_SEAM</code> can be deleted when checkSourceFile is in and the stub's checks have left <code>CheckerTypes</code>: nothing then needs the comparison.</p>
+</section>
+<section id="3N1AVT7BEF" data-kind="section">
+<h2>7. Interfaces others rely on</h2>
+<ul>
+<li><code>Checking/Checker.PublicApi.cs</code>, upstream's exported wrappers (suffix <code>Of</code> where the port has an internal member of the same name and signature): <code>GetSignatureFromDeclarationOf</code>, <code>GetContextualTypeOf</code>, <code>GetBaseTypesOf</code>, <code>GetPropertiesOf</code>, <code>GetIndexInfosOf</code>, <code>GetBaseTypeOfLiteralTypeOf</code>, <code>IsAssignableTo</code>, <code>IsEqualityComparableTo</code>, <code>IsUnknownSymbol</code>, <code>GetExportSymbolOfSymbol</code>, <code>GetRootSymbols</code>.
+They call <code>GetSignatureFromDeclaration</code>, <code>GetContextualType</code>, <code>GetBaseTypes</code>, <code>GetPropertiesOfType</code>, <code>GetIndexInfosOfType</code>, <code>GetBaseTypeOfLiteralType</code>, <code>IsTypeAssignableTo</code>, <code>IsTypeRelatedTo(…, RelationKind.Comparable)</code> and the <code>valueSymbolLinks</code>, <code>spreadLinks</code> and <code>mappedSymbolLinks</code> tables: the Checking streams should keep those or update this file.</li>
+<li>The seam also uses the existing public API: <code>GetTypeAtLocation</code>, <code>GetSymbolAtLocationOf</code>, <code>GetResolvedSignatureAt</code>, <code>TypeToString</code>, <code>GetTypeOfSymbol</code>, <code>GetDeclaredTypeOfSymbol</code>, <code>GetReturnTypeOfSignature</code>, <code>GetSignaturesOfType</code>, <code>GetPropertyOfType</code>, <code>IsErrorTypeOf</code>, <code>IsTypeAny</code>, <code>Diagnostics</code>, <code>UndefinedType</code>.</li>
+<li>Growing the vocabulary (unions, arrays, generics, promises) is a row in <code>Translate</code> and a case in <code>Lowerer.IrTypeOf</code>; <code>Represents</code> then says what converts.</li>
+<li>The library grows with lowering: declare a member when lowering supports it.</li>
+</ul>
+</section>
+<section id="YKD4S4VXST" data-kind="section">
+<h2>8. Measurements</h2>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>243 passed</td><td>275 passed (on the stub: 255, the 20 above failing)</td></tr>
+<tr><td>WASM parity of every module the tests run</td><td></td><td>117 of 117 identical</td></tr>
+<tr><td>Samples (<code>fib.ts</code>, <code>shapes.ts</code>, <code>closures.ts</code>) through <code>caldril-compile --lang typescript</code></td><td></td><td>native = WASM = Node for all three</td></tr>
+<tr><td><code>.types</code>, default sample</td><td>10,237 of 10,690 (95.8%), 224 of 277 fully matched</td><td>unchanged</td></tr>
+<tr><td><code>.types</code>, every eligible case</td><td>433,445 of 467,511 (92.7%), 6,988 of 8,640</td><td>unchanged</td></tr>
+</tbody>
+</table>
+</section>
+<section id="EMVFXH998R" data-kind="section">
+<h2>9. Still stubbed or deferred</h2>
+<ul>
+<li>The type errors are the stub's checks (section 4) until checkSourceFile; their approximations stay: the ending-return rule, strictPropertyInitialization by top-level <code>this.f = ...</code>, exact override signatures.</li>
+<li>Upstream's duplicate-declaration errors between the program and the library (a user <code>let console</code>) are not reported; the checker's merge keeps the program's symbol (05, wave 2).</li>
+<li><code>console.error</code> is declared but not lowered.</li>
+<li>The checker does not report TS7023/TS7024 (a return type that depends on itself, under noImplicitAny): <code>getReturnTypeOfSignature</code> ports only the annotated case.
+Lowering refuses the resulting <code>any</code> return type ("does not support this return type").</li>
+<li>No elaboration into object or array literals; no related-information notes.</li>
+</ul>
+</section>
+<section id="PWC1QGKXF5" data-kind="section">
+<h2>10. TypeScript's codes as external codes</h2>
+<p>Branch <code>ts-phase3-w4-core-code</code>, on <code>ts-phase3</code> at <code>5a28aec</code>.
+Date: 2026-11-26.</p>
+<p><strong>Core.</strong>
+<code>Caldril.Diagnostics.Diagnostic</code> has an optional <code>string? ExternalCode { get; init; }</code>.
+It is declared in the record's body, so the five-parameter constructor and <code>Deconstruct</code> are unchanged.
+It is null, or 1 to 32 ASCII characters: a letter, then letters, digits, <code>.</code>, <code>_</code> or <code>-</code>.
+The <code>init</code> accessor throws <code>ArgumentException</code> for anything else, since a malformed code is a compiler defect.
+It is metadata: severity and <code>Code</code> still decide the error budget and success.
+Equality and hashing include it.</p>
+<p><strong>The new compiler.</strong>
+<code>Lowering/TypeScriptCodes.cs</code> makes every TypeScript-coded diagnostic: <code>TypeScriptCodes.Error(span, 2322, text)</code> is RILL0400 with <code>ExternalCode = "TS2322"</code> and the bare text.
+The two sites in <code>CheckerTypes.Check.cs</code> that wrote the <code>TS2322: </code> prefix go through it: the checks' <code>Report(node, code, ...)</code> and the checker's own diagnostics.
+A library diagnostic stays an internal error whose text names its file and code.
+A new TypeScript-coded diagnostic is <code>Report(node, code, text)</code> or <code>TypeScriptCodes.Error</code>, never a <code>TS</code> prefix in the text.</p>
+<p><strong>Rendering.</strong>
+Each published form is byte-identical to before when the field is null:</p>
+<ul>
+<li><strong>caldril-compile's text</strong> (<code>DiagnosticWriter</code>, which caldril-browser shares) puts <code>&lt;code&gt;: </code> before the message.
+A TypeScript diagnostic reads exactly as before, and the VS Code extension's pattern still matches.</li>
+<li><strong>Parts metadata JSON</strong> (<code>PartDiagnostic</code>, from the old driver) has an <code>externalCode</code> member, omitted when null.
+Nothing sets it yet, since <code>--lang typescript</code> has no <code>--metadata</code>.</li>
+</ul>
+<p><strong>Tests.</strong>
+<code>Caldril.TypeScript.Frontend.Tests/DiagnosticExpectation.cs</code> reads an expectation written as TypeScript prints it, <code>"TS2322: Type ..."</code>. It matches the external code, RILL0400 and the bare message, and <code>"TS1308"</code> alone matches the code alone.
+Any other expectation is a message fragment.
+The theories that expected a prefix use <code>diagnostic.Matches(message)</code>.
+<code>CheckerSeamTests.TypeScriptsErrorsCarryItsCodes</code> asserts the code and the exact message.
+<code>NoMessageRepeatsItsCode</code> checks that no message starts with <code>TSnnnn: </code> and that only RILL0400 carries a code.
+<strong>A test on another branch that matches <code>Message.Contains("TS2322: ...")</code> fails after merge:</strong> match it with <code>Matches</code> instead.</p>
+<p><strong>The old compiler is unaffected.</strong></p>
+<ul>
+<li>
+<p>In <code>Caldril.Compiler.Tests</code>:</p>
+<ul>
+<li><code>DiagnosticBagTests</code> pins the five-parameter shape and the init-only accessor.</li>
+<li>A source scan checks that only <code>Caldril.TypeScript.Frontend</code> sets the field; elsewhere it is only copied, as <code>ExternalCode = d.ExternalCode</code>.</li>
+<li>The text goldens are unchanged, and a golden captured from caldril-compile at <code>5a28aec</code> pins the metadata JSON.</li>
+</ul>
+</li>
+<li>
+<p>With the baseline caldril-compile and the changed one, these give byte-identical results:</p>
+<ul>
+<li>Std;</li>
+<li>the examples, compiled and <code>--metadata</code>;</li>
+<li>the five fixture projects;</li>
+<li>Caldril and TypeScript programs with errors;</li>
+<li>new-compiler programs with TypeScript errors and refusals.</li>
+</ul>
+<p>That is 74 runs and 270 outputs: RMOD bytes, diagnostic text, metadata JSON and exit codes.</p>
+</li>
+</ul>
+<p><strong>Deferred.</strong>
+The spec amendments the record lists (CMP-SOURCE-006(1) gains the optional external code, CMP-SOURCE-009(1) the <code>&lt;code&gt;: </code> before the message) are not made on this branch, which does not touch <code>spec/</code>.
+The new tests carry no <code>// spec:</code> links yet, so the generated conformance tables are unchanged.
+Add the links when the clauses are amended.</p>
+</section>
+</article>

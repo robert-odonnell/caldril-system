@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the safety revisits (note 14, item 31)</title>
+<article id="CT5TQCSGE5" data-kind="log">
+<h1>Phase 3: the safety revisits (note 14, item 31)</h1>
+<p>History: the design note of wave 5. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Waves 1 to 3 worked under "do not modify the VM, spec, Std or grammar", and left four safety gaps (<a href="14-owner-decisions-2026-11-26.html">14</a>, item 31).
+Under the standing rule the owner chose to close them in wave 5, each with a decision record.
+Three streams write this note:</p>
+<ul>
+<li>the verifier stream, on point 1, register moves type-checked by the verifier, in its own section;</li>
+<li>the safety stream, on points 2 to 4, in the section after it;</li>
+<li>in wave 6, the verifier stream again, on item 49, the follow-up to point 1, in the last section.</li>
+</ul>
+<section id="0VSZ96HHAC" data-kind="section">
+<h2>Register moves are type-checked (item 31, first point)</h2>
+<p>Branch <code>ts-phase3-w5-verifier</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+Date: 2026-11-27.</p>
+<section id="W3CKV6Y7JB" data-kind="section">
+<h3>What happened before</h3>
+<ul>
+<li><strong>The verifier did not compare kinds.</strong>
+<code>MOV</code>, <code>LD_LOCAL</code> and <code>ST_LOCAL</code> were checked only for <code>addr</code> and <code>cap</code>.
+An f64 could move into an object register, and one class into another's.</li>
+<li><strong>The run-time checks.</strong>
+These were established by tests that run unverified images natively and in WASM:
+<ul>
+<li>they keep the VM memory-safe;</li>
+<li>they trap a handle that is null, wrong-heap, free or stale;</li>
+<li>they do not catch bits that happen to name a live object, or class confusion.
+Field access resolves against the object's own class, so a reference field reads as an integer, and a live handle written as an integer is stored as a reference.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="V2YH74SVZ4" data-kind="section">
+<h3>What changed</h3>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/src/runtime/vm/verifier.cpp</code></td><td><code>requireMoveAgreement</code>: the kind rule (VM-VER-013), after the address and capability checks</td></tr>
+<tr><td><code>vm/src/runtime/vm/register_moves.{h,cpp}</code> (new)</td><td><code>checkRegisterMoves</code>: the exact-type rule at load (VM-VER-014)</td></tr>
+<tr><td><code>vm/src/runtime/vm/module_image.{h,cpp}</code></td><td><code>VmFunction::regSlotTypes</code> and <code>localSlotTypes</code>, filled when a template is stamped; the check runs after <code>buildRuntimeTypeMetadata</code></td></tr>
+<tr><td><code>Caldril.Rmod.Assembler/Modules/BytecodeVerifier.Moves.cs</code> (new)</td><td>The managed verifier's match (VM-VER-014(6))</td></tr>
+<tr><td><code>spec/50-virtual-machine/06-bytecode-verification.html</code></td><td>VM-VER-005(1) amended; VM-VER-013 and VM-VER-014</td></tr>
+<tr><td><code>vm/tests/portable/register_move_tests.cpp</code>, <code>ModuleVerifierTests.Moves.cs</code> (new)</td><td>Native, WASM and managed tests</td></tr>
+</tbody>
+</table>
+</section>
+<section id="9X9J66FQJ6" data-kind="section">
+<h3>The rule in short</h3>
+<ul>
+<li><strong>Ordinary slots keep their kind.</strong>
+The reference kinds move among themselves.
+An i32 slot takes a u8, or an i64's low half (the wrap both compilers emit).
+Nothing else crosses.</li>
+<li><strong>Classes and arrays.</strong>
+At load, two classes must be one the other's ancestor, in either direction, since a downcast the compiler proved by a test is still a move.
+Arrays must have elements that agree.</li>
+<li><strong>GenericAbi cells.</strong>
+A GenericAbi cell moves only to or from a slot of its own representation: scalar bits or a reference.
+Two scalars must be the same type.</li>
+<li><strong>Transport slots stay untyped staging cells.</strong></li>
+</ul>
+</section>
+<section id="4XJBF6MXQ2" data-kind="section">
+<h3>Verified</h3>
+<ul>
+<li><strong>Nothing in-house is refused.</strong>
+No emitter changed.
+A survey of both compilers' output over <code>compiler.test</code> logged no move the rules refuse, and every suite stays where it was:
+<ul>
+<li>Caldril.Compiler.Tests keeps the base's 16 failures;</li>
+<li>Caldril.TypeScript.Frontend.Tests 744/744;</li>
+<li>Caldril.Rmod.FragmentTests 316/316 (24 new);</li>
+<li>examples 20/20.</li>
+</ul>
+</li>
+<li><strong>Native = WASM.</strong>
+<ul>
+<li>The portable tests: 85/85 on both.</li>
+<li>The new compiler's kept modules: 275 of 275 print the same.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="M1PRCFQTE7" data-kind="section">
+<h3>For the next stream</h3>
+<p>The rule closes moves only.
+These producers still write any bits into a register:</p>
+<ul>
+<li><code>I32_CONST</code>, <code>BOOL_CONST</code> and i32 arithmetic into a reference register;</li>
+<li><code>LD_FIELD</code>, <code>ST_FIELD</code> and the element loads, which do not compare the field's kind with the register's;</li>
+<li><code>CALL_CLOSURE</code> results, since the site names no signature;</li>
+<li>values staged through a Transport register.</li>
+</ul>
+<p>Closing them needs a type-flow verifier.
+The record lists it for the owner.</p>
+</section>
+</section>
+<section id="Z0SENA6QQR" data-kind="section">
+<h2>Points 2 to 4: the closure test, string comparison and interface identity</h2>
+<p>Branch <code>ts-phase3-w5-safety</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+Date: 2026-11-27.
+All three are settled under the standing rule:</p>
+<ul>
+<li>the closure test, with one question for the owner, on its spelling;</li>
+<li>string comparison;</li>
+<li>interface identity, settled as a better stance.</li>
+</ul>
+<section id="65WJF8PXXN" data-kind="section">
+<h3>1. What changed</h3>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/src/runtime/vm/intrinsic_abi.h</code>, <code>opcodes/call_ops.h</code>, <code>intrinsics/box_intrinsics.h</code></td><td>Intrinsic 170 (built as 168, renumbered at merge), <code>@is_closure</code>: <code>IsClosureHandler</code> reads the closure table (section 2)</td></tr>
+<tr><td><code>vm/src/runtime/vm/intrinsics/string_intrinsics.h</code></td><td><code>StrCmpHandler</code> returns the sign of the library's result (section 3)</td></tr>
+<tr><td><code>vm/src/runtime/vm/intrinsics/protocol_intrinsics.h</code></td><td><code>@equals_builtin</code> and <code>@hash_builtin</code> read an interface box's target (section 4)</td></tr>
+<tr><td><code>std/prelude.caldril</code></td><td><code>@is_closure</code>, <code>method(object, is_closure)</code>, and <code>intrinsic interface Function</code></td></tr>
+<tr><td><code>Caldril.Rmod.Assembler/IntrinsicCatalog.cs</code>, <code>compiler/contracts/IntrinsicLifecycle.json</code></td><td>Identity 170, arity 1; 135 public intrinsics with the two for module-scoped error codes</td></tr>
+<tr><td><code>Caldril.Compiler.Semantics/TypeChecking/CallResolver.cs</code></td><td>A method of <code>object</code> applies to an <code>object</code> receiver only</td></tr>
+<tr><td><code>Caldril.Compiler.Semantics/TypeChecking/BodyTyping.cs</code></td><td><code>==</code> on operands that may hold an interface box lowers to <code>@equals_builtin&lt;object&gt;</code></td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.Unions.cs</code></td><td><code>TypeOf(x, Function)</code> is one <code>@is_closure</code> call</td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.Strings.cs</code>, <code>Ir/Strings.cs</code></td><td><code>StringCompare</code> converts the VM's result; the <code>Sign</code> normalization is gone</td></tr>
+<tr><td><code>vm/tests/portable/safety_revisit_tests.cpp</code> (new)</td><td>6 cases, 44 assertions, natively and in WASM</td></tr>
+<tr><td><code>Caldril.Compiler.Tests/Driver/SafetyRevisitClauseConformanceTests.cs</code> (new)</td><td>5 tests from Caldril source</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/Backend/AnyClosureTests.cs</code> (new)</td><td>A two-module IR test, 2 cases</td></tr>
+<tr><td><code>spec/</code></td><td>STD-CORE-014 (new), STD-CORE-009, STD-STR-005(2), LANG-OBJ-010(9) (new), VM-LAYOUT-010(4) (new), STD-PROTO-001, CONTRACT-INTRINSICS</td></tr>
+</tbody>
+</table>
+</section>
+<section id="HK637K1KTP" data-kind="section">
+<h3>2. The closure test</h3>
+<p><strong>What was wrong.</strong>
+<code>typeof x === "function"</code> tested <code>x</code> against each function type this program declares.
+A closure of a function type only another module declares therefore read as <code>"object"</code>.</p>
+<ul>
+<li>Measured with <code>AnyClosureTests</code> before the change: <code>kindOf(make())</code>, where a linked library's <code>make()</code> returns <code>() =&gt; 7</code> as <code>unknown</code>, printed <code>object</code>.</li>
+<li>That held whether or not the program declared a function type of its own.</li>
+</ul>
+<p><strong>The fix.</strong></p>
+<ul>
+<li><strong>The VM.</strong>
+A closure is an object whose runtime type has a body in the program-wide closure table, the one <code>CALL_CLOSURE</code> dispatches through (VM-LAYOUT-010(1)).
+The loader fills it for every module.
+<code>@is_closure</code> reads it, so it needs no witness and allocates nothing.</li>
+<li><strong>Note 14, item 35.</strong> The intrinsic is the first method of a new <code>intrinsic interface Function</code>, the intrinsic interface of function values: <code>Function.is_closure()</code>, declared <code>method(object, is_closure)</code>.
+<ul>
+<li>Its receiver is <code>object</code>, because the value it asks about is not yet known to be a function.</li>
+<li>Method sugar matches by assignability, and every reference converts to <code>object</code>.
+So a method of <code>object</code> is reached through an <code>object</code> receiver only.
+It never shadows a class's own method of that name (STD-CORE-014(2)).</li>
+</ul>
+</li>
+<li><strong>The new compiler.</strong>
+<ul>
+<li><code>TypeOf(x, Function)</code> is one <code>@is_closure</code> call.</li>
+<li><code>TypeOf(x, Object)</code> excludes closures with it.</li>
+</ul>
+</li>
+</ul>
+<p><strong>For the owner.</strong>
+The other spelling of item 35's wording is a type test against the interface, <code>x is Function</code>.
+That needs typing rules for <code>Function</code> as a type values have, so the record keeps the method and asks ("Question for the owner").</p>
+</section>
+<section id="FGVE7C9SA8" data-kind="section">
+<h3>3. String comparison</h3>
+<p><strong>Why native and WASM differed.</strong>
+<code>StrCmpHandler</code> returned <code>std::string_view::compare</code>, whose magnitude the C++ standard leaves open.</p>
+<ul>
+<li>Both libraries compare the common prefix with <code>memcmp</code>.</li>
+<li>For a proper prefix, libstdc++ (the native VM, GCC 13) returns the length difference, and libc++ (the WASM VM, Emscripten 3.1.56) returns -1 or 1.</li>
+<li>One probe built by both toolchains gave <code>"ab"</code> against <code>"abcd"</code>: -2 natively and -1 in WASM; <code>""</code> against <code>"abc"</code>: -3 and -1; <code>"a"</code> against <code>"z"</code>: -25 in both.</li>
+</ul>
+<p><strong>The fix.</strong>
+The VM returns the sign, and STD-STR-005(2) now says "exactly -1, 0 or 1".</p>
+<p><strong>The runtime library's normalization is gone.</strong>
+The backend's <code>Sign</code> helper made every <code>StringCompare</code> two compares and three branches.
+Nothing else used it.
+Std does not call <code>@string_compare</code>, and the legacy frontend does not emit it.</p>
+</section>
+<section id="C65S2BEGSH" data-kind="section">
+<h3>4. Interface identity</h3>
+<p><strong>What was wrong.</strong>
+A Caldril interface value is an <code>IfaceBox</code>.
+Converting one object to an interface twice makes two boxes, and <code>==</code> compared handles (<code>I32_EQ</code>).
+So:</p>
+<ul>
+<li><code>let a: Named = item; let b: Named = item; a == b</code> was false;</li>
+<li><code>let b: Named = a</code> gave true, because a conversion to the same interface keeps the box;</li>
+<li>a box never equalled its own object, seen through <code>object</code>;</li>
+<li>generic <code>==</code>, and Std's <code>Map</code> and <code>Set</code> keyed by an interface, compared and hashed boxes too.</li>
+</ul>
+<p><strong>The fix.</strong></p>
+<ul>
+<li><strong>The rule.</strong>
+An interface value's identity is the object it addresses (LANG-OBJ-010(9)).</li>
+<li><strong>The VM.</strong>
+<code>@equals_builtin</code> and <code>@hash_builtin</code> read through a box under any reference witness, so generic code and the collections agree.</li>
+<li><strong>The old compiler.</strong>
+<code>==</code> on two references, either of which may hold a box, lowers to <code>@equals_builtin&lt;object&gt;</code>.
+That is an interface, <code>object</code>, <code>handle</code>, or a union with one.
+Two classes, arrays or function values, and every comparison against an explicit <code>null</code>, keep <code>I32_EQ</code>.</li>
+<li><strong>The new compiler</strong> needs nothing: its shape values are raw handles.</li>
+</ul>
+<p><strong>Why it is a better stance.</strong></p>
+<ul>
+<li>It is more correct: one object, one identity (LANG-OBJ-009(3)).</li>
+<li>It is more consistent: <code>TYPE_TEST</code>, <code>CAST</code>, <code>@instance_type_identity</code> and <code>@format_builtin</code> already read through the box.</li>
+<li>It is safer: a <code>Map</code> keyed by an interface no longer holds one object twice.</li>
+</ul>
+<p><strong>Who depended on the old behaviour.</strong>
+Every <code>==</code> site that takes the new lowering was logged by temporary instrumentation (removed) during <code>rl run compiler.test</code>, <code>rl run package.build</code> (Std and the prelude) and <code>rl run examples.test</code>:</p>
+<table>
+<thead>
+<tr><th>Site</th><th>Count</th><th>Changes?</th></tr>
+</thead>
+<tbody>
+<tr><td><code>StringClauseConformanceTests</code> (<code>fresh-string</code>): strings seen as <code>object</code></td><td>14</td><td>no: a string is never a box</td></tr>
+<tr><td><code>DependencyInjectionClauseConformanceTests</code> (<code>di-overlap</code>): a class against an <code>object</code> field</td><td>2</td><td>no</td></tr>
+<tr><td><code>EqualityExecutionTests</code> (<code>interface-of</code>): two <code>@to_object</code> views of one instance</td><td>1</td><td>no</td></tr>
+<tr><td>The new <code>SafetyRevisitClauseConformanceTests</code></td><td>9</td><td>the new rule</td></tr>
+<tr><td>Std, the prelude, the 20 examples</td><td>0</td><td></td></tr>
+</tbody>
+</table>
+<p>No Caldril test, example or Std module depends on the old answer.</p>
+<ul>
+<li>The legacy frontend elaborates <code>===</code> to Caldril’s <code>==</code>.
+No legacy frontend test compared two interface values.</li>
+</ul>
+</section>
+<section id="FYVC2QYPS1" data-kind="section">
+<h3>5. Verification</h3>
+<p>The base, 2aa2aad, against this branch:</p>
+<table>
+<thead>
+<tr><th>Gate</th><th>Base</th><th>Branch</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run vm.test</code></td><td>8/8</td><td>8/8</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, native</td><td>76 cases</td><td>82/82 (6 new)</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, WASM (<code>rl run wasm.build --test</code>)</td><td></td><td>82/82; the new 6 cases make 44 assertions on both</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code> (<code>RILL_TS_STD_DIR=bin/wasm/std</code>)</td><td>744/744</td><td>746/746 (2 new)</td></tr>
+<tr><td>native = WASM, kept modules (<code>wasm-parity.sh</code>)</td><td></td><td>275 same, 0 differ</td></tr>
+<tr><td>native = WASM, linked programs (<code>linked/</code>, a runner that mounts the libraries)</td><td></td><td>3 same, 0 differ</td></tr>
+<tr><td><code>Caldril.Compiler.Tests</code></td><td>2209 passed, 16 failed</td><td>2220 passed, 16 failed: the base's 16, by name (11 new)</td></tr>
+<tr><td><code>Caldril.Rmod.FragmentTests</code>, <code>Caldril.Index.Tests</code></td><td>292, 58</td><td>293, 58</td></tr>
+<tr><td><code>rl run examples.test</code></td><td></td><td>20/20</td></tr>
+<tr><td><code>rl run wasm.test</code></td><td></td><td>38 passed, 1 failed (pre-existing)</td></tr>
+<tr><td><code>rl run conformance.check</code></td><td></td><td>current</td></tr>
+<tr><td><code>rl run docs.check</code></td><td>35 failures</td><td>the same 35</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The <code>docs.check</code> failures</strong> are identical to the base's.</li>
+</ul>
+</section>
+<section id="YT89H5H5TF" data-kind="section">
+<h3>6. Deferred</h3>
+<ul>
+<li><strong>The new compiler's <code>===</code> on an old-compiler interface value.</strong>
+It would need the same look-through once such values cross the boundary (13, section 10).
+None do yet.</li>
+<li><strong><code>x is Function</code> as a type test</strong> (question for the owner).</li>
+</ul>
+</section>
+</section>
+<section id="829HN1C4Z6" data-kind="section">
+<h2>The verifier gains type flow (note 14, item 49)</h2>
+<p>Branch <code>ts-phase3-w6-verifier</code>, on <code>ts-phase3</code> at <code>18a18b39</code>.
+Date: 2026-11-27.
+Settled under the standing rule.</p>
+<section id="S4K456068H" data-kind="section">
+<h3>What was open</h3>
+<p>Wave 5 type-checked register moves and listed the other ways arbitrary bits reach a typed register: constants and i32 arithmetic into reference registers, field and element access that ignores the field's kind, closure-call results, and Transport staging.
+The owner approved closing the first three with Transport untouched and no checked downcasts (14, item 49).</p>
+<p>Measured with <code>vm/tests/portable/type_flow_tests.cpp</code> on an unverified image: an <code>I32_CONST</code> of a live object's handle into an object register, or the same bits as an <code>I32_ADD</code> result, reads that object's field with no trap.
+Bits that name no object trap <code>InvalidHandle</code>.</p>
+</section>
+<section id="9A39PH24KW" data-kind="section">
+<h3>Why this is type flow without a dataflow</h3>
+<p>An RMOD frame gives every register and local one kind and one exact type for the whole function.
+So what a register holds is typed at every instruction, and the flow is checked by holding each instruction that writes or reads a register to the types its registers declare.
+The only state a dataflow would add is what a Transport register holds, which stays untracked.</p>
+</section>
+<section id="9PWW5G9J2H" data-kind="section">
+<h3>What changed</h3>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/src/runtime/vm/verifier_producers.{h,cpp}</code> (new)</td><td>The kind rule at verification (VM-VER-015); <code>verifier.cpp</code> calls it once per instruction, after the opcode's own checks</td></tr>
+<tr><td><code>vm/src/runtime/vm/register_moves.{h,cpp}</code></td><td>The same load-time pass now also checks generic ABI cells, field access, returns, call results into a typed <code>r0</code>, and function types (VM-VER-016, VM-VER-017)</td></tr>
+<tr><td><code>vm/src/runtime/vm/module_image.{h,cpp}</code></td><td><code>VmFunction::returnSlotType</code>, a stamped body's declared result</td></tr>
+<tr><td><code>Caldril.Rmod.Assembler/Modules/BytecodeVerifier.TypeFlow.cs</code> (new), <code>BytecodeVerifier.Moves.cs</code></td><td>The managed verifier's match: the kind rule identically, the load rules for the module's own classes, closures and closed types</td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.cs</code></td><td>The default return is in the function's own return type (below)</td></tr>
+<tr><td><code>spec/50-virtual-machine/06-bytecode-verification.html</code></td><td>Three new rules; VM-VER-014(5) and VM-VER-008(2) amended</td></tr>
+<tr><td><code>vm/tests/portable/type_flow_tests.cpp</code>, <code>ModuleVerifierTests.TypeFlow.cs</code> (new)</td><td>14 native and WASM cases; 6 managed tests (14 cases)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="JCMBN7H8RA" data-kind="section">
+<h3>The rule in short</h3>
+<ul>
+<li><strong>At verification, on Ordinary registers:</strong>
+<ul>
+<li>a constant writes 32-bit scalar bits, and a reference register takes <code>I32_CONST 0</code>, the null, and nothing else;</li>
+<li>the i32 and bool families write and read 32-bit scalars, with references read only by equality and <code>STR_EQ</code>;</li>
+<li><code>STRING_CONST</code> and <code>NEW_OBJ</code> write references;</li>
+<li>an indirect access moves the kind its opcode names, and <code>LD_FIELD</code>/<code>ST_FIELD</code> move no 64-bit register;</li>
+<li>a closure call's <code>r0</code> is a Transport register.</li>
+</ul>
+</li>
+<li><strong>At load:</strong>
+<ul>
+<li>a GenericAbi cell takes only bits of its own representation;</li>
+<li><code>LD_FIELD</code>/<code>ST_FIELD</code> through a class-typed base move what the field's slot holds, of a type that agrees with the field's;</li>
+<li><code>RET</code> returns the declared type, and a call writing a typed <code>r0</code> writes its callee's;</li>
+<li>two function types agree only when one closure could have both, and a class holds a function value only as a closure of a type that agrees.</li>
+</ul>
+</li>
+<li><strong>Not checked:</strong> Transport registers, class downcasts, nullability, a field access through an erased base (it resolves against the object's own class at run time), and element access through <code>ArrayGet</code> and <code>ArraySet</code>, whose operands and result are staged in Transport registers.</li>
+</ul>
+</section>
+<section id="Q6XQ6SZS3Z" data-kind="section">
+<h3>Closure calls</h3>
+<p>A <code>CALL_CLOSURE</code> site names no signature, and its closure and result are Transport registers in all 1,105 compiled sites.
+So the site's signature is never known in the format.
+Instead:</p>
+<ul>
+<li>the callee's <code>RET</code> is held to its declared result, which is the closure's exposed function type's result (VM-LAYOUT-010(3));</li>
+<li>function-typed slots hold only closures their type can call.</li>
+</ul>
+<p>So a closure taken from a typed slot returns what that slot's type declares.
+A typed <code>r0</code> at a closure call is refused, since nothing could check it.
+A per-site closure signature would need a new dispatch kind in the indirect-call evidence, a format number this stream was not given; it is left to the owner.</p>
+</section>
+<section id="NVKSNBPXG8" data-kind="section">
+<h3>What the compilers emit</h3>
+<p>A temporary survey (removed) logged every candidate instruction during <code>rl run compiler.test</code>, then ran the rules in log-only mode.
+The record's section 3 has the counts.
+In short:</p>
+<ul>
+<li>every one of the 7,593 constants written into Ordinary reference registers is <code>I32_CONST 0</code>;</li>
+<li>the i32 family writes only <code>i32</code>, <code>bool</code> and <code>u8</code>, and reads references only in 25 <code>STR_EQ</code>s;</li>
+<li>the 8 moves between function types all widen the result;</li>
+<li>19 <code>RET</code>s returned an <code>i32</code> 0 from functions declared <code>number</code>, <code>string</code> or <code>object</code>: the new compiler's default return;</li>
+<li>13 field accesses read type-parameter fields of classes stamped at scalars (<code>Std.MapEntry&lt;i32, i32&gt;</code>, <code>Std.Task&lt;i32&gt;</code> and others), whose reference-flagged slots hold scalar bits.
+The field rule reads such a slot as its exact type's representation, as a GenericAbi cell is read.</li>
+</ul>
+<p><strong>The default return was a real bug,</strong> and is fixed in the emitter.
+A body that does not end in a return (its last statement throws) got <code>I32_CONST 0; RET</code> whatever its declared type.
+It is now the type's own zero: +0, <code>false</code> or the null.
+TypeScript's checker makes it unreachable in a non-void function, so no output changes.</p>
+<p>After those two corrections, nothing the compilers emit is refused.</p>
+</section>
+<section id="4VSXK7N27B" data-kind="section">
+<h3>Verified</h3>
+<p>The base, <code>18a18b39</code>, against this branch:</p>
+<table>
+<thead>
+<tr><th>Gate</th><th>Base</th><th>Branch</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run vm.build</code>, <code>vm.test</code></td><td>8/8</td><td>8/8</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, native</td><td>126</td><td>140/140 (14 new)</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, WASM (<code>rl run wasm.build --test</code>)</td><td>126/126</td><td>140/140; the 14 new cases make 390 assertions on both</td></tr>
+<tr><td><code>Caldril.Compiler.Tests</code></td><td>2280 of 2287</td><td>2280 of 2287: the base's 7 known failures, by name</td></tr>
+<tr><td><code>Caldril.Rmod.FragmentTests</code>, <code>Caldril.Index.Tests</code></td><td>329, 58</td><td>343 (14 new), 58</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code> (<code>RILL_TS_STD_DIR=bin/wasm/std</code>)</td><td>816/816</td><td>816/816</td></tr>
+<tr><td>native = WASM, kept modules (<code>wasm-parity.sh</code>)</td><td>302 same</td><td>302 same, 0 differ</td></tr>
+<tr><td><code>rl run examples.test</code></td><td>20/20</td><td>20/20</td></tr>
+<tr><td><code>rl run wasm.test</code></td><td></td><td>39/39</td></tr>
+<tr><td><code>rl run conformance.check</code>, <code>docs.check</code>, <code>ids.check</code></td><td>pass</td><td>pass</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The checked-in RMOD fixtures.</strong>
+All 11 decode and verify under <code>caldril-disassemble</code>.
+Std and Prelude, both the checked-in ones and the ones <code>package.build</code> compiles through the managed verifier, load whole under <code>caldril-run</code>.
+The six <code>dag-n*</code> security fixtures and <code>eighteen.rmod</code> are refused earlier, as before, by their stale Std pins (<code>ImportDigestMismatch</code>).
+The two natives fixtures load in <code>vm.test</code>'s host-natives suite.</li>
+<li><strong>The shared machine.</strong>
+In one combined <code>rl run compiler.test</code> the load average was 47 on 11 cores: two TypeScript tests hit their 10-second process timeout (<code>AnIndexLoopOverAsciiIsLinear</code>, <code>ResultsKeptFromReclaimedStoresStayIntact</code>), and the run hit the 10-minute command limit.
+The suites were rerun one at a time (<code>--project compiler</code>, and <code>dotnet test</code> on the TypeScript project), with the results above.</li>
+</ul>
+</section>
+<section id="W1NCMVBWQG" data-kind="section">
+<h3>For the owner</h3>
+<ul>
+<li><strong>A closure-call site signature.</strong>
+A <code>CALL_CLOSURE</code> site could carry its closure's function type in the body's indirect-call evidence, so the loader could check the site itself.
+It needs a new dispatch kind there, a format number.</li>
+<li><strong>The element an address names.</strong>
+<code>LDIND_*</code> and <code>STIND_*</code> are held to their opcode's kind, but not to the element or field the address names.
+Closing it takes a block-local flow from <code>LD_ELEMENT_ADDR</code> to its use at load, or a run-time check of an indirect load against its slot's reference flag (7 sites in the survey).</li>
+<li><strong>A field access through an erased base</strong> resolves against the object's own class at run time; a run-time kind check there would close the last field case.</li>
+</ul>
+</section>
+</section>
+</article>

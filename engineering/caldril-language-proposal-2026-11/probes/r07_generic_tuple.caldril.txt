@@ -1,0 +1,2 @@
+fn pair<T>(a: T) -> [T, T] { return [a, a]; }
+fn main() -> i32 { let [x, y] = pair<i32>(1); return x; }

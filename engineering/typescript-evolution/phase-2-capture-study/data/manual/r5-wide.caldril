@@ -1,0 +1,13 @@
+// i64 and f64 cells (two slots), and a nullable string, in reference-capture mode.
+// Reference mode prints 5, 3, 1; value capture prints 1, 1, 0.
+fn main() -> i32 {
+  let mut big: i64 = 1;
+  let mut x: f64 = 1.5;
+  let mut b: string? = null;
+  let go = fn() -> void { big = big + 5000000000; x = x * 2.0; b = "set"; };
+  go();
+  @print_i32(big == 5000000001 ? 5 : 1);
+  @print_i32(x == 3.0 ? 3 : 1);
+  @print_i32(b == null ? 0 : 1);
+  return 0;
+}

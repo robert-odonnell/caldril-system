@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Conformance and change</title>
+<article id="DOC-CONFORMANCE" data-kind="governance">
+<h1>Conformance and change</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Conformance and change</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.1</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="ZA7T93G5XM" data-kind="section">
+<h2>Rule identifiers</h2>
+<section id="DOC-CONFORMANCE-001" data-kind="rule">
+<h3>DOC-CONFORMANCE-001 — stable rule identity</h3>
+<ol>
+<li id="DOC-CONFORMANCE-001(1)" data-kind="clause">
+<p>Normative requirements use stable identifiers formed from an owning-domain prefix, topic, and ordinal.</p>
+</li>
+<li id="DOC-CONFORMANCE-001(2)" data-kind="clause">
+<p>Examples include <code>CMP-EMIT-007</code>, <code>VM-PORT-007</code>, and <code>RMOD-TEMPLATE-003</code>.</p>
+</li>
+<li id="DOC-CONFORMANCE-001(3)" data-kind="clause">
+<p>Identifiers survive editorial reordering and subdivision into numbered clauses under DOC-RULES-005.</p>
+</li>
+<li id="DOC-CONFORMANCE-001(4)" data-kind="clause">
+<p>Preserve existing clause numbers when subsequently reordering clauses.</p>
+</li>
+<li id="DOC-CONFORMANCE-001(5)" data-kind="clause">
+<p>A semantic replacement receives a new identifier and records the identifier it supersedes.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="ZX5Z5M5MR6" data-kind="section">
+<h2>Conformance evidence</h2>
+<section id="DOC-CONFORMANCE-002" data-kind="rule">
+<h3>DOC-CONFORMANCE-002 — named evidence</h3>
+<p>Every normative chapter contains a conformance table:</p>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr><td>rule identifier</td><td>test, generated-contract check, or executable example</td><td>structural or executable</td></tr>
+</tbody>
+</table>
+<p>Executable behavior is proven by running the resulting program or module on the VM, including through shared execution helpers.
+A skipped test is never evidence.
+Evidence labels describe what the test observes: inspecting generated structure is structural; executing that program on the VM is executable; a row with both kinds records both.
+Structural tests are sufficient only for rules whose complete effect is structural.
+A draft or approved chapter with <code>PARTIAL</code> conformance may use <code>missing</code> as a level to expose a promotion blocker; a normative chapter may not.</p>
+</section>
+<section id="DOC-CONFORMANCE-005" data-kind="rule">
+<h3>DOC-CONFORMANCE-005 — Evidence declarations and traceability</h3>
+<ol>
+<li id="DOC-CONFORMANCE-005(1)" data-kind="clause">
+<p>A test must identify the rules it verifies using a <code>spec:</code> comment.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(2)" data-kind="clause">
+<p>Test-based conformance tables must be generated from those declarations.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(3)" data-kind="clause">
+<p>Generation must reject references to unknown rules and report rules with no test evidence.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(4)" data-kind="clause">
+<p>Renaming a test must update the evidence through its declaration rather than a separate manually maintained table.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(5)" data-kind="clause">
+<p>A chapter supported by non-test evidence, such as the documentation gate, may state its table directly and must identify the checking mechanism.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(6)" data-kind="clause">
+<p>Production code may use the same comment form to identify the rule it implements, with <code>implements</code> as the default relationship.
+Such a link establishes traceability only; it must not count as conformance evidence.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(7)" data-kind="clause">
+<p>Computed conformance must be reported separately from declared chapter conformance.
+It must not automatically replace the declared value or promote chapter authority.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(8)" data-kind="clause">
+<p>A parent-rule evidence link retains its existing scope when the prose is divided into numbered clauses.</p>
+</li>
+<li id="DOC-CONFORMANCE-005(9)" data-kind="clause">
+<p>Editorial subdivision alone does not establish that every clause has been independently verified.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="2J3FXB9571" data-kind="section">
+<h2>Rule strength</h2>
+<p>Each normative rule carries a strength that fixes its role in conformance:</p>
+<table>
+<thead>
+<tr><th>Strength</th><th>Role</th></tr>
+</thead>
+<tbody>
+<tr><td><code>MUST</code></td><td>Required. A conforming implementation satisfies the rule; a violation is a defect, and the rule must have named evidence for its chapter to be <code>VERIFIED</code>.</td></tr>
+<tr><td><code>SHOULD</code></td><td>Recommended. A conforming implementation is expected to satisfy the rule; its evidence strengthens the chapter but does not gate <code>VERIFIED</code>.</td></tr>
+<tr><td><code>MAY</code></td><td>Optional. The rule describes permitted latitude and does not gate <code>VERIFIED</code>.</td></tr>
+</tbody>
+</table>
+<p>"Every required rule" — here and in DOC-AUTHORITY — means every <code>MUST</code> rule.
+A rule's strength is recorded in the rule's own text, independent of its authority, and a rule that records no strength is <code>MUST</code>.
+Requirement is therefore the default: a rule that is merely recommended or optional says so, and silence is never read as permission to leave a rule unevidenced.</p>
+<section id="DOC-CONFORMANCE-006" data-kind="rule">
+<h3>DOC-CONFORMANCE-006 — what a clause binds</h3>
+<ol>
+<li id="DOC-CONFORMANCE-006(1)" data-kind="clause">
+<p>Strength says how binding a rule is.
+It does not say whom the rule binds, and a rule divided into clauses may state an obligation in one clause and none at all in the next.
+A clause records that it states no obligation on the implementation by beginning with one of the three markers below.
+A clause with no marker binds the implementation and requires named evidence, unless its state asks for none (DOC-AUTHORITY-006).</p>
+</li>
+<li id="DOC-CONFORMANCE-006(2)" data-kind="clause">
+<p><code>Reference:</code> records that the clause carries no independent obligation.
+The behavior it mentions is owned by another rule or chapter, or the clause excludes a subject from this chapter's scope, or it gives the reasoning for the clauses around it.
+Such a clause never requires evidence, because there is nothing an implementation could do to violate it.</p>
+</li>
+<li id="DOC-CONFORMANCE-006(3)" data-kind="clause">
+<p><code>Editorial:</code> records that the clause binds this specification, or the process that changes it, rather than any implementation.
+Its evidence is a recorded review.
+The documentation gate checks mechanically whatever part of it can be checked, and the rest is discharged by a reviewer.</p>
+</li>
+<li id="DOC-CONFORMANCE-006(4)" data-kind="clause">
+<p><code>Optional:</code> records <code>MAY</code> strength for one clause: the clause describes permitted latitude, so neither taking it nor declining it is a defect.
+An implementation that takes it needs named evidence (DOC-AUTHORITY-007).</p>
+</li>
+<li id="DOC-CONFORMANCE-006(5)" data-kind="clause">
+<p>A marker is a claim about the clause, and the documentation gate rejects a <code>Reference:</code> clause carrying <code>must</code>, <code>shall</code>, or <code>required to</code> — the words that cannot be read as anything but an obligation.
+The gate deliberately does not flag <code>never</code> or <code>only</code>, which a clause uses descriptively at least as often as normatively; judging those is a reviewer's job.
+A marker must never be used to retire an obligation the implementation has simply not met; a rule that is unimplemented stays unmarked and stays visible.</p>
+</li>
+<li id="DOC-CONFORMANCE-006(6)" data-kind="clause">
+<p>Generated conformance counts marked clauses separately and does not report them as untested.
+They are excluded from the denominator that measures evidence, because a clause that cannot be violated cannot be proven either, and counting it only makes the measure read lower than the truth.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="Q85MAKCQYN" data-kind="section">
+<h2>Change procedure</h2>
+<section id="DOC-CONFORMANCE-003" data-kind="rule">
+<h3>DOC-CONFORMANCE-003 — explicit promotion</h3>
+<pre><code data-lang="mermaid">flowchart LR
+    Draft["Draft revision"]
+    Review["Semantic review"]
+    Approved["Approved target"]
+    Implement["Implementation and tests"]
+    Verify["Conformance verification"]
+    Normative["Normative revision"]
+
+    Draft --&gt; Review --&gt; Approved --&gt; Implement --&gt; Verify --&gt; Normative</code></pre>
+<ol>
+<li id="DOC-CONFORMANCE-003(1)" data-kind="clause">Create or revise a draft chapter.</li>
+<li id="DOC-CONFORMANCE-003(2)" data-kind="clause">Resolve its open decisions.</li>
+<li id="DOC-CONFORMANCE-003(3)" data-kind="clause">Approve the semantic target.</li>
+<li id="DOC-CONFORMANCE-003(4)" data-kind="clause">Implement the target and its conformance evidence.</li>
+<li id="DOC-CONFORMANCE-003(5)" data-kind="clause">Verify every required rule.</li>
+<li id="DOC-CONFORMANCE-003(6)" data-kind="clause">Promote the chapter and supersede the previous normative revision, if any.</li>
+</ol>
+<p>An implementation change does not silently redefine a normative rule.
+A test expectation does not silently redefine it either.</p>
+</section>
+</section>
+<section id="W0YETJQ8AN" data-kind="section">
+<h2>Documentation checks</h2>
+<section id="DOC-CONFORMANCE-004" data-kind="rule">
+<h3>DOC-CONFORMANCE-004 — automated structural gate</h3>
+<p>The documentation gate checks at least:</p>
+<ul>
+<li>valid metadata and lifecycle values;</li>
+<li>unique chapter and rule identifiers;</li>
+<li>complete part indexes;</li>
+<li>valid internal links;</li>
+<li>no open decisions in approved or normative chapters;</li>
+<li>conformance evidence for normative requirements;</li>
+<li>closed code blocks, Mermaid diagrams included; and</li>
+<li>absence of prohibited historical-implementation framing in distributed documentation.</li>
+</ul>
+<p>Rendered diagrams receive semantic review during promotion.
+This check does not claim to be a complete Mermaid parser.</p>
+</section>
+</section>
+<section id="1SVQBQ4N33" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="9P8Y6T435B" data-kind="table-row"><td>DOC-CONFORMANCE-001</td><td><code>eng/check-docs.ps1</code> validates chapter and rule identifier uniqueness</td><td>structural</td></tr>
+<tr id="NWPC952AXG" data-kind="table-row"><td>DOC-CONFORMANCE-002</td><td><code>eng/check-docs.ps1</code> checks normative evidence rows; <code>eng/test-conformance-generation.ps1</code> checks classification and skipped-test exclusion</td><td>structural</td></tr>
+<tr id="CE6PNSMMEB" data-kind="table-row"><td>DOC-CONFORMANCE-003</td><td>authority-transition requirements in <code>01-authority-lifecycle.html</code> and chapter metadata</td><td>structural</td></tr>
+<tr id="35JWMCXT5B" data-kind="table-row"><td>DOC-CONFORMANCE-004</td><td><code>eng/check-docs.ps1</code>, run directly and by <code>eng/verify-windows.ps1</code></td><td>structural</td></tr>
+<tr id="K5Q2NB1Y2K" data-kind="table-row"><td>DOC-CONFORMANCE-005</td><td><code>eng/generate-conformance.ps1</code> builds each table from the <code>spec:</code> links on tests and, with <code>-Check</code>, fails when a table is stale; <code>eng/check-docs.ps1</code> rejects a link naming no rule</td><td>structural</td></tr>
+<tr id="ZXCQ38JHF1" data-kind="table-row"><td>DOC-CONFORMANCE-006</td><td><code>eng/generate-conformance.ps1</code> reads each clause's marker, reports marked clauses separately and keeps them out of the evidence denominator; <code>eng/check-docs.ps1</code> rejects a <code>Reference:</code> clause that states a requirement</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

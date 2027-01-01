@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Chapter template</title>
+<article id="DOC-CHAPTER-TEMPLATE" data-kind="governance">
+<h1>Chapter template</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Chapter template</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="M4YJ50QVZD" data-kind="section">
+<h2>Rules</h2>
+<section id="DOC-TEMPLATE-001" data-kind="rule">
+<h3>DOC-TEMPLATE-001 — required metadata</h3>
+<p>New technical chapters begin with this metadata:</p>
+<pre><code data-lang="yaml">---
+id: DOMAIN-TOPIC
+title: Chapter title
+part: owning-part
+authority: DRAFT
+version: 0.1
+conformance: NONE
+replaces: null
+depends-on: []
+---</code></pre>
+</section>
+<section id="DOC-TEMPLATE-002" data-kind="rule">
+<h3>DOC-TEMPLATE-002 — chapter concerns</h3>
+<p>Chapters then use these sections in order where applicable:</p>
+<ol>
+<li id="DOC-TEMPLATE-002(1)" data-kind="clause"><code>Purpose</code></li>
+<li id="DOC-TEMPLATE-002(2)" data-kind="clause"><code>Scope</code></li>
+<li id="DOC-TEMPLATE-002(3)" data-kind="clause"><code>Terminology</code></li>
+<li id="DOC-TEMPLATE-002(4)" data-kind="clause"><code>Model</code></li>
+<li id="DOC-TEMPLATE-002(5)" data-kind="clause"><code>Rules and invariants</code></li>
+<li id="DOC-TEMPLATE-002(6)" data-kind="clause"><code>Surface or representation</code></li>
+<li id="DOC-TEMPLATE-002(7)" data-kind="clause"><code>State and interaction</code></li>
+<li id="DOC-TEMPLATE-002(8)" data-kind="clause"><code>Failure behavior</code></li>
+<li id="DOC-TEMPLATE-002(9)" data-kind="clause"><code>Conformance</code></li>
+<li id="DOC-TEMPLATE-002(10)" data-kind="clause"><code>Open decisions</code> — draft chapters only</li>
+</ol>
+<p>Sections may be omitted when genuinely irrelevant, but their concerns may not be hidden elsewhere.
+A phase-oriented compiler chapter additionally identifies its input, output, owned facts, transformations, diagnostics, and poison behavior.</p>
+<p>Promoting a replacement and superseding its predecessor is one change: move the predecessor out of the current reading path, add its reciprocal entry to <code>terminal-chapters.json</code>, and retain the predecessor ID in <code>replaces</code>.</p>
+</section>
+</section>
+<section id="XAMNM9CPEB" data-kind="section">
+<h2>Rule layout</h2>
+<p>Use a stable parent identifier for each rule.
+Split compound requirements into numbered clauses under that heading, keeping each condition or exception with the clause it qualifies.
+Define terms declaratively and state obligations with <code>must</code> or <code>must not</code>.
+Keep implementation evidence in the conformance section.
+The clause convention is defined by DOC-RULES-005.</p>
+</section>
+<section id="KA0SSN2AMQ" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="JEEWBQ1VZZ" data-kind="table-row"><td>DOC-TEMPLATE-001</td><td><code>eng/check-docs.ps1</code> validates required fields, dependencies, and authority combinations</td><td>structural</td></tr>
+<tr id="TV52DVX3DV" data-kind="table-row"><td>DOC-TEMPLATE-002</td><td><code>eng/check-docs.ps1</code> validates part indexing and links; promotion review validates applicable chapter concerns</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

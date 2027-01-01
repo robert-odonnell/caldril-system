@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Host ABI and native profile review log</title>
+<article id="1ADMEZ84DT" data-kind="log">
+<h1>Host ABI and native profile review log</h1>
+<p>New executable coverage lives in <code>HostAbiConformanceTests</code> and the plain-C client <code>components/caldril-vm/tests/abi/host_clause_scenarios.h</code>.
+These tests retain failing behavior without changing the implementation.
+The following clauses need review rather than a misleading unit-test citation.</p>
+<table>
+<thead>
+<tr><th>Clause</th><th>Justification and review evidence</th></tr>
+</thead>
+<tbody>
+<tr id="51HP6DYYX9" data-kind="table-row"><td>CONTRACT-HOST-004(5)</td><td>The C client cannot raise a C++ implementation exception inside an exported verb. Ordinary malformed arguments exercise documented statuses, not <code>RILL_E_INTERNAL</code>. The ABI exposes no allocator/fault-injection hook, and forcing process-wide allocation failure is nondeterministic and can terminate the runner. Review the exception-catching <code>guarded</code> adapter and exported entry-point coverage in <code>components/caldril-vm/src/host_abi/caldril_host.cpp</code>; a deterministic exception test requires a test-only injectable fault in that boundary or a separately built instrumented library. Neither a returned argument error nor the C client's inability to catch C++ exceptions proves this rule.</td></tr>
+<tr id="H12B23VWQ1" data-kind="table-row"><td>CONTRACT-HOST-006(2)</td><td>This requirement governs the embedding host's response to a different ABI major, rather than the version returned by the current native library. The shipped library has the matching major and the .NET loader has no injectable version provider. Exercising mismatch refusal would require an isolated incompatible native-library fixture and a host-specific acceptance policy. The exact packed current version is tested, but that is not evidence of refusing an incompatible library. Review each consuming host, including <code>RillRuntime</code> and native tool startup, for an explicit major-version check.</td></tr>
+<tr id="2AJ7DE7AQY" data-kind="table-row"><td>CONTRACT-HOST-007(3)</td><td>Cross-profile semantic equivalence needs at least two implemented drive profiles. The chapter identifies the WASM step profile as draft; the repository supplies the native run profile. Native run/debug equivalence is tested separately, but debugging is not a second host profile and cannot prove this requirement.</td></tr>
+<tr id="3NC45TJT28" data-kind="table-row"><td>CONTRACT-HOST-008(7)</td><td>This constrains the complete public ABI surface: there must be no write-slot/write-field/invoke-function/program-memory verb. Runtime tests can exercise exposed functions but cannot call a forbidden verb that has no declaration. Review the complete declarations/export surface in <code>components/caldril-vm/include/caldril/caldril_host.h</code> when it changes; merely asserting that a few guessed forbidden names do not exist would miss a differently named mutator. The debug tests demonstrate reads through copied values and handles only.</td></tr>
+<tr id="2JM40P6RNV" data-kind="table-row"><td>HOST-NATIVE-003(2)</td><td>This is a host-side threading precondition for all non-concurrent verbs. Calling such verbs from another thread would violate the documented contract, for which no error/status or race behavior is specified. A unit test cannot require deterministic rejection without inventing a requirement; review host call sites for drive-thread ownership. Dedicated worker tests exercise only the four explicitly allowed concurrent verbs.</td></tr>
+</tbody>
+</table>
+<p>Scope limits for linked compound clauses: copied-data tests exercise module and completion buffers plus pending request bytes; callback strings are inspected only during callbacks.
+A finite test does not prove every future buffer-taking verb copies.
+<code>CONTRACT-HOST-003(4)</code> is exercised for nested VM values represented as handles, while the universal exception exclusion additionally requires the boundary review above.
+Default-budget tests prove allocation works without a configured budget; “unlimited” cannot be demonstrated by exhausting a finite host.</p>
+</article>

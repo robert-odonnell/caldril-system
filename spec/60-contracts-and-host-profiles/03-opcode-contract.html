@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Opcode contract</title>
+<article id="CONTRACT-OPCODES" data-kind="specification">
+<h1>Opcode contract</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Opcode contract</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.4</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-DISCIPLINE</li></ul></td></tr>
+</table>
+<section id="T7NYTX0G1D" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter specifies the bytecode instruction boundary shared by RMOD producers, the verifier, and the execution engine.</p>
+</section>
+<section id="GGPE538TAM" data-kind="section">
+<h2>Scope and evidence boundary</h2>
+<p>The assembler, bytecode decoder, verifier, and execution engine must agree on opcode identities and operand layouts.
+This chapter defines the catalog and encoding limits.
+VM verification and execution chapters define preconditions, control-flow effects, traps, and results for those identities.</p>
+<p>This chapter is DRAFT.
+The assembler's catalog defines the instruction set; the VM's table is written by hand and held to it by a parity check (OPCODE-004), not generated from it.</p>
+</section>
+<section id="2MFP7RCW5Z" data-kind="section">
+<h2>Target rules</h2>
+<section id="OPCODE-001" data-kind="rule">
+<h3>OPCODE-001 — stable numeric identity</h3>
+<ol>
+<li id="OPCODE-001(1)" data-kind="clause">
+<p>Every opcode has one stable numeric byte identity within an RMOD format version, and an identity is never silently reused for a different instruction.</p>
+</li>
+<li id="OPCODE-001(2)" data-kind="clause">
+<p>RMOD v10 numbers its instructions by the catalog's ordinals (OPCODE-004(1)), to which producer and consumer views conform; the table in this chapter transcribes it.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-002" data-kind="rule">
+<h3>OPCODE-002 — complete instruction definition</h3>
+<ol>
+<li id="OPCODE-002(1)" data-kind="clause">
+<p>Each opcode has a catalog descriptor that fixes its mnemonic, its operand-encoding layout, and the typed role of every operand — register, local, immediate, branch displacement, or a function, import, intrinsic, type, token, field, or method-slot reference.</p>
+</li>
+<li id="OPCODE-002(2)" data-kind="clause">
+<p>Reference: The descriptor owns only the encoded form.</p>
+</li>
+<li id="OPCODE-002(3)" data-kind="clause">
+<p>Reference: Control-flow successors, verifier preconditions, traps, and execution results are defined by the bytecode-verification and execution rules that consume the same identity, not by the descriptor.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-003" data-kind="rule">
+<h3>OPCODE-003 — producer and consumer parity</h3>
+<ol>
+<li id="OPCODE-003(1)" data-kind="clause">
+<p>The assembler catalog, serialized bytecode, verifier decoder, and execution engine agree on every defined instruction, and each rejects an unknown or out-of-range identity.
+Report an unassigned byte by its number.
+Byte 36 is reserved for the loader and is invalid in a file.</p>
+</li>
+<li id="OPCODE-003(2)" data-kind="clause">
+<p>Every ordinal in the defined range is described or marked removed, and every described instruction carries a decodable operand contract shared by producer and consumer.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-004" data-kind="rule">
+<h3>OPCODE-004 — the producer's catalog defines; the VM's table is held to it</h3>
+<ol>
+<li id="OPCODE-004(1)" data-kind="clause">
+<p>One versioned catalog per RMOD format version is the single definition of the instruction set: the assembler's <code>OpCode</code> enumeration with its <code>RmodV6Catalog</code> descriptors.</p>
+</li>
+<li id="OPCODE-004(2)" data-kind="clause">
+<p>The VM's <code>Op</code> enumeration and <code>kOpInfo</code> table are written by hand in the catalog's ordinal order: a transcription, not an output.
+The table in this chapter is a transcription too.</p>
+</li>
+<li id="OPCODE-004(3)" data-kind="clause">
+<p>An instruction is added to the catalog and then to the VM's table at the same ordinal; the VM's table is accepted only while the parity check (<code>OPCODE-003</code>) finds no difference in count, mnemonic, encoding layout or operand roles at any ordinal.</p>
+</li>
+<li id="OPCODE-004(4)" data-kind="clause">
+<p>Reference: Nothing checks this chapter's table mechanically; where it disagrees with the catalog, the catalog wins.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-005" data-kind="rule">
+<h3>OPCODE-005 — encoded limits and profile limits</h3>
+<ol>
+<li id="OPCODE-005(1)" data-kind="clause">
+<p>A limit the operand encoding expresses is a format limit.
+It is fixed by this contract, holds in every host, and changes only with the RMOD format version.</p>
+</li>
+<li id="OPCODE-005(2)" data-kind="clause">
+<p>Index widths, operand counts, branch displacement range, and immediate widths are format limits.</p>
+</li>
+<li id="OPCODE-005(3)" data-kind="clause">
+<p>Reference: A limit on execution resources is a host-profile limit.
+It is chosen by the profile, may differ between hosts, and is never inferred from the encoding.</p>
+</li>
+<li id="OPCODE-005(4)" data-kind="clause">
+<p>Reference: Frame and stack depth, module and body size budgets, scheduling step budgets, and the number of registers a host actually provides are profile limits.</p>
+</li>
+<li id="OPCODE-005(5)" data-kind="clause">
+<p>A profile may provide fewer registers than the index width can address; it may not provide more.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-006" data-kind="rule">
+<h3>OPCODE-006 — an instruction's charge</h3>
+<ol>
+<li id="OPCODE-006(1)" data-kind="clause">
+<p>Each dispatch charges one unit.
+Shared VM operations charge additional units as they work.
+All work whose size the guest controls is charged, inside an intrinsic as much as in an instruction, so a host bounds untrusted code with the instruction budget alone; the charge depends only on the work, so every host counts the same units whenever its heap collects, and no operation is stopped partway to keep to a budget (HOST-STEP-002(2)).
+A trap retains the charge of the work already performed, including the examined prefix of a scan.
+The meter records units in unsigned arithmetic that saturates at 2⁶⁴−1.
+The allocation, heap and frame limits remain independent and are checked before allocation (VM-LOAD-019).</p>
+</li>
+<li id="OPCODE-006(2)" data-kind="clause">
+<p>A logical byte transfer, fill or text walk costs one unit per 16 bytes, rounded up over that operation.
+A byte cell is one byte, an object slot four, a register or local cell eight, and a packed array element uses its declared 1-, 4- or 8-byte width.
+Separate logical transfers, including a staging pass followed by a heap copy, have their own rounding.
+An array resize charges the destination fill and each copied span.
+Append charges its initialized and copied suffix and a prefix transfer when it grows logical capacity.
+Capacity starts at the initial byte extent, is retained on truncate, and grows to the greater of the new size and twice the old capacity, capped at 2³¹−1 bytes.
+This rule is independent of the host allocator.
+Implementations may omit internal allocation bookkeeping, capacity moves and alignment from the logical work.
+A successful heap allocation or fiber, mailbox or isolate publication adds eight units.
+Fixed-size scalar work is covered by dispatch.
+Bounded numeric-to-string formatting charges two additional units before publishing its string.
+A floating-point parse charges the full input byte length.</p>
+</li>
+<li id="OPCODE-006(3)" data-kind="clause">
+<p>Linear byte comparisons charge one position per pair examined through the mismatch.
+Type ancestry and interface searches charge one unit per 16 examined entries.
+Graph walks charge one unit per designated node, edge or probe in VM order, including unsuccessful probes.
+Mailbox and waiter handling and exception-handler searches charge the entries examined in the operation.
+THROW takes the pending message.
+Catches, rethrows and fiber fault delivery share its immutable text.
+Materializing the message in an unhandled-fault report or as a guest string pays the byte transfer in clause 2. Discovering readiness by polling belongs to the scheduler.
+Selecting a service outcome, mailbox message or isolate result costs one visit whether it is immediately ready or delivered by a continuation.
+Collection, idle readiness checks, host work and load are outside the execution meter.</p>
+</li>
+<li id="OPCODE-006(4)" data-kind="clause">
+<p>Calls pay for the actual callee frame fills and for each argument.
+A return delivers one cell and pays nothing beyond its dispatch.
+An initializer's return pays for the frame it starts next, using the linked order (VM-LOAD-018(3)).</p>
+</li>
+<li id="OPCODE-006(5)" data-kind="clause">
+<p>The host entry and first initializer frames are setup.
+The spawning instruction pays for any child startup it performs, including manifest traversal, bootstrap encoding and decoding, argument transfer, initial frame fills and publication.
+Guest initializers then run and charge under the ordinary rules.
+A resumed operation pays for the work it performs in the resuming drive (HOST-STEP-002(2)).</p>
+</li>
+<li id="OPCODE-006(6)" data-kind="clause">
+<p>Installing a prepared snapshot debits its recorded logical initializer prefix before entry (OPCODE-007).</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-007" data-kind="rule">
+<h3>OPCODE-007 — Prepared initializer charges</h3>
+<ol>
+<li id="OPCODE-007(1)" data-kind="clause">
+<p>Preparation records the units from ordinary dispatch and primitive work in the initializer prefix.
+An isolate can install the snapshot if the entire captured charge fits in its first positive slice and the context’s remaining share on an opt-in drive.
+Installation debits the captured charge once before entry dispatch, includes it in the next <code>steps_used</code> report for the stepped context, and includes it in machine-wide accounting on a fixed-share drive.
+Only the remaining credit admits entry work.
+If the first positive slice is too small, execution runs the original initializer sequence under the ordinary boundary rule.
+A legacy blocking drive has no slice cap.
+Polls cannot install a snapshot.</p>
+</li>
+<li id="OPCODE-007(2)" data-kind="clause">
+<p>The snapshot preserves the measured heap and live-allocation use and peaks, peak depth, and the largest requests checked during the prefix.
+The drive checks compatibility and the captured limits and reserves any additional quota before cloning.
+If a limit would refuse the original work or the clone fails, execution runs the original sequence and preserves its refusal location, reason and charges.
+The physical clone is outside the execution meter.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-008" data-kind="rule">
+<h3>OPCODE-008 — Linked provider operations</h3>
+<ol>
+<li id="OPCODE-008(1)" data-kind="clause">
+<p><code>PROVIDERS dst, token</code> (162) uses the <code>U16_U32</code> layout.
+It reads the linked provider table of the current program at the declaration operand and produces the provider collection's backing array in the calling isolate.
+The provider discovery function the call names (<code>CMP-TOKEN-003(1)</code>) wraps the backing array, as <code>Providers&lt;T&gt;</code>.
+It contains the token module and scoped name followed by each provider's module, digest and type strings, in linked order.
+The VM seals the array against writes and records the provision declaration in heap metadata that guest instructions cannot set.
+Ordinary array allocation and array copying operations do not issue this metadata.</p>
+</li>
+<li id="OPCODE-008(2)" data-kind="clause">
+<p><code>PROVIDER_CREATE dst, providers, index</code> (163) uses three <code>u16</code> register operands.
+Any module may contain the instruction.
+It requires a VM-issued collection, checks the index against that collection's linked declaration, allocates its class through the usual object allocator, and enters its verified constructor with the new receiver as its sole argument.
+Its destination is an object reference.
+Its caller applies the normal checked interface conversion to the result.
+Selection cannot name a class or constructor outside the verified provider table.</p>
+</li>
+<li id="OPCODE-008(3)" data-kind="clause">
+<p>The instructions charge normal allocation, byte-copy and call work.
+Discovery and selection use a program's immutable linked table and have the same ordering and results on native and WebAssembly.
+For VM-ISO-002, the internal bootstrap graph has a provider-collection node with a provision declaration index and no slots.
+Hydration recreates the sealed collection from the shared linked program.</p>
+</li>
+</ol>
+</section>
+<section id="OPCODE-009" data-kind="rule">
+<h3>OPCODE-009 — Absent references</h3>
+<ol>
+<li id="OPCODE-009(1)" data-kind="clause"><code>IS_ABSENT</code> writes true when its reference is undefined or null (<code>VM-VAL-003(1)</code>) and false otherwise.
+It does not resolve the handle and never traps on its value.</li>
+</ol>
+</section>
+<section id="OPCODE-010" data-kind="rule">
+<h3>OPCODE-010 — Checked reads, writes and branches</h3>
+<ol>
+<li id="OPCODE-010(1)" data-kind="clause">Operands below are in file order.
+R is a u16 ordinary register, I a u32 site, and J a signed i32 displacement from the next instruction.
+All are little-endian.
+Apply RMOD-SECTIONS-012, VM-VER-010, VM-VER-012 and VM-VER-014 before dispatch.</li>
+<li id="OPCODE-010(2)" data-kind="clause">GUARD (171, R condition, I) continues on true and raises the site's trap on false.
+Only GUARD may name a short <code>SITES</code> row (<code>RMOD-SECTIONS-012(2)</code>).</li>
+<li id="OPCODE-010(3)" data-kind="clause">TRY_ELEM (172, R result, R array, R key, J miss) and ELEM_AT (173, R result, R array, R key, I) return the stored element, including stored null or undefined.
+Resolve the receiver and its element evidence before checking bounds.
+A key must be finite, integral and in the half-open interval from zero to length.
+Negative zero selects zero.
+An invalid key takes the miss edge or raises the site's trap, respectively.
+Handle and type errors always trap.</li>
+<li id="OPCODE-010(4)" data-kind="clause">TRY_UNIT (174, R result, R text, R key, J miss) uses the same key rule with the UTF-16 length.
+On a hit it publishes a string containing exactly that unit, including an isolated surrogate, before checking for collection.
+Both TRY instructions clear the destination on a miss and leave it undefined for verification.</li>
+<li id="OPCODE-010(5)" data-kind="clause">SET_OR_APPEND (175, R array, R key, R value, I) uses the same key rule with one further valid index, the length.
+Apply VM-LAYOUT-009(5).
+A malformed, stale or sealed receiver traps.</li>
+<li id="OPCODE-010(6)" data-kind="clause">BR_TABLE (183, R key, u32 count) is followed by count ordinary BR instructions and one default BR.
+Dispatch to the branch at the zero-based key when in range and to the default otherwise.
+The selected BR executes and incurs its own dispatch charge.</li>
+<li id="OPCODE-010(7)" data-kind="clause">UNIT_CODE (187, R result, R text, R key) first maps NaN to zero and truncates finite positions toward zero.
+It returns the UTF-16 unit number as binary64, or quiet NaN on a miss.
+Receiver checks precede bounds.
+UTF-16 operations charge ordinary scan and copy work.</li>
+<li id="OPCODE-010(8)" data-kind="clause">I32_TEST (188, R result, R word, u32 mask) writes true exactly when the word's 32 bits and the mask share a set bit.
+Every mask is valid, including zero and 0xffffffff, and the high bit has no special meaning.
+It reads no heap storage, cannot trap on its values and incurs one ordinary dispatch charge.</li>
+</ol>
+</section>
+</section>
+<section id="M5WZS1Y33E" data-kind="section">
+<h2>Encoded limits</h2>
+<p>These follow from the operand layouts and hold for every RMOD module.</p>
+<table>
+<thead>
+<tr><th>Quantity</th><th>Encoded as</th><th>Limit</th></tr>
+</thead>
+<tbody>
+<tr><td>Register index</td><td><code>u16</code></td><td>65,536 registers addressable per frame</td></tr>
+<tr><td>Local index</td><td><code>u16</code></td><td>65,536 locals addressable per frame</td></tr>
+<tr><td>Field index</td><td><code>u16</code></td><td>65,536 fields addressable per type</td></tr>
+<tr><td>Function reference</td><td><code>u16</code></td><td>65,536 functions per module</td></tr>
+<tr><td>Import reference</td><td><code>u16</code></td><td>65,536 imports per module</td></tr>
+<tr><td>Intrinsic reference</td><td><code>u16</code></td><td>65,536 intrinsic identities</td></tr>
+<tr><td>Argument count</td><td><code>u16</code></td><td>65,535 arguments per call</td></tr>
+<tr><td>Type reference</td><td><code>u32</code></td><td>4,294,967,296 type identities</td></tr>
+<tr><td>Token reference</td><td><code>u32</code></td><td>4,294,967,296 token entries</td></tr>
+<tr><td>Interface and virtual method slot</td><td><code>u32</code></td><td>4,294,967,296 slots per table</td></tr>
+<tr><td>Branch displacement</td><td><code>i32</code></td><td>-2,147,483,648 to 2,147,483,647 bytes, relative</td></tr>
+<tr><td>Immediate</td><td><code>u8</code>, <code>u16</code>, <code>u32</code>, <code>i32</code>, <code>i64</code></td><td>width fixed per operand role</td></tr>
+<tr><td>Operands per instruction</td><td>catalog descriptor</td><td>at most four</td></tr>
+</tbody>
+</table>
+</section>
+<section id="Y6HVFZW219" data-kind="section">
+<h2>Instruction catalog</h2>
+<p>RMOD v10 defines 96 instructions, numbered between 0 and 188.
+A removed instruction keeps its number, which is never used again, and a module that contains one is refused by that number (OPCODE-003).
+The encoding column gives the operand field widths in order; the operand-role column gives what each field means.</p>
+<table>
+<thead>
+<tr><th align="right">Ordinal</th><th>Mnemonic</th><th>Encoding</th><th>Operand roles</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">0</td><td><code>I32_CONST</code></td><td>u16, i32</td><td>register, immediate i32</td></tr>
+<tr><td align="right">1</td><td><code>BOOL_CONST</code></td><td>u16, u8</td><td>register, immediate u8</td></tr>
+<tr><td align="right">2</td><td><code>STRING_CONST</code></td><td>u16, u32</td><td>register, immediate u32</td></tr>
+<tr><td align="right">3</td><td><code>LD_LOCAL</code></td><td>u16, u16</td><td>register, local</td></tr>
+<tr><td align="right">4</td><td><code>ST_LOCAL</code></td><td>u16, u16</td><td>local, register</td></tr>
+<tr><td align="right">5</td><td><code>LD_LOCAL_ADDR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">6</td><td><code>LD_FIELD_ADDR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">7</td><td><code>LDIND_I32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">8</td><td><code>STIND_I32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">9</td><td><code>LDIND_REF</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">10</td><td><code>STIND_REF</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">11</td><td><code>CPY_MEM</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">12</td><td><code>I32_ADD</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">13</td><td><code>I32_SUB</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">14</td><td><code>I32_MUL</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">15</td><td><code>I32_DIV</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">16</td><td><code>I32_MOD</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">17</td><td><code>I32_AND</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">18</td><td><code>I32_OR</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">19</td><td><code>I32_XOR</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">20</td><td><code>I32_SHL</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">21</td><td><code>I32_SHR</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">22</td><td><code>I32_EQ</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">23</td><td><code>I32_NE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">24</td><td><code>STR_EQ</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">25</td><td><code>I32_LT</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">26</td><td><code>I32_LE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">27</td><td><code>I32_GT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">28</td><td><code>I32_GE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">29</td><td><code>I32_NEG</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">30</td><td><code>I32_NOT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">31</td><td><code>BOOL_NOT</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">32</td><td><code>BOOL_AND</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">33</td><td><code>BOOL_OR</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">34</td><td><code>MOV</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">35</td><td><code>CALL</code></td><td>u16</td><td>function ref</td></tr>
+<tr><td align="right">36</td><td><code>CALL_IMPORT</code></td><td>—</td><td>the loader's own form; refused in a module</td></tr>
+<tr><td align="right">37</td><td><code>CALL_CLOSURE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">38</td><td><code>CALL_INTRINSIC</code></td><td>u16, u16</td><td>intrinsic ref, argument count</td></tr>
+<tr><td align="right">39</td><td><code>CONST_TOKEN</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">40</td><td><code>CONST_TID</code></td><td>u16, u32</td><td>register, type ref</td></tr>
+<tr><td align="right">41</td><td><code>NEW_OBJ_TID</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">42</td><td><code>NEW_OBJ</code></td><td>u16, u32</td><td>register, type ref</td></tr>
+<tr><td align="right">43</td><td><code>LD_FIELD</code></td><td>u16, u16, u16</td><td>register, register, field ref</td></tr>
+<tr><td align="right">44</td><td><code>ST_FIELD</code></td><td>u16, u16, u16</td><td>register, field ref, register</td></tr>
+<tr><td align="right">45</td><td><code>BR</code></td><td>i32</td><td>branch displacement</td></tr>
+<tr><td align="right">46</td><td><code>BR_TRUE</code></td><td>u16, i32</td><td>register, branch displacement</td></tr>
+<tr><td align="right">47</td><td><code>BR_FALSE</code></td><td>u16, i32</td><td>register, branch displacement</td></tr>
+<tr><td align="right">48</td><td><code>RET</code></td><td>u16</td><td>register</td></tr>
+<tr><td align="right">49</td><td><code>THROW</code></td><td>u16</td><td>code operand (<code>VM-TRAP-016</code>)</td></tr>
+<tr><td align="right">50</td><td><code>RETHROW</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">51</td><td><code>ENTER_FINALLY</code></td><td>i32</td><td>branch displacement</td></tr>
+<tr><td align="right">52</td><td><code>END_FINALLY</code></td><td>—</td><td>—</td></tr>
+<tr><td align="right">53</td><td><code>MAKE_IFACE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">54</td><td><code>CALL_IFACE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">55</td><td><code>CALL_VIRT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">56</td><td><code>ENTER_STORE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">57</td><td><code>EXIT_STORE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">58</td><td><code>BOX_STRUCT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">59</td><td><code>UNBOX_STRUCT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">60</td><td><code>LD_ELEMENT_ADDR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">61</td><td><code>RETHROW_HANDLER</code></td><td>i32</td><td>branch displacement</td></tr>
+<tr><td align="right">62</td><td><code>ISOLATE_SPAWN</code></td><td>—</td><td>—</td></tr>
+<tr><td align="right">63</td><td><code>F32_ADD</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">64</td><td><code>F32_SUB</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">65</td><td><code>F32_MUL</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">66</td><td><code>F32_DIV</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">67</td><td><code>F32_NEG</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">68</td><td><code>F32_EQ</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">69</td><td><code>F32_NE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">70</td><td><code>F32_LT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">71</td><td><code>F32_LE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">72</td><td><code>F32_GT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">73</td><td><code>F32_GE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">74</td><td><code>I32_TO_F32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">75</td><td><code>F32_TO_I32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">76</td><td><code>F32_TO_U8</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">77</td><td><code>U8_WRAP</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">78</td><td><code>LDIND_U8</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">79</td><td><code>STIND_U8</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">80</td><td><code>I64_CONST</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">81</td><td><code>I64_ADD</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">82</td><td><code>I64_SUB</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">83</td><td><code>I64_MUL</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">84</td><td><code>I64_DIV</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">85</td><td><code>I64_MOD</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">86</td><td><code>I64_AND</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">87</td><td><code>I64_OR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">88</td><td><code>I64_XOR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">89</td><td><code>I64_SHL</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">90</td><td><code>I64_SHR</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">91</td><td><code>I64_EQ</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">92</td><td><code>I64_NE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">93</td><td><code>I64_LT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">94</td><td><code>I64_LE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">95</td><td><code>I64_GT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">96</td><td><code>I64_GE</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">97</td><td><code>I64_NEG</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">98</td><td><code>I64_NOT</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">99</td><td><code>F64_ADD</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">100</td><td><code>F64_SUB</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">101</td><td><code>F64_MUL</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">102</td><td><code>F64_DIV</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">103</td><td><code>F64_NEG</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">104</td><td><code>F64_EQ</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">105</td><td><code>F64_NE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">106</td><td><code>F64_LT</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">107</td><td><code>F64_LE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">108</td><td><code>F64_GT</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">109</td><td><code>F64_GE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">110</td><td><code>I64_TO_F32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">111</td><td><code>I64_TO_F64</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">112</td><td><code>I32_TO_F64</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">113</td><td><code>F32_TO_F64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">114</td><td><code>F64_TO_F32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">115</td><td><code>F64_TO_I32</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">116</td><td><code>F64_TO_U8</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">117</td><td><code>F64_TO_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">118</td><td><code>F32_TO_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">119</td><td><code>I32_TO_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">120</td><td><code>LDIND_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">121</td><td><code>STIND_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">122</td><td><code>LD_FIELD64</code></td><td>u16, u16, u16</td><td>register, register, field ref</td></tr>
+<tr><td align="right">123</td><td><code>ST_FIELD64</code></td><td>u16, u16, u16</td><td>register, field ref, register</td></tr>
+<tr><td align="right">124</td><td><code>LD_FIELD_WIDE</code></td><td>u16, u16, u16</td><td>register, register, field ref</td></tr>
+<tr><td align="right">125</td><td><code>ST_FIELD_WIDE</code></td><td>u16, u16, u16</td><td>register, field ref, register</td></tr>
+<tr><td align="right">126</td><td><code>CALL_NATIVE</code></td><td>u16, u16</td><td>import ref, argument count</td></tr>
+<tr><td align="right">127</td><td><code>F64_CONST</code></td><td>u16, i64</td><td>register, binary64 bits</td></tr>
+<tr><td align="right">128</td><td><code>F64_REM</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">129</td><td><code>ARR_GET_I32</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">130</td><td><code>ARR_GET_F64</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">131</td><td><code>ARR_SET_I32</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">132</td><td><code>ARR_SET_F64</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">133</td><td><code>ARR_LEN_F64</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">134</td><td><code>F64_TO_I32_WRAP</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">135</td><td><code>I32_SHR_U</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">136</td><td><code>U32_TO_F64</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">137</td><td><code>I32_DIV_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">138</td><td><code>I32_REM_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">139</td><td><code>I64_DIV_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">140</td><td><code>I64_REM_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">141</td><td><code>I64_SHR_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">142</td><td><code>I32_LT_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">143</td><td><code>I32_LE_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">144</td><td><code>I32_GT_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">145</td><td><code>I32_GE_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">146</td><td><code>I64_LT_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">147</td><td><code>I64_LE_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">148</td><td><code>I64_GT_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">149</td><td><code>I64_GE_U</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">150</td><td><code>U32_TO_I64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">151</td><td><code>U64_TO_F64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">152</td><td><code>F64_TO_U32</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">153</td><td><code>F64_TO_U64</code></td><td>—</td><td>removed</td></tr>
+<tr><td align="right">154</td><td><code>CALL_WINDOW</code></td><td>u16, u16, u16</td><td>function ref, argument base, result register</td></tr>
+<tr><td align="right">155</td><td><code>CALL_IMPORT_WINDOW</code></td><td>u16, u16, u16</td><td>import ref, argument base, result register</td></tr>
+<tr><td align="right">156</td><td><code>CALL_CLOSURE_WINDOW</code></td><td>u16, u16</td><td>argument base, result register</td></tr>
+<tr><td align="right">157</td><td><code>CALL_IFACE_WINDOW</code></td><td>u16, u16, u16, u32</td><td>argument base, result register, flags, interface method slot</td></tr>
+<tr><td align="right">158</td><td><code>CALL_VIRT_WINDOW</code></td><td>u16, u16, u16, u32</td><td>argument base, result register, flags, virtual method slot</td></tr>
+<tr><td align="right">159</td><td><code>TYPE_TEST</code></td><td>u16, u16, u32</td><td>bool result register, source register, target type</td></tr>
+<tr><td align="right">160</td><td><code>CAST</code></td><td>u16, u16, u32</td><td>result register, source register, target type</td></tr>
+<tr><td align="right">161</td><td><code>CAST_NONNULL</code></td><td>u16, u16, u32, u32</td><td>result register, source register, target type, null diagnostic string index</td></tr>
+<tr><td align="right">162</td><td><code>PROVIDERS</code></td><td>u16, u32</td><td>register, token index</td></tr>
+<tr><td align="right">163</td><td><code>PROVIDER_CREATE</code></td><td>u16, u16, u16</td><td>register, register, register</td></tr>
+<tr><td align="right">164</td><td><code>FIBER_REACT</code></td><td>u16, u16, u16</td><td>result fiber ID register, source fiber ID register, worker register</td></tr>
+<tr><td align="right">165</td><td><code>FIBER_PENDING</code></td><td>u16, u16</td><td>result fiber ID register, result settlement capability register</td></tr>
+<tr><td align="right">166</td><td><code>FIBER_CLAIM</code></td><td>u16, u16, u16</td><td>boolean result register, fiber ID register, settlement capability register</td></tr>
+<tr><td align="right">167</td><td><code>FIBER_FULFILL</code></td><td>u16, u16</td><td>fiber ID register, settlement capability register</td></tr>
+<tr><td align="right">168</td><td><code>FIBER_REJECT</code></td><td>u16, u16</td><td>fiber ID register, settlement capability register</td></tr>
+<tr><td align="right">169</td><td><code>FIBER_FORWARD_FAULT</code></td><td>u16, u16, u16, u32</td><td>boolean forwarded register, destination fiber ID register, settlement capability register, packed code operand and settlement mode (VM-FIBER-006(5))</td></tr>
+<tr><td align="right">170</td><td><code>IS_ABSENT</code></td><td>u16, u16</td><td>boolean result register, reference register</td></tr>
+<tr><td align="right">171</td><td><code>GUARD</code></td><td>u16, u32</td><td>bool condition register, site index</td></tr>
+<tr><td align="right">172</td><td><code>TRY_ELEM</code></td><td>u16, u16, u16, i32</td><td>result register, array register, key register, miss displacement</td></tr>
+<tr><td align="right">173</td><td><code>ELEM_AT</code></td><td>u16, u16, u16, u32</td><td>result register, array register, key register, site index</td></tr>
+<tr><td align="right">174</td><td><code>TRY_UNIT</code></td><td>u16, u16, u16, i32</td><td>result register, string register, key register, miss displacement</td></tr>
+<tr><td align="right">175</td><td><code>SET_OR_APPEND</code></td><td>u16, u16, u16, u32</td><td>array register, key register, value register, site index</td></tr>
+<tr><td align="right">176</td><td>—</td><td>—</td><td>removed</td></tr>
+<tr><td align="right">177</td><td><code>ARRAY_VIEW</code></td><td>u16, u16, u32</td><td>result register, source register, target type</td></tr>
+<tr><td align="right">178</td><td><code>TASK_START</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">179</td><td><code>TASK_VIEW</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">180</td><td><code>TASK_ID</code></td><td>u16, u16</td><td>register, register</td></tr>
+<tr><td align="right">181</td><td><code>AWAIT</code></td><td>u16, u8</td><td>register, immediate u8</td></tr>
+<tr><td align="right">182</td><td><code>CALL_ADAPTED</code></td><td>u16, u16</td><td>argument base, result register</td></tr>
+<tr><td align="right">183</td><td><code>BR_TABLE</code></td><td>u16, u32</td><td>key register, branch count</td></tr>
+<tr><td align="right">184</td><td>—</td><td>—</td><td>removed</td></tr>
+<tr><td align="right">185</td><td>—</td><td>—</td><td>removed</td></tr>
+<tr><td align="right">186</td><td>—</td><td>—</td><td>removed</td></tr>
+<tr><td align="right">187</td><td><code>UNIT_CODE</code></td><td>u16, u16, u16</td><td>result register, string register, key register</td></tr>
+<tr><td align="right">188</td><td><code>I32_TEST</code></td><td>u16, u16, u32</td><td>bool result register, i32 source register, immediate mask u32</td></tr>
+</tbody>
+</table>
+<p>For direct and imported calls the target signature determines the number of consecutive argument registers starting at the base.
+The result operand names a register or carries the no-result sentinel <code>0xffff</code> (VM-EXEC-005, VM-VER-008).
+Indirect forms use the signature recorded at the instruction.
+The closure or method receiver is the first window register.
+Interface and virtual calls retain the flags and slot semantics of the corresponding fixed-window forms.</p>
+</section>
+<section id="FEP3W5W1XY" data-kind="section">
+<h2>Runtime type operations</h2>
+<p>All three instructions read a reference and carry a type operand resolved by the loader.
+<code>TYPE_TEST</code> writes a boolean and returns false for an absent reference.
+Testing a class template definition matches instances of that template and derived classes.
+<code>CAST</code> uses the runtime cast conversion, including scalar unboxing and interface boxing.
+A structural shape yields its raw object handle.
+A cast whose destination is a type parameter's cell keeps the value unchanged when the argument is <code>object</code>, a boxed scalar or interface value included.
+A nullable scalar target preserves the matching box.
+The cast of an absent reference returns that same reference, or zero for a scalar target, and an incompatible present value raises <code>TypeMismatch</code>.
+<code>CAST_NONNULL</code> performs the same conversion and traps with <code>NullDeref</code> on an absent reference.
+Its fourth operand indexes the defining module's string table, starting at zero, so the compiler can preserve the diagnostic for that particular source expression.
+Reporting null charges the copy of that text under OPCODE-006(2).</p>
+</section>
+<section id="SJ716K8K1Z" data-kind="section">
+<h2>Numeric and array operations</h2>
+<p><code>F64_CONST</code> writes its little-endian binary64 bit pattern to an f64 register, preserving both zeros and infinities and storing any NaN as the canonical quiet NaN.
+<code>F64_REM</code> computes the truncating remainder, with the dividend's sign on an exact zero.
+A zero divisor, infinite dividend or NaN operand produces the canonical quiet NaN.
+A finite dividend modulo infinity returns the dividend.</p>
+<p>Array reads take destination, array and index.
+Array writes take array, index and source.
+The suffix selects the index type.
+A binary64 index must be a nonnegative integer in the array bounds.
+An invalid numeric index takes the existing array bounds path.
+These operations use the array's existing element storage, reference-class checks and write barrier.
+<code>ARR_LEN_F64</code> writes the exact length as a binary64 number.</p>
+<p><code>I32_SHR_U</code> shifts in zeros and masks the shift count to the low five bits.
+<code>U32_TO_F64</code> converts the unsigned magnitude to binary64, rounding to nearest even.
+<code>F64_TO_I32_WRAP</code> truncates and reduces modulo 2³², returning the low 32 bits.
+Zeros, infinities and NaN map to zero in this wrapping conversion.</p>
+</section>
+<section id="J03Y1AV6J4" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="7BPHA3Y6X3" data-kind="table-row"><td>OPCODE-001</td><td><code>RmodV6CatalogTests.RmodV6RuleOpcodeOrdinalsAreContiguousAndDescribed</code> pins the current ordinals; historical stability requires the review recorded in <code>engineering/conformance-review-opcodes.html</code></td><td>structural</td></tr>
+<tr id="F4A83VQXW0" data-kind="table-row"><td>OPCODE-002</td><td><code>RmodV6CatalogTests.RmodV6RuleOpcodeOrdinalsAreContiguousAndDescribed</code> and <code>RmodV6RulePatchableOperandsMatchTheirInstructionDescriptors</code> check catalog descriptions and operand roles</td><td>structural</td></tr>
+<tr id="80KFDJCP3S" data-kind="table-row"><td>OPCODE-003</td><td><code>OpcodeCatalogParityTests</code> compares <code>RmodV6Catalog.Describe</code> against the VM's <code>kOpInfo</code> over every ordinal, on mnemonic, encoding layout, and operand roles, and pins that every operand role maps to a consumer kind; <code>ModuleVerifierTests.AModuleThatUsesARemovedOpcodeIsRefusedByName</code> and <code>unsigned_numeric_tests::a module that uses a removed opcode is refused by name</code> check that both readers refuse a removed instruction</td><td>structural</td></tr>
+<tr id="7YVD30Y2DV" data-kind="table-row"><td>OPCODE-004</td><td><code>OpcodeCatalogParityTests.RmodV6RuleProducerAndConsumerCatalogsDescribeTheSameInstructions</code> holds the VM's <code>kOpInfo</code> to <code>RmodV6Catalog.Describe</code> at every ordinal; this chapter's table is not checked</td><td>structural</td></tr>
+<tr id="Z3A5PQARGC" data-kind="table-row"><td>OPCODE-005</td><td><code>OpcodeBoundaryClauseConformanceTests.EveryEncodableRegisterBoundaryIsIndependentOfRuntimeBudget</code> checks encoded register boundaries and rejects overflow; profile ownership and version history are reviewed in <code>engineering/conformance-review-opcodes.html</code></td><td>structural</td></tr>
+<tr id="S6AKG3TW7W" data-kind="table-row"><td>OPCODE-006</td><td><code>metering_tests::an intrinsic and an opcode are charged from their operands' sizes before they run</code> holds <code>STRING_CONST</code> to its charge. <code>open_intrinsics_tests::hashing by identity charges the same units and gives the same hash at every allocation threshold</code> and <code>open_intrinsics_tests::a weak table lookup charges the same units whether or not dead keys were collected</code> hold clause 1 whenever the heap collects. <code>metering-wasm.test.mjs</code> compares charges for <code>STRING_CONST</code>, <code>NEW_OBJ</code>, intrinsics and initializer <code>RET</code> on native and WebAssembly. <code>rl run intrinsics.check</code> holds the VM's charges and the table above to <code>caldril-contracts/intrinsics.json</code>.</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Loading and linking</title>
+<article id="VM-LOADING" data-kind="specification">
+<h1>Loading and linking</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Loading and linking</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.9</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-RMOD</li></ul></td></tr>
+</table>
+<p>This chapter specifies the top-level <code>loadModules</code> pipeline: turning a set of independently-compiled RMOD module files into one linked, verified <code>LoadedProgram</code> the VM can execute.
+Its input is a vector of serialized module byte buffers; its output is either a fully linked and verified program (success) or a single error string naming the first failure (failure) — callers see no partially-usable intermediate state.</p>
+<p>Three stages run in strict order: deserializing each module file independently (the wire-format section contract itself is owned by CONTRACT-RMOD; this chapter states the envelope/section-directory gate that runs before any section is trusted), linking the whole module set together (module-identity and cross-module symbol-identity uniqueness, the structural runtime type universe, ordinary callable/type import resolution, and cross-module dispatch-data aggregation), and verifying every function's bytecode (owned by VM-VERIFY).
+Generic/template instantiation and stamping, which run as part of linking, belong to VM-GENERICS and are touched here only where they bound this chapter's own facts, such as ordinary (non-generic) import resolution.</p>
+<section id="DQZEH68B8G" data-kind="section">
+<h2>Model</h2>
+<p>The pipeline is linear and fails fast: no stage begins until the previous one has fully succeeded for every module.</p>
+<pre><code data-lang="mermaid">flowchart TD
+    A["Module files (bytes)"] --&gt; B["readModuleFile (per file)"]
+    B --&gt;|any fails| X[["result.error set\nreturn false"]]
+    B --&gt; C["ModuleImage[]"]
+    C --&gt; D["loadProgram\n(identity dedup, type universe,\nimport/export resolution, dispatch merge)"]
+    D --&gt;|fails| X
+    D --&gt; E["LoadedProgram +\npatched ModuleImage[]"]
+    E --&gt; F["verifyFunction\n(per function, per module)"]
+    F --&gt;|any fails| X
+    F --&gt; G["result.success = true"]</code></pre>
+</section>
+<section id="09F0D5ETB3" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-LOAD-001" data-kind="rule">
+<h3>VM-LOAD-001 — Ordered pipeline, gated success</h3>
+<ol>
+<li id="VM-LOAD-001(1)" data-kind="clause">
+<p>Loading runs three strict stages in order: deserialize every module file into a <code>ModuleImage</code>, link the whole set with <code>loadProgram</code> (resolving imports/exports and building the runtime type universe), then verify every function of every module.</p>
+</li>
+<li id="VM-LOAD-001(2)" data-kind="clause">
+<p>A failure at any stage returns <code>false</code> with an error set immediately, and no later stage runs.</p>
+</li>
+<li id="VM-LOAD-001(3)" data-kind="clause">
+<p>Usability is signaled solely by the boolean return and <code>ModuleLoadResult::success</code>; the deserialized images must be retained with the result after linking succeeds, and must remain alive for as long as the loaded program refers to them.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-002" data-kind="rule">
+<h3>VM-LOAD-002 — Wire-format structural validation</h3>
+<ol>
+<li id="VM-LOAD-002(1)" data-kind="clause">
+<p>Module decoding must first validate a fixed 16-byte header — magic <code>RMOD</code>, version exactly 10, flags as specified in RMOD-ENVELOPE-001 — and then the section directory, before any section payload is read: section count is bounded, the directory and every payload must fit the file without overlapping the header, the directory, or each other, and no section kind may repeat or be a reserved or retired kind.
+The directory immediately follows the header.
+Its kinds strictly increase, and its payloads cover all remaining bytes contiguously in that order.</p>
+</li>
+<li id="VM-LOAD-002(2)" data-kind="clause">
+<p><code>STRINGS</code>, <code>MODULE_REFERENCES</code>, <code>TYPES</code>, <code>RUNTIME</code>, and <code>FUNCTIONS</code> must all be present; <code>DEPENDENCY_DIGESTS</code> is required as defined by <code>RMOD-DEPENDENCY-001</code>; the remaining sections are optional, and <code>VTABLES</code>/<code>ITABLES</code> must appear together or not at all.</p>
+</li>
+<li id="VM-LOAD-002(3)" data-kind="clause">
+<p>Underneath, every primitive read is bounds-checked, each section's cursor must land exactly at end-of-section once consumed, and every string-pool entry must be valid UTF-8 — any violation fails the whole module load.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-003" data-kind="rule">
+<h3>VM-LOAD-003 — Module identity is unique</h3>
+<ol>
+<li id="VM-LOAD-003(1)" data-kind="clause">
+<p>A module's identity is a single self-declared, non-empty string recorded in its <code>RUNTIME</code> section.</p>
+</li>
+<li id="VM-LOAD-003(2)" data-kind="clause">
+<p>Linking must collect every module's identity across the whole image set and reject the program outright if two modules declare the same identity string, checked before any other linking work begins.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-004" data-kind="rule">
+<h3>VM-LOAD-004 — Program-wide symbol identity is unique per declaration class</h3>
+<ol>
+<li id="VM-LOAD-004(1)" data-kind="clause">
+<p>Every declared symbol carries a structural identity key — owner (a namespace path within a module, or an owning type's own key, both compared by string content across module boundaries), name, declaration kind, and generic arity.</p>
+</li>
+<li id="VM-LOAD-004(2)" data-kind="clause">
+<p>Across the entire set of modules loaded together, not per module, this key must be unique within each of five declaration classes: callable templates, ordinary functions, exported callables, exported types, and type-templates.</p>
+</li>
+<li id="VM-LOAD-004(3)" data-kind="clause">
+<p>A collision in any class fails loading with a class-specific error.</p>
+</li>
+<li id="VM-LOAD-004(4)" data-kind="clause">
+<p>Error codes (<code>VM-TRAP-014</code>) are a sixth class: within one module, <code>ERROR_CODES</code> definitions are unique by identity (module identity, namespace path, name), refused by the module reader and again by the linker ("vm.load: duplicate error code").
+Module identities being unique (<code>VM-LOAD-003</code>), the codes of two modules never collide.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-005" data-kind="rule">
+<h3>VM-LOAD-005 — Structural, load-order-independent type universe</h3>
+<ol>
+<li id="VM-LOAD-005(1)" data-kind="clause">
+<p>Type-universe construction must compute a canonical structural key for every <code>TYPES</code>-table entry in every module and intern matching keys across the whole program to exactly one shared runtime type ID; each module's local type-slot mapping is rewritten to point at that shared ID.</p>
+</li>
+<li id="VM-LOAD-005(2)" data-kind="clause">
+<p>The resulting runtime type identity for a given structural type is independent of which module declared it first or the order modules are passed to the loader.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-006" data-kind="rule">
+<h3>VM-LOAD-006 — Ordinary callable import resolution</h3>
+<ol>
+<li id="VM-LOAD-006(1)" data-kind="clause">
+<p>An ordinary (non-generic) callable import resolves by looking up its structural identity in the program-wide exported-callables map; the export found must not be a template body and must declare zero generic parameters.</p>
+</li>
+<li id="VM-LOAD-006(2)" data-kind="clause">
+<p>The loader further requires the import's and export's contract-signature keys to match exactly, and the import's physical argument count — declared parameters plus one implicit receiver for instance-method/constructor imports — to equal the provider function's real argument count.</p>
+</li>
+<li id="VM-LOAD-006(3)" data-kind="clause">
+<p>Only once every check passes does it record a <code>FuncRef</code> to the provider module and function body; each failing check reports its own distinct error.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-007" data-kind="rule">
+<h3>VM-LOAD-007 — Import table ordinals are stable</h3>
+<p>A module's <code>IMPORTS</code>-table ordinal is preserved unchanged in the loaded module for every import kind, regardless of how — or whether — the loader resolves it, because already-compiled bytecode's <code>CALL_IMPORT_WINDOW</code> instruction addresses an import directly by that table position.</p>
+</section>
+<section id="VM-LOAD-008" data-kind="rule">
+<h3>VM-LOAD-008 — Type imports are authenticated by a rebuilt fingerprint</h3>
+<ol>
+<li id="VM-LOAD-008(1)" data-kind="clause">
+<p>A Type import's declared identity must match the export's structural identity exactly, and each import carries a serialized fingerprint.</p>
+</li>
+<li id="VM-LOAD-008(2)" data-kind="clause">
+<p>At link time the loader does not trust those serialized bytes: it re-derives the exported type's structural fingerprint from the provider's actual closed layout and dispatch evidence and requires it to match the import's expected fingerprint, so a provider whose shape changed since the fingerprint was stamped fails loading.</p>
+</li>
+<li id="VM-LOAD-008(3)" data-kind="clause">
+<p>Reference: Content identity is independently required by <code>VM-LOAD-012</code>; structural fingerprints do not authenticate bodies.</p>
+</li>
+<li id="VM-LOAD-008(4)" data-kind="clause">
+<p>A re-export requires the defining module as a direct pinned dependency and a matching type import.
+Both the standalone metadata reader and the linker verify the provider identity, defining export, descriptor and rebuilt fingerprint.
+An absent provider export, mismatched pin, cycle or public type name collision is refused before publication.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-009" data-kind="rule">
+<h3>VM-LOAD-009 — Cross-module contributions are aggregated, not overwritten</h3>
+<ol>
+<li id="VM-LOAD-009(1)" data-kind="clause">
+<p>An exported type may claim at most one intrinsic role (<code>ResultCarrier</code>, <code>RuntimeTypeWitness</code>, <code>Task</code>, <code>Awaitable</code>, <code>Capability</code> or a role of clause 6; <code>Ordinary</code> is the default): a single module may not export two different types under the same non-<code>Ordinary</code> role, and a given structural type must be assigned the same role by every module that exports it.
+The role belongs to the declaration that states it: the compiler exports an alias of a type that has a role as <code>Ordinary</code>.
+Role value 1, <code>Token</code>, has no producer: a reader accepts it, but a type that carries it has no value storage, and a class field of one is refused ("vm.load: token declarations have no value storage").</p>
+</li>
+<li id="VM-LOAD-009(2)" data-kind="clause">
+<p><code>ResultCarrier</code> has only the rule of clause 1.
+The loader finds no program-wide carrier by it, and the assembler's verifier requires an interface.</p>
+</li>
+<li id="VM-LOAD-009(3)" data-kind="clause">
+<p>A <code>Capability</code>-role type, and every instance of it the loader stamps from its interface template, is classified as an untraced value type flagged as a capability (<code>typeIsCapability</code>), never as an interface reference.</p>
+</li>
+<li id="VM-LOAD-009(4)" data-kind="clause">
+<p>The loader appends each module’s declared tokens to one program-wide sequential table.
+A token import resolves to the matching export of its pinned provider and must agree on the kind (<code>RMOD-SECTIONS-010</code>), the service type and nullability; a disagreement is refused at load, naming the importer.
+Token references in closed functions and stamped templates resolve through their defining module’s token map.</p>
+</li>
+<li id="VM-LOAD-009(5)" data-kind="clause">
+<p>When more than one module contributes vtable/itable dispatch data for the same structurally-unified class slot, the loader must record the first module's contribution and require every later module's contribution to structurally match it, rejecting disagreement instead of picking one.</p>
+</li>
+<li id="VM-LOAD-009(6)" data-kind="clause">Any module may declare a role, and the name of the module or of the type never matters.
+A declaration has the shape its role needs, and both the loader and the compiler's verifier refuse one that does not.
+A type of any of these roles has no base type, and only a class of the roles 9 to 11 may implement interfaces.
+<code>TypedResult</code> (7) is an interface with one type parameter and no members: the contract identity of <code>result&lt;T&gt;</code> (<code>INTRINSIC-RESULT-001(3)</code>).
+<code>Undefined</code> (8) is a record with no fields and no type parameters: the value that stands for an argument or a field left out.
+<code>Map</code> (9) is a class of <code>K</code> and <code>V</code> in one of two layouts.
+Its fields include either <code>keyAt: array&lt;K&gt;</code>, <code>valueAt: array&lt;V&gt;</code>, <code>hashAt: array&lt;i32&gt;</code>, <code>liveAt: array&lt;bool&gt;</code>, <code>used: i32</code>, <code>count: i32</code> and <code>slots: array&lt;i32&gt;</code>, or <code>entries: array&lt;E&lt;K, V&gt;?&gt;</code>, <code>hashes: array&lt;f64&gt;</code>, <code>order: array&lt;f64&gt;</code>, <code>live: array&lt;bool&gt;</code>, <code>slots: array&lt;f64&gt;</code>, <code>used: f64</code>, <code>size: f64</code> and <code>next: f64</code>, where <code>E</code> is a class with the fields <code>key: K</code> and <code>value: V</code>. A host native reads and builds its instances as maps (<code>CONTRACT-NATIVES-004(6)</code>).
+<code>Dictionary</code> (10) is a class of <code>T</code> with a constructor of no arguments, <code>set(string, T) -&gt; void</code> and <code>entries() -&gt; array&lt;E&lt;T&gt;&gt;</code>: it carries a TypeScript object of named values.
+<code>Providers</code> (11) is a class of <code>T</code> with <code>count() -&gt; i32</code> and <code>at(i32) -&gt; P&lt;T&gt;</code>, with <code>f64</code> allowed for either <code>i32</code>: the list a provider discovery function returns (<code>CMP-TOKEN-003(1)</code>).
+<code>ArrayBuffer</code> (12), <code>Int8Array</code>, <code>Uint8Array</code>, <code>Uint8ClampedArray</code>, <code>Int16Array</code>, <code>Uint16Array</code>, <code>Int32Array</code>, <code>Uint32Array</code>, <code>Float32Array</code>, <code>Float64Array</code>, <code>BigInt64Array</code>, <code>BigUint64Array</code> and <code>DataView</code> (24), in that order, are each a class with no type parameters and no members but a constructor of no arguments: the class of a byte buffer or view (<code>INTRINSIC-013(1)</code>).
+A program has at most one type of each of these thirteen.</li>
+</ol>
+</section>
+<section id="VM-LOAD-010" data-kind="rule">
+<h3>VM-LOAD-010 — Unions and string choices link by their full identity</h3>
+<ol>
+<li id="VM-LOAD-010(1)" data-kind="clause">
+<p>A union or string-choice <code>TYPES</code> entry (<code>RMOD-IDENTITY-003</code>) interns to the runtime type of its carrier, <code>object</code> or <code>string</code>, and a structural entry containing one interns to the runtime type of the same entry with the carriers in place; such entries add no runtime type of their own.</p>
+</li>
+<li id="VM-LOAD-010(2)" data-kind="clause">
+<p>An exported callable's contract signature must equal its function or template body's signature once each union is replaced by <code>object</code> and each string choice by <code>string</code>; any other difference fails loading.</p>
+</li>
+<li id="VM-LOAD-010(3)" data-kind="clause">
+<p>Callable import matching (<code>VM-LOAD-006(2)</code>) and exported-type fingerprints (<code>VM-LOAD-008</code>) compare full identities, so a module compiled against a provider whose union alternatives or string-choice values have since changed fails loading rather than running with the old contract.
+The same holds for a shape's exact member types and flags (<code>VM-LOAD-016</code>), which erase to <code>object</code> as a union does.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+If a contract erased a string choice to <code>string</code>, an importer could pass values that the exporting project rejects.
+A change to a union's alternatives could also leave a dependent's narrowing logic stale while its signatures still appeared to match.
+Preserving the alternatives in the contract lets importers check calls and lets linkers fingerprint the real agreement.
+At execution the chosen value already has a usable carrier, an object or a string, so no separate union or choice object is needed.</p>
+</section>
+<section id="VM-LOAD-011" data-kind="rule">
+<h3>VM-LOAD-011 — A tuple is one runtime type in every module</h3>
+<ol>
+<li id="VM-LOAD-011(1)" data-kind="clause">
+<p>Every module's <code>TYPES</code> entry for the same fixed tuple (<code>RMOD-IDENTITY-004</code>) interns to one runtime type (<code>VM-LOAD-005</code>), a class once any module lays it out, named by its elements' runtime names in brackets, such as <code>[string, f64?]</code>.
+A tuple built in one module therefore passes another module's <code>is</code> test for the same tuple type.</p>
+</li>
+<li id="VM-LOAD-011(2)" data-kind="clause">
+<p>A tuple's layout is fixed by its elements, not trusted from any module: each module's layout for a tuple must be a heap object, not a record, with exactly one field per element whose type has the element's runtime form, in position order, or the module fails loading (a nullable scalar's field is a reference, and names the scalar or <code>handle</code>); layouts that several modules carry for one tuple must also agree slot for slot.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-012" data-kind="rule">
+<h3>VM-LOAD-012 — Imported module content identity</h3>
+<ol>
+<li id="VM-LOAD-012(1)" data-kind="clause">
+<p>Before linking, instantiation or bytecode verification can admit a program, every module checks its own direct imports against the content digests of the exact provider bytes decoded for this load (<code>RMOD-DEPENDENCY-001</code>).
+This check applies in every load-and-verify entry path and in any module order, including cyclic imports.
+A torn or stale module set is refused.</p>
+</li>
+<li id="VM-LOAD-012(2)" data-kind="clause">
+<p>A mismatch fails with distinct error <code>ImportDigestMismatch</code>, naming the importing module, imported module, expected hash and actual hash as 64 lowercase hexadecimal digits.
+No partially usable program is returned.</p>
+</li>
+<li id="VM-LOAD-012(3)" data-kind="clause">
+<p>An importer missing a required digest fails with distinct error <code>ImportDigestMissing</code>, naming the importing and imported modules.
+Invalid, duplicate, or surplus digest records are refused.
+A provider absent from the loaded set is refused.
+Native library versions are unaffected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-013" data-kind="rule">
+<h3>VM-LOAD-013 — Product metadata boundary</h3>
+<ol>
+<li id="VM-LOAD-013(1)" data-kind="clause">Product generator selection is outside the loader.
+The loader verifies generic witnesses before metadata publication or initialization.</li>
+<li id="VM-LOAD-013(2)" data-kind="clause">Retired schema 1 receives a generic interface-conformance refusal.
+The VM has no generator-specific errors; product contract, adapter and selection failures are the consumer's responsibility.
+Native signature validation and VM-LOAD-012 dependency content checks remain independently required.</li>
+</ol>
+</section>
+<section id="VM-LOAD-014" data-kind="rule">
+<h3>VM-LOAD-014 — Generic interface witnesses before initialization</h3>
+<ol>
+<li id="VM-LOAD-014(1)" data-kind="clause">Readers verify generic <code>EXPORT_CONFORMANCE</code> schema 2 under RMOD-CONFORMANCE-001 before returning metadata or initializing modules.
+Invalid evidence fails with <code>interface-conformance-invalid</code>; no consumer-specific selection occurs.</li>
+</ol>
+</section>
+<section id="VM-LOAD-015" data-kind="rule">
+<h3>VM-LOAD-015 — Interface call sites are resolved at load</h3>
+<ol>
+<li id="VM-LOAD-015(1)" data-kind="clause">
+<p>Every closed function and template body carries exactly one indirect-call evidence record per virtual, interface or closure call, for both the fixed-register and window opcodes.
+No other instruction carries a record.
+The record's kind matches the opcode (<code>Virtual</code>, <code>Interface</code>, or <code>Closure</code>), and its slot matches the encoded slot for virtual and interface calls, or is zero for closure calls.
+Both <code>CALL_ADAPTED</code> and <code>CALL_CLOSURE_WINDOW</code> require Closure evidence at their precise PC.
+The closure is the first argument, followed by the parameters of the Closure record's signature.
+A fixed-register closure call encodes that total argument count; the record names the site's signature (<code>VM-VER-019</code>), which every closure call carries.
+Otherwise loading fails with "vm.load: indirect-call evidence is invalid". The native reader makes the same structural checks as the managed one.</p>
+</li>
+<li id="VM-LOAD-015(2)" data-kind="clause">
+<p>Each <code>call_iface_window</code> site's interface is the runtime type of its Interface evidence's dispatch type: a closed body's is resolved through its module's type mapping, as <code>ConstTid</code> operands are, and a template body's per instantiation under its type arguments, inside the instantiation's root transaction (<code>VM-GEN-003</code>).
+Every flags-<code>1</code> site gets an entry, sorted by instruction, in its function's interface site table.
+Once dispatch is complete, a flags-<code>1</code> site's interface must have runtime kind <code>Interface</code>, or <code>Reference</code> (an interface no class lists and no module exports, through which every call traps), and must be neither a native interface nor the <code>ResultCarrier</code> interface; otherwise loading fails with "vm.load: interface call site does not name an interface".</p>
+</li>
+<li id="VM-LOAD-015(3)" data-kind="clause">
+<p>Once dispatch is complete, every <code>call_iface_window</code> site, boxed (flags <code>0</code>) or raw, whose interface has a fixed slot contract is held to it: the slot must be below the interface's member count, and the evidence signature, erased (<code>RMOD-IDENTITY-003(4)</code>) and resolved to runtime types, must equal that member's in types, nullabilities, passing and mutability, compared as itable contributors are compared (<code>VM-LOAD-009(5)</code>).
+Otherwise loading fails with "vm.load: interface call evidence does not match its interface". An interface with no fixed contract has no implementing class.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-016" data-kind="rule">
+<h3>VM-LOAD-016 — Shapes are program-wide interfaces</h3>
+<ol>
+<li id="VM-LOAD-016(1)" data-kind="clause">
+<p>Every module's shape (<code>RMOD-IDENTITY-005</code>) interns by its runtime form to one runtime type of kind <code>Interface</code>, program-wide (<code>VM-LOAD-005</code>), whatever module spells it and whatever its exact member types, readonly and optional flags; its display name is its runtime form, such as <code>{area(): f64; kind: string; r: f64}</code>.
+Inside another identity a shape is <code>object</code>, so <code>array&lt;{x: f64}&gt;</code> is <code>array&lt;object&gt;</code>.
+A shape member whose runtime form is a token, a capability or a runtime type witness fails loading ("vm.load: a shape member has no object carrier").
+Before admitting member or dispatch metadata, the loader resolves a declaration key against its local ordinary symbol definition or its ordinary symbol import matched to the pinned provider (<code>VM-LOAD-009(4)</code>).
+It validates a well-known key against the closed IDs of <code>RMOD-IDENTITY-005(1)</code>.
+Runtime interning, exact callable-contract comparison and exported-type fingerprint comparison preserve the key kind and its identity.
+A missing declaration, token-kind mismatch, unadmitted ID, reserved tag, or substitution of a string key for either symbol kind fails loading before execution.</p>
+</li>
+<li id="VM-LOAD-016(2)" data-kind="clause">
+<p>A shape's slot contract is derived from its identity (<code>RMOD-IDENTITY-005(2)</code>) while the type universe is built, before any itable merges, so every class that lists the shape is held to it ("closed interface dispatch contract conflict" otherwise) and no contributor is first.
+After resolving all inherited and specialized dispatch, order the per-class witnesses by runtime interface id without moving their method ranges.
+Reject duplicate ids, incomplete slot lists, unknown targets and any inconsistency with the closed signatures.
+For n greater than one, sorting a table charges n times the bit width of n minus one in loader work.
+An index stored in an interface box refers to this final table.
+The closed shape identity and its enclosing-depth references are the descriptor.
+An interface entry on the concrete layout and its checked method range are the witness.
+Distinct closed descriptors can share the same carrier table.
+That proves only access at the slot signatures.
+Any narrower member predicate, including a literal value or a particular absence, requires its own check of the current value.</p>
+</li>
+<li id="VM-LOAD-016(3)" data-kind="clause">
+<p>A shape in a position <code>RMOD-IDENTITY-005(3)</code> refuses fails loading with "vm.load: a shape is not a storage type".</p>
+</li>
+<li id="VM-LOAD-016(4)" data-kind="clause">
+<p>A shape's values are never boxed.
+With a shape witness, <code>make_iface</code> and <code>cast</code> check the value's class (a box's target, if given a box) with the single interface lookup (<code>VM-LAYOUT-008(2)</code>) and return the raw class handle, allocating nothing; a class that does not list the shape traps <code>TypeMismatch</code>.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-017" data-kind="rule">
+<h3>VM-LOAD-017 — Error codes link into one program-wide table</h3>
+<ol>
+<li id="VM-LOAD-017(1)" data-kind="clause">
+<p>The loader links every module's <code>ERROR_CODES</code> (<code>RMOD-ERRORS-001</code>) once every type is linked and every template body stamped.
+Each module gets a table from its entries to runtime codes; catalogue codes keep their ordinals <code>1..30</code>.</p>
+</li>
+<li id="VM-LOAD-017(2)" data-kind="clause">
+<p>Program codes receive runtime ids from <code>0x100</code> upward in the canonical order of their identity keys — the length-delimited atoms of the module identity, the namespace path and the name, as for nominal types — so ids do not depend on the order modules are loaded in (<code>VM-LOAD-005(2)</code>).</p>
+</li>
+<li id="VM-LOAD-017(3)" data-kind="clause">
+<p>An <code>ErrorCode</code> import resolves by identity against a definition: none fails with <code>ErrorCodeImportNotFound</code>, one not marked exported with <code>ErrorCodeNotExported</code>, and one whose payload type differs from the import's expected type — present against absent, or two types that do not intern to one runtime type — with <code>ErrorCodePayloadMismatch</code>.</p>
+</li>
+<li id="VM-LOAD-017(4)" data-kind="clause">
+<p>A payload type must link to a class; anything else fails loading.
+Every <code>Catch</code> handler's code operand is resolved once into its runtime code, which handler matching compares (<code>VM-TRAP-005(1)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-018" data-kind="rule">
+<h3>VM-LOAD-018 — Module initialization is ordered at load</h3>
+<ol>
+<li id="VM-LOAD-018(1)" data-kind="clause">
+<p>Every module that carries <code>MODULE_INIT</code> (<code>RMOD-SECTIONS-008</code>) is checked once every type is linked: its initializer is a closed function of the module with no parameters and a <code>void</code> result, which no export and no closure names; its state type is a non-generic nominal class the module owns, laid out as a heap object, not a record, a capture cell or a closure environment, whose runtime kind is <code>Class</code>.
+Otherwise loading fails, naming the module and what is wrong.</p>
+</li>
+<li id="VM-LOAD-018(2)" data-kind="clause">
+<p>Each dependency ordinal names a module of the loaded set that carries <code>MODULE_INIT</code> itself.
+One that is not loaded, or that has no initializer, fails loading: "vm.load: module initialization of '<code>A</code>' depends on '<code>B</code>', which is not loaded" (or "which has no initializer").</p>
+</li>
+<li id="VM-LOAD-018(3)" data-kind="clause">
+<p>The initialization order is a topological order of the dependencies: a module follows every module it depends on.
+Where several modules are ready at once, the one whose identity is least, compared bytewise, comes first, so the order never depends on the order the modules were loaded in (<code>VM-LOAD-005(2)</code>).
+By clause 5 only modules whose relative order no effect depends on are ever ordered this way.</p>
+</li>
+<li id="VM-LOAD-018(4)" data-kind="clause">
+<p>A dependency cycle fails loading, naming it: "vm.load: module initialization cycle: '<code>A</code>' -&gt; '<code>B</code>' -&gt; '<code>A</code>'".</p>
+</li>
+<li id="VM-LOAD-018(5)" data-kind="clause">
+<p>Two effectful modules neither of which depends on the other, directly or through others, make the program ambiguous, and loading fails, naming both and the reason each gives: "vm.load: module initialization is ambiguous: '<code>A</code>' and '<code>B</code>' are both effectful and neither depends on the other ('<code>A</code>': reason; '<code>B</code>': reason)". No order is chosen for them.
+The effect and the reason are the producer's claim: the loader does not inspect an initializer to confirm it is inert, so a wrong claim can only let the canonical order of clause 3 decide where a refusal was due.
+It changes nothing a module may do, its isolation or its memory safety.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Ordering by module identity gives reproducible bytes and a reproducible execution order, but renaming a module could then reverse two externally visible actions.
+A dependency edge records which effect must precede the other.
+When neither initializer depends on the other, the program has not supplied enough information to order their effects.
+The canonical tie-break is used only where declared effects make the remaining choice unobservable.</p>
+</section>
+<section id="VM-LOAD-019" data-kind="rule">
+<h3>VM-LOAD-019 — A module is untrusted until it is verified</h3>
+<ol>
+<li id="VM-LOAD-019(1)" data-kind="clause">
+<p>A module file is untrusted input: an embedder may load one that a third party wrote, and whoever produced it may be hostile.
+For any bytes offered as a module, and any set of modules offered as a program, loading either refuses the input (<code>VM-LOAD-001(2)</code>) or yields a linked and verified program, and does nothing else.
+It reads and writes only inside the bytes it was given and the storage it sized from them, relies on no undefined behaviour, recurses only to a stated depth, and always returns.
+A verified program is then held by the verifier's rules and by the VM's run-time checks, traps and budgets (<code>VM-VERIFY</code>, <code>VM-TRAPS</code>, <code>VM-DIAG-014</code>).
+Verification is not integrity: it does not show that a module is the one its producer compiled, which <code>VM-LOAD-012</code> settles for imports and the host settles for the entry module.</p>
+</li>
+<li id="VM-LOAD-019(2)" data-kind="clause">
+<p>Every refusal says why.
+Its error is a non-empty text that names the check that failed; a refusal whose error is empty, or is only the prefix a caller puts before it, is a defect of the loader.</p>
+</li>
+<li id="VM-LOAD-019(3)" data-kind="clause">
+<p>A load's work is bounded by its input.
+A count is checked against the bytes that remain in its section before storage is sized for it (<code>VM-LOAD-002(3)</code>).
+A check costs work proportional to the tables it reads, or that times a logarithm: an instruction, a patch or a call site is found by bisection or through a map, the built-in types a shape's slot contract needs (<code>RMOD-IDENTITY-005(2)</code>) are found once for a <code>TYPES</code> table, and a shape-obligation table (<code>RMOD-IDENTITY-005(4)</code>) spells each shape's runtime form once.
+Work that can grow faster draws on the load's work allowance of 16,777,216 units, and a load that exhausts it fails with "vm.load: loader work budget exhausted". The allowance pays for the type universe's identity keys (a unit for each type fact and for each byte of a key) and for the passes that merge inheriting dispatch tables (<code>VM-GEN-010(9)</code>): each pass is charged, for every dispatch table it reads, one unit and one more for each of the table's vtable slots and interfaces.
+A chain of inheriting classes listed leaf first takes one pass for each class.</p>
+</li>
+<li id="VM-LOAD-019(4)" data-kind="clause">
+<p>An offset is compared with a size without arithmetic that can wrap: <code>offset &lt;= size - width</code>, never <code>offset + width &lt;= size</code>.
+A patch or relocation whose offset is past its code is refused at any value of the offset.</p>
+</li>
+<li id="VM-LOAD-019(5)" data-kind="clause">
+<p>Every function body and callable template body must have <code>registerCount + localCount</code> at most 2,048.
+For a larger sum that otherwise fits the encoded frame widths, the loader reports the function's name, the sum and the limit, for example "function 'run' frame registerCount + localCount is 2049; maximum is 2048". This bounds the frame's unmetered slot storage to 16 KiB.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LOAD-020" data-kind="rule">
+<h3>VM-LOAD-020 — Program providers</h3>
+<ol>
+<li id="VM-LOAD-020(1)" data-kind="clause">
+<p>Before any module initializes, the loader resolves every <code>PROVISIONS</code> row (<code>RMOD-PROVISIONS-001</code>) to the program-wide token id, through the module's own tokens or its pinned token imports and their contract checks (<code>VM-LOAD-009(4)</code>).
+Every loaded module contributes, whether or not another module references it.</p>
+</li>
+<li id="VM-LOAD-020(2)" data-kind="clause">
+<p>The linked program keeps one provider table: for each provision token, its providers, each with its module and witness row, so its class and constructor.
+A provider's key is the providing class's declaring module, its content digest and the class's exported name qualified by its scope.
+For a linked class use its source library, the digest of the <code>.rhil</code> file and its file scope relative to that library (<code>RMOD-ORIGINS-001</code>).
+Providers are ordered by the module name, then the digest's bytes, then the type name, each compared bytewise as in <code>VM-LOAD-018(3)</code>, so the native and WebAssembly VMs list them alike.
+The loader work this costs is a function of the number of providers alone, never of how a sort happens to compare, so whether a program loads within its loader budget does not depend on the VM's library.</p>
+</li>
+<li id="VM-LOAD-020(3)" data-kind="clause">
+<p>Two providers with one key for one token are refused, naming both modules' files (<code>CONTRACT-HOST-004(8)</code>).</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The table is built from what the loader verified and linked, never from bytes a host read on its own, so the providers a host lists are exactly the ones that can run.
+Nothing pins who provides a token: a provider is whatever module the host chose to load, each still verified and pinned to what it imports.</p>
+</section>
+</section>
+<section id="DH89WTT7X9" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="1V83XW1HY8" data-kind="table-row"><td>VM-LOAD-001(1)</td><td><code>DamagedSectionTests.EverySectionIsRefusedWhenItsSchemaOrLengthIsWrong</code>, <code>module_format_tests::Module format - ordinary function retains wire facts and executes</code></td><td>structural</td></tr>
+<tr id="KF9DR6SDHH" data-kind="table-row"><td>VM-LOAD-001(2)</td><td><code>module_loader_tests::Module loader - corrupted module rejected</code></td><td>structural</td></tr>
+<tr id="MCQQ693CCB" data-kind="table-row"><td>VM-LOAD-001(3)</td><td><code>module_format_tests::module load result retains the images referenced by its successful program</code></td><td>structural</td></tr>
+<tr id="SD9JRHCKTK" data-kind="table-row"><td>VM-LOAD-002(1)</td><td><code>module_format_tests::Module format - accepts v7 envelope</code>, <code>module_format_tests::Module format - rejects duplicate section kind</code>, <code>module_format_tests::Module format - rejects every non-v7 envelope</code>, <code>module_format_tests::Module format - rejects every reserved section kind</code>, <code>module_format_tests::Module format - rejects invalid directory bounds and section count</code>, <code>module_format_tests::Module format - rejects out-of-range and overflowing payloads</code>, <code>module_format_tests::Module format - rejects overlapping section payloads</code>, <code>module_format_tests::Module format - rejects payload overlapping its envelope</code>, <code>module_format_tests::Module format - rejects unknown section kind</code>, <code>module_format_tests::Module format - rejects unsupported flags</code>, <code>module_format_tests::Module format - v7 directory is canonical</code></td><td>structural</td></tr>
+<tr id="2VXEPEC328" data-kind="table-row"><td>VM-LOAD-002(2)</td><td><code>module_format_tests::Module format - requires the core sections</code>, <code>RmodV6EnvelopeDecoderTests.ADispatchSectionRequiresItsPeer</code></td><td>structural</td></tr>
+<tr id="V7BYGCE2QF" data-kind="table-row"><td>VM-LOAD-002(3)</td><td><code>module_format_tests::Module format - rejects malformed function records</code></td><td>structural</td></tr>
+<tr id="VSSRE0VGW8" data-kind="table-row"><td>VM-LOAD-003(1)</td><td><code>module_format_tests::runtime section identity must reference one nonempty string</code></td><td>structural</td></tr>
+<tr id="QX1JR85365" data-kind="table-row"><td>VM-LOAD-003(2)</td><td><code>module_loader_tests::Module loader - two modules declaring one identity are rejected</code></td><td>structural</td></tr>
+<tr id="TMDYQBRZY1" data-kind="table-row"><td>VM-LOAD-004(1)</td><td><code>module_loader_tests::Module loader - one ordinary-function key across two modules is rejected</code></td><td>structural</td></tr>
+<tr id="V75E27YWS5" data-kind="table-row"><td>VM-LOAD-004(2)</td><td><code>module_loader_tests::Module loader - one ordinary-function key across two modules is rejected</code></td><td>structural</td></tr>
+<tr id="Z8H0BQYB3Z" data-kind="table-row"><td>VM-LOAD-004(3)</td><td><code>module_loader_tests::Module loader - one ordinary-function key across two modules is rejected</code></td><td>structural</td></tr>
+<tr id="XSD8TJBJS3" data-kind="table-row"><td>VM-LOAD-004(4)</td><td><code>error_code_format_tests::malformed ERROR_CODES sections are refused</code>, <code>error_code_tests::error code links are refused with their own errors</code>, <code>ErrorCodeTests.TheVerifierRefusesMalformedErrorCodeTables</code></td><td>structural</td></tr>
+<tr id="5XKY147K44" data-kind="table-row"><td>VM-LOAD-005(1)</td><td><code>module_loader_tests::Module loader - type slots are structural and load-order independent</code></td><td>structural</td></tr>
+<tr id="8M2ZC6HTN1" data-kind="table-row"><td>VM-LOAD-005(2)</td><td><code>module_loader_tests::Module loader - imported Interface type roots link structurally</code>, <code>module_loader_tests::Module loader - type slots are structural and load-order independent</code></td><td>structural</td></tr>
+<tr id="VY4YA52J7S" data-kind="table-row"><td>VM-LOAD-006(1)</td><td><code>module_loader_tests::ordinary import resolves only a concrete nongeneric exported callable</code></td><td>structural</td></tr>
+<tr id="M2JW5H5EAB" data-kind="table-row"><td>VM-LOAD-006(2)</td><td><code>module_loader_tests::Module loader - ordinary instance imports add the physical receiver</code></td><td>structural</td></tr>
+<tr id="JY123GVFWK" data-kind="table-row"><td>VM-LOAD-006(3)</td><td><code>module_loader_tests::Module loader - ordinary callable imports preserve table ordinals</code>, <code>RmodV6ExecutionTests.CallableImportLinksAndExecutesAcrossAssemblerProducedModules</code></td><td>structural and executable</td></tr>
+<tr id="GS23CM40Y5" data-kind="table-row"><td>VM-LOAD-007</td><td><code>module_loader_tests::Module loader - imported rmod instance templates are load-order independent</code>, <code>module_loader_tests::Module loader - ordinary callable imports preserve table ordinals</code></td><td>structural</td></tr>
+<tr id="NB62RG2E4N" data-kind="table-row"><td>VM-LOAD-008(1)</td><td><code>module_loader_tests::Module loader - imported rmod type-template lookup rejects invalid providers</code></td><td>structural</td></tr>
+<tr id="VQKNR380G1" data-kind="table-row"><td>VM-LOAD-008(2)</td><td><code>generic_base_tests::an exported Leaf's fingerprint matches the compiler vector</code>, <code>GenericBaseContractTests.AnInheritedRecipesFingerprintMatchesTheNativeVector</code>, <code>module_loader_tests::Module loader - compiler and native type fingerprint normalization agree</code>, <code>module_loader_tests::Module loader - exported fingerprints cover closed layout and dispatch evidence</code>, <code>module_loader_tests::Module loader - imported rmod type-template lookup rejects invalid providers</code>, <code>module_loader_tests::Module loader - portable field defaults require empty record providers</code>, <code>ModuleVerifierTests.RmodV6RuleExportFingerprintCoversClosedLayoutAndDispatchEvidence</code>, <code>ModuleVerifierTests.RmodV6RuleExportFingerprintCoversTheExactTypeTemplateRecipe</code>, <code>RmodV6CodecTests.TypeContractFingerprintMatchesTheNativeEvidenceVector</code></td><td>structural</td></tr>
+<tr id="66Z9WC8274" data-kind="table-row"><td>VM-LOAD-008(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="ZSHN54DXNP" data-kind="table-row"><td>VM-LOAD-008(4)</td><td><code>TypeReExportTests.BothVerifiersRefuseInvalidEvidence</code>, <code>TypeReExportTests.ReExportRetainsProviderIdentityAndRoundTripsByteForByte</code></td><td>structural and executable</td></tr>
+<tr id="WM81A04PFX" data-kind="table-row"><td>VM-LOAD-009(1)</td><td><code>RmodV6CodecTests.ContractRejectsInvalidAndDuplicateIntrinsicTypeRoles</code></td><td>structural</td></tr>
+<tr id="RS1ZJG4YPF" data-kind="table-row"><td>VM-LOAD-009(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="0E2YTJH92X" data-kind="table-row"><td>VM-LOAD-009(3)</td><td><code>module_loader_tests::capability interface template instances are untraced scalar authority values</code></td><td>structural</td></tr>
+<tr id="H3W5Q3Q544" data-kind="table-row"><td>VM-LOAD-009(4)</td><td><code>module_loader_tests::a token relocation binds its exact pinned export alongside local token zero</code>, <code>module_loader_tests::tokens from distinct defining modules occupy one sequential global table</code></td><td>structural</td></tr>
+<tr id="R1C8DB2TH2" data-kind="table-row"><td>VM-LOAD-009(5)</td><td><code>module_loader_tests::multiple module contributions to a unified class dispatch must agree in either load order</code></td><td>structural</td></tr>
+<tr id="4KTSYBN7KV" data-kind="table-row"><td>VM-LOAD-009(6)</td><td><code>interface_call_tests::a byte-storage role gives the VM the class of any module</code>, <code>IntrinsicRoleTests.AModuleGivesARoleToOneExportedType</code>, <code>IntrinsicRoleTests.AnyModuleMayDeclareAProviderListAndItsDiscoveryFunction</code>, <code>IntrinsicRoleTests.ATypeScriptClassStatesAByteStorageRole</code>, <code>IntrinsicRoleTests.ATypeScriptClassWithoutItsRolesShapeIsRefused</code>, <code>IntrinsicRoleTests.TheRuntimeLibraryStatesTheRolesOfItsTypes</code>, <code>IntrinsicRoleTests.TheVerifierRefusesARoleItsDeclarationDoesNotSatisfy</code>, <code>module_format_tests::Module format - a declaration without its role's shape is refused</code>, <code>native_interface_tests::natives: a map laid out as TypeScript's is read and built</code></td><td>structural</td></tr>
+<tr id="6KGV5ZZW9E" data-kind="table-row"><td>VM-LOAD-010(1)</td><td><code>module_format_tests::Module format - unions and string choices are TYPES schema 2 identities</code>, <code>PortableContractTypeTests.ImportersSeeTheExportedUnionsChoicesAndAliases</code></td><td>structural</td></tr>
+<tr id="Q6CH5HBM1N" data-kind="table-row"><td>VM-LOAD-010(2)</td><td><code>ContractIdentityTests.AContractSignatureMayRefineItsBodyOnlyByUnionsAndChoices</code>, <code>PortableContractTypeTests.ImportersSeeTheExportedUnionsChoicesAndAliases</code></td><td>structural</td></tr>
+<tr id="80FJFV7XYQ" data-kind="table-row"><td>VM-LOAD-010(3)</td><td><code>ContractIdentityTests.ContractIdentityFingerprintMatchesTheNativeEvidenceVector</code>, <code>module_loader_tests::Module loader - union, string-choice and tuple fingerprints match the compiler vector</code></td><td>structural</td></tr>
+<tr id="S95K5AMT56" data-kind="table-row"><td>VM-LOAD-011(1)</td><td><code>module_format_tests::Module format - a tuple is one runtime type laid out by its elements</code>, <code>PortableContractTypeTests.ATupleIsOneTypeInEveryModule</code></td><td>structural</td></tr>
+<tr id="QX89Y2BJF7" data-kind="table-row"><td>VM-LOAD-011(2)</td><td><code>module_format_tests::Module format - a tuple is one runtime type laid out by its elements</code>, <code>PortableContractTypeTests.ATupleIsOneTypeInEveryModule</code></td><td>structural</td></tr>
+<tr id="KWTW0CXD7H" data-kind="table-row"><td>VM-LOAD-012(1)</td><td><code>ImportHashTests.MatchingDirectAndTransitiveImportsRun</code>, <code>module_format_tests::Module loader - import content pins cover chains and cycles</code>, <code>TypeReExportTests.BothVerifiersRefuseInvalidEvidence</code></td><td>structural and executable</td></tr>
+<tr id="T9XA27R4M9" data-kind="table-row"><td>VM-LOAD-012(2)</td><td><code>ImportHashTests.ChangedProviderRefusesUnchangedImporter</code>, <code>ImportHashTests.ChangedStdBodyWithTheSameExportContractIsRefused</code>, <code>ImportHashTests.RecompiledTransitiveBodyRefusesStaleImporter</code>, <code>module_format_tests::Module loader - import content pins cover chains and cycles</code>, <code>PortableContractTypeTests.AChangedTupleInAProviderFailsTheStaleImportersLoad</code>, <code>PortableContractTypeTests.AChangedUnionOrChoiceInAProviderFailsTheStaleImportersLoad</code></td><td>structural</td></tr>
+<tr id="RSW577WZNW" data-kind="table-row"><td>VM-LOAD-012(3)</td><td><code>ImportHashTests.MissingDigestsRefuseImporter</code>, <code>module_format_tests::Module loader - import content pins cover chains and cycles</code></td><td>structural</td></tr>
+<tr id="53XSGGF2E9" data-kind="table-row"><td>VM-LOAD-013(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="K3H7V0XG1G" data-kind="table-row"><td>VM-LOAD-013(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="8A09MFH0EK" data-kind="table-row"><td>VM-LOAD-014</td><td><code>InterfaceConformanceTests.TheVmVerifiesTheGenericWitnessAtLoad</code>, <code>module_format_tests::Module format - generic conformance rejects retired schemas and truncation</code></td><td>structural and executable</td></tr>
+<tr id="ZQ79SS50BY" data-kind="table-row"><td>VM-LOAD-015(1)</td><td><code>function_variance_tests::a closure call always names its signature and may pass exactly as many arguments as the closure takes</code>, <code>interface_call_tests::the loader refuses indirect-call evidence that does not name exactly the indirect calls</code>, <code>module_format_tests::Module format - seventeen section source profile verifies natively</code>, <code>ModuleVerifierTests.RmodV6RuleClosureEvidenceNamesACallClosureWithSlotZeroAndItsArguments</code>, <code>ModuleVerifierTests.RmodV6RuleFieldAndClosureCallRegistersKeepTheirKinds</code>, <code>stricter_checks_tests::closure evidence names a CALL_CLOSURE, slot 0, with a signature that takes its arguments</code></td><td>structural</td></tr>
+<tr id="MGA0SER52N" data-kind="table-row"><td>VM-LOAD-015(2)</td><td><code>interface_call_tests::a raw-receiver site must resolve to an interface</code>, <code>interface_call_tests::a template's interface call site resolves per instantiation</code></td><td>structural</td></tr>
+<tr id="8RP2VSC1G6" data-kind="table-row"><td>VM-LOAD-015(3)</td><td><code>interface_call_tests::the loader holds every interface call's evidence to its interface's contract</code></td><td>structural</td></tr>
+<tr id="V9X53N3ZD3" data-kind="table-row"><td>VM-LOAD-016(1)</td><td><code>CrossModuleShapeTests.AShapeFromAnotherModuleIsOneInterfaceAndOneIdentity</code>, <code>function_variance_tests::a closure call through a function type that names a shape is the same call however the shape is spelled</code>, <code>function_variance_tests::two modules that spell one function type with different shapes call through it in either order</code>, <code>shape_identity_tests::an importer that expects a different exact shape fails to link</code>, <code>shape_identity_tests::shapes with different exact types but one runtime form are one runtime type</code>, <code>shape_identity_tests::two modules spelling one shape intern to one interface in either order</code></td><td>structural</td></tr>
+<tr id="KDN4MT7TVQ" data-kind="table-row"><td>VM-LOAD-016(2)</td><td><code>shape_identity_tests::a class whose accessor differs from the shape's contract fails even as the first contributor</code>, <code>shape_identity_tests::two modules spelling one shape intern to one interface in either order</code></td><td>structural</td></tr>
+<tr id="4Y2DYQBQ7P" data-kind="table-row"><td>VM-LOAD-016(3)</td><td><code>shape_identity_tests::a contract may name a shape where its body names object</code>, <code>shape_identity_tests::a shape is refused as a storage type</code>, <code>ShapeIdentityTests.AShapeIsNotAStorageType</code></td><td>structural</td></tr>
+<tr id="KP06KMR5CG" data-kind="table-row"><td>VM-LOAD-016(4)</td><td><code>shape_identity_tests::a class from one module passes another module's test and call through its own spelling</code>, <code>shape_identity_tests::a shape's value is never boxed: MAKE_IFACE and CAST return the raw handle</code></td><td>structural</td></tr>
+<tr id="JH0TD290C9" data-kind="table-row"><td>VM-LOAD-017(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2VVQF2MKRQ" data-kind="table-row"><td>VM-LOAD-017(2)</td><td><code>error_code_tests::code ids follow identity order, whatever order modules load in</code>, <code>error_code_tests::two modules each declaring Error get distinct codes, and an import names the exporter's</code></td><td>structural</td></tr>
+<tr id="6C2AYCJ70Q" data-kind="table-row"><td>VM-LOAD-017(3)</td><td><code>error_code_tests::error code links are refused with their own errors</code></td><td>structural</td></tr>
+<tr id="2S99TFX36N" data-kind="table-row"><td>VM-LOAD-017(4)</td><td><code>error_code_tests::error code links are refused with their own errors</code></td><td>structural</td></tr>
+<tr id="QEB0PKRK81" data-kind="table-row"><td>VM-LOAD-018(1)</td><td><code>module_initialization_tests::the initializer and the state class are checked at load</code>, <code>ModuleInitializationTests.TheVerifierRefusesWhatTheVmRefuses</code></td><td>structural</td></tr>
+<tr id="1Z488P0GXX" data-kind="table-row"><td>VM-LOAD-018(2)</td><td><code>module_initialization_tests::a dependency must be loaded and carry an initializer of its own</code>, <code>module_initialization_tests::a module's initialization dependencies are found by ordinal, however many it lists</code>, <code>module_initialization_tests::initializers run in dependency order, whatever order the modules load in</code></td><td>structural</td></tr>
+<tr id="QXHDTSJ2SQ" data-kind="table-row"><td>VM-LOAD-018(3)</td><td><code>module_initialization_tests::a diamond orders the ready initializers by identity before the join</code>, <code>module_initialization_tests::a long chain orders every effectful initializer</code>, <code>module_initialization_tests::an inert module the dependencies leave unordered takes the canonical order, by identity</code>, <code>module_initialization_tests::disconnected inert initializers loaded in reverse identity order run in byte order</code>, <code>module_initialization_tests::initializers run in dependency order, whatever order the modules load in</code>, <code>module_initialization_tests::module initialization agrees with the original algorithm on 5000 generated graphs</code></td><td>structural</td></tr>
+<tr id="P9GHKTQAWT" data-kind="table-row"><td>VM-LOAD-018(4)</td><td><code>module_initialization_tests::an initialization cycle is refused, naming it</code>, <code>module_initialization_tests::cycle reporting skips the path into the cycle and takes precedence over ambiguity</code>, <code>module_initialization_tests::module initialization agrees with the original algorithm on 5000 generated graphs</code></td><td>structural</td></tr>
+<tr id="9BPF9EVFWY" data-kind="table-row"><td>VM-LOAD-018(5)</td><td><code>module_initialization_tests::a diamond orders the ready initializers by identity before the join</code>, <code>module_initialization_tests::a long chain orders every effectful initializer</code>, <code>module_initialization_tests::ambiguity names the first unordered pair by identity even when another pair fails first</code>, <code>module_initialization_tests::an inert initializer carries the dependency between two effects</code>, <code>module_initialization_tests::an inert module the dependencies leave unordered takes the canonical order, by identity</code>, <code>module_initialization_tests::cycle reporting skips the path into the cycle and takes precedence over ambiguity</code>, <code>module_initialization_tests::module initialization agrees with the original algorithm on 5000 generated graphs</code>, <code>module_initialization_tests::two effectful modules the dependencies leave unordered are refused, naming both and why</code>, <code>SymbolTokenTests.ATokenInAnInertFileCanBeUsedAcrossFilesAndProjects</code></td><td>structural</td></tr>
+<tr id="NNRDG9VHY3" data-kind="table-row"><td>VM-LOAD-019(1)</td><td><code>module_format_tests::Module format - a refused module is always told why</code></td><td>structural</td></tr>
+<tr id="J7XHZFK0M5" data-kind="table-row"><td>VM-LOAD-019(2)</td><td><code>module_format_tests::Module format - a class template's vtable cut inside an entry's slot is refused with a reason</code>, <code>module_format_tests::Module format - a refused module is always told why</code></td><td>structural</td></tr>
+<tr id="8FSH64T9SZ" data-kind="table-row"><td>VM-LOAD-019(3)</td><td><code>generics_completeness_tests::a chain of inheriting closed classes listed leaf first draws on the loader's work allowance</code>, <code>generics_completeness_tests::generic virtual call sites are in program-counter order whatever order their patches are listed in</code>, <code>module_format_tests::Module format - a long shape-obligation table spells each shape's runtime form once</code>, <code>module_format_tests::Module format - a table of many shapes is validated in one pass over TYPES</code>, <code>module_initialization_tests::a module's initialization dependencies are found by ordinal, however many it lists</code></td><td>structural</td></tr>
+<tr id="2V2Z1ZC0J4" data-kind="table-row"><td>VM-LOAD-019(4)</td><td><code>generics_completeness_tests::a VirtualTemplate patch whose offset is past the code is refused, at any offset</code></td><td>structural</td></tr>
+<tr id="W8262P903J" data-kind="table-row"><td>VM-LOAD-019(5)</td><td><code>module_format_tests::Module format - function and callable template frame slot sums are bounded</code>, <code>RegisterAllocationTests.AnOversizedFrameNamesTheFunctionAtCompileTime</code></td><td>structural</td></tr>
+<tr id="8SS1PZS987" data-kind="table-row"><td>VM-LOAD-020</td><td><code>TypeScriptProvisionTests.AStaleProviderIsRefusedAtLoad</code></td><td>unattributed</td></tr>
+<tr id="3ZE2QQH3ZY" data-kind="table-row"><td>VM-LOAD-020(1)</td><td><code>ProviderTests.CanListProvidersOnThePreparedProgram</code></td><td>structural</td></tr>
+<tr id="9XZKZSS321" data-kind="table-row"><td>VM-LOAD-020(2)</td><td><code>loader_budget_tests::provider sorting work is fixed by the count</code>, <code>ProviderTests.CanListProvidersOnThePreparedProgram</code></td><td>structural</td></tr>
+<tr id="V1A8J63GTZ" data-kind="table-row"><td>VM-LOAD-020(3)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/module_image.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

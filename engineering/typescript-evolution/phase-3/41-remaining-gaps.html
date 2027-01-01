@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Remaining corpus gaps and deterministic work measurements</title>
+<article id="8QCS71G3H1" data-kind="log">
+<h1>Remaining corpus gaps and deterministic work measurements</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="P3YXBP208P" data-kind="section">
+<h2>Empty array literals</h2>
+<p>A mutable array has one element type for its lifetime.
+A checker flow type at one use of an unannotated binding can be narrower than a later use.
+Allocating from the first read would let an alias promise <code>number[]</code> while another reference can push a string.</p>
+<p>For a binding initialized with <code>[]</code>, the frontend indexes direct mutations by resolved symbol within its flow container.
+It submits the reachable <code>push</code>, <code>unshift</code> and numeric indexed writes to the checker's evolving-array widening and finalization operations.
+The resulting element type determines the allocation, all aliases and all later writes, including reassignments of the binding.
+Existing implicit-any flow diagnostics still apply to reads before the element type is established.
+A missing or unrepresentable element type requires an annotation.
+A test covers a mixed string and number array and the refusal of a narrower mutable alias.</p>
+<p>The initializer in <code>archive-path</code> is actually a conditional.
+Its nonempty arm spreads a <code>readonly string[]</code>.
+The checker resolves the conditional to <code>string[]</code>, so lowering can allocate the fresh empty arm at that type too.
+<a href="03-profile.html#7R7PYCN44H">Profile section 4</a></p>
+</section>
+<section id="NPHWWZBTF5" data-kind="section">
+<h2>Methods on fixed-shape literals</h2>
+<p>The literal uses the existing per-view, ordered-key class layout.
+Each method gets a private closure field and a dispatch slot that reads that field from the receiver.
+This allows two evaluations of the same literal to capture different locals and still share their class.
+Converting to another interface keeps the object and its fields.
+The checker enforces the method parameter and result contracts, including the profile's refusal of narrower parameters.
+An implementation can ignore trailing arguments.
+Its private closure adapter requires the interface to supply a slot for each parameter the implementation declares, including a parameter with a default.
+A closed literal class stores open generic positions through the existing checked carrier adapters.</p>
+<p>Method syntax and a function expression written as a literal member can use the particular object as <code>this</code>.
+If needed, their closures capture a cell filled when construction finishes.
+Nested arrows inherit that receiver.
+An arrow used directly as a member captures its enclosing receiver.
+A method read through an interface binds the object under the existing method-value rule.
+Mutable function properties keep their existing semantics.
+<a href="03-profile.html">Profile sections 2.1 and 4</a></p>
+</section>
+<section id="T85Y0PABW4" data-kind="section">
+<h2>Integer radix formatting</h2>
+<p>The number library validates the radix and dispatches base 10 to the existing decimal formatter.
+In other bases, finite integers use binary64 arithmetic and the ASCII digit alphabet.
+While the quotient is at least 2⁵³ each division accounts for a trailing zero.
+Below that threshold, the integral part of the remainder selects the next digit.
+Subtract the full remainder before division, even when an intermediate remainder is fractional.
+Tests compare a recorded digest of 175 lines covering all 35 radices, including <code>Number.MAX_VALUE</code>.
+The runtime needs no new intrinsic.</p>
+<p>Finite fractions in bases other than 10 raise a catchable <code>RangeError</code>.
+This avoids imposing an arbitrary expansion length.
+An invalid radix also raises <code>RangeError</code>.
+Tests distinguish the two diagnostics and exercise signed zero, nonfinite values, decimal fractions and omitted arguments.
+<a href="03-profile.html#JEGDHA07HJ">Profile section 6</a></p>
+</section>
+<section id="EBWB7RKT6Z" data-kind="section">
+<h2>Deterministic tests</h2>
+<p>The native VM trace emits one record per executed bytecode instruction.
+The ASCII test compiles and runs the same indexing loop over literals of 16, 32 and 64 code points.
+It checks all three numeric results inside the program so each run prints the same three booleans.
+The counts are 8,704, 16,760 and 32,872.
+Doubling the added input doubles the additional work exactly, from 8,056 to 16,112 instructions.
+A separate instruction budget bounds a regression before the test consumes a large trace.</p>
+<p>The three async scaling cases check completed task counts and retained values under test-runner cancellation.
+The two long-string correctness cases also use runner cancellation.
+Compiler resource-limit tests check their allocation budgets and diagnostics.
+The RMOD verifier test measures verification and read allocations at 15,000 and 30,000 requests and checks the verifier's explicit work-limit refusal.
+Native scheduler tests that exercise timer expiry and wakeups use the scheduler's actual clock.</p>
+</section>
+<section id="2767QMM7HX" data-kind="section">
+<h2>Corpus</h2>
+<p>The base at <code>f2833807</code> passed 56 of 60 programs.
+This branch passes 59 of 60. The three recovered programs print the checked-in Node output.
+The remaining entry, <code>sorting</code>, stores a generic function as a value.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">Recorded failures</a></p>
+</section>
+<section id="D7RDC13CT7" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run compiler.build</code></td><td align="right">0 warnings, 0 errors</td></tr>
+<tr><td>TypeScript frontend</td><td align="right">1,388/1,388</td></tr>
+<tr><td>Caldril compiler</td><td align="right">2,333/2,333</td></tr>
+<tr><td>RMOD fragments</td><td align="right">361/361</td></tr>
+<tr><td>Index</td><td align="right">58/58</td></tr>
+<tr><td>Native VM after <code>rl run vm.build</code></td><td align="right">8/8, including 176/176 portable</td></tr>
+<tr><td>Release WASM portable</td><td align="right">176/176</td></tr>
+<tr><td>Corpus record and failure-list integrity</td><td align="right">61/61</td></tr>
+</tbody>
+</table>
+<p>Node 24.22.3 in strip-types mode reproduced all 62 output lines of the three recovered programs.
+All 59 runnable corpus modules matched native stdout byte for byte and had exit status zero on Release WASM.</p>
+<p>Across the full frontend suite, all 633 retained native module runs also matched Release WASM stdout and exit status.
+On the final build, 629 cases had identical module bytes, dependencies and expected stdout to a previously verified run.
+The four changed modules were replayed on both hosts.</p>
+</section>
+</article>

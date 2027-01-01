@@ -1,0 +1,17 @@
+// M4: what a sender sees when the parent's mailbox is closed (binding gone) or full.
+using Std;
+async fn child(update: Cap<Mailbox>) -> i32 {
+  let msg = new array<u8>(1);
+  let mut ok = 0;
+  if (Port.send(update, msg)) { ok = ok + 1; }
+  if (Port.send(update, msg)) { ok = ok + 10; }   // capacity 1: second send is refused
+  return ok;
+}
+fn main() -> i32 {
+  let inbox = Port.create(1);
+  let update = Port.attenuate(inbox, Rights.send());
+  @print_i32(child(update).get());   // 1
+  Port.close(inbox);
+  @print_i32(child(update).get());   // 0: closed mailbox, sends return false, no trap
+  return 0;
+}

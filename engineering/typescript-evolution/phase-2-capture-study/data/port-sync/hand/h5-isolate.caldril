@@ -1,0 +1,30 @@
+// H5: an isolate child updates and reads its parent's bindings. The child holds copies of the
+// Capture objects (bootstrap transfer) and reaches the owner only through the send capability
+// inside them, which the transfer re-minted for the child. A string, a number and a class
+// instance cross; the parent serves its mailbox around the join.
+using Std;
+class Point { mut x: f64; mut label: string; }
+fn main() -> i32 {
+  let s = capture<string>("a");
+  let n = capture<f64>(1.0);
+  let none: Point? = null;
+  let p = capture(none);
+  Bindings.open();                       // the capability must exist before the spawn copies it
+  let entry = fn(args: array<u8>) -> array<u8> {
+    s.set(s.get().concat("x"));          // read request, then update request
+    n.set(n.get() + 41.0);
+    let q = new Point(); q.x = n.get(); q.label = s.get().concat("!");
+    let made: Point? = q;
+    p.set(made);
+    s.set(s.get().concat("y"));
+    return new array<u8>(0);
+  };
+  let iso = Iso.spawnWith(entry, new array<u8>(0), Grants.none());
+  s.set(s.get().concat("-"));            // the owner goes on writing its own value directly
+  Bindings.joinIsolate(iso);
+  Console.println(s.get());              // a-xy
+  if (n.get() == 42.0) { Console.println("n 42"); }
+  Console.println(p.get()!.label);       // a-x!
+  @print_i32(Bindings.served());
+  return 0;
+}

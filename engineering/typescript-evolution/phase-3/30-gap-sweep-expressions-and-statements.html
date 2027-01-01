@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the sweep of the expression and statement refusals</title>
+<article id="MH6K9PZW56" data-kind="log">
+<h1>Phase 3: the sweep of the expression and statement refusals</h1>
+<p>History: the design note of wave 7. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The new compiler refused a construct it could not lower with "The new TypeScript compiler does not support ... yet" (RILL0350).
+Those refusals mixed two kinds: refusals the profile makes on purpose, and plain gaps that ordinary TypeScript reaches.
+Wave 7 sweeps them in two halves; this note is the half for expressions and statements: the AST adapter (<code>Ast/AstBuilder.cs</code>, <code>AstBuilder.Branches.cs</code>) and the lowerings <code>Lowerer.Statements.cs</code>, <code>ControlFlow</code>, <code>Expressions</code>, <code>Functions</code>, <code>Bindings</code>, <code>Exceptions</code>, <code>Templates</code>, <code>Joins</code>, <code>Shapes</code>, <code>Shapes.Access</code>, <code>Shapes.Destructuring</code> and <code>CheckerTypes.Expressions.cs</code>.
+Branch <code>ts-phase3-w7-gaps-exprs</code>, on <code>ts-phase3</code> at <code>6d4c4976</code>.
+Date: 2026-11-27.</p>
+<p>One decision: a method read as a value is bound to its object, settled under the standing rule, since it amends the profile's "refused for now". Nothing else changes the VM, the specification, RMOD, Std or <code>Caldril.Compiler.Core</code>; the reserved intrinsic ids 177 and 178 are unused.
+The rules are written into the profile (<a href="03-profile.html">03</a>, sections 2, 2.1, 3, 5 and 8.2).</p>
+<section id="CAT0WNNQ3X" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowering/Lowerer.AssignmentValues.cs</code> (new)</td><td>Assignments, increments and decrements as values; compound assignments to any object (section 3)</td></tr>
+<tr><td><code>Lowering/Lowerer.NestedFunctions.cs</code> (new)</td><td>Functions declared in a block, and named function expressions (section 4)</td></tr>
+<tr><td><code>Lowering/Lowerer.MethodValues.cs</code> (new)</td><td>Methods read as values, bound to their object (section 5)</td></tr>
+<tr><td><code>Lowering/Lowerer.ForOfTargets.cs</code> (new)</td><td><code>for…of</code> with an assignment target as its head (section 6)</td></tr>
+<tr><td><code>Lowering/Lowerer.Escapes.cs</code> (new)</td><td>String literal escapes, the order of strings, unary <code>+</code>, shorthand properties (section 7)</td></tr>
+<tr><td><code>Lowerer.Statements.cs</code>, <code>ControlFlow</code>, <code>Expressions</code>, <code>Functions</code>, <code>Bindings</code>, <code>Exceptions</code>, <code>Templates</code>, <code>Shapes.Access</code>, <code>Shapes.Destructuring</code></td><td>The arms that call into the new files; the permanent wordings (section 2)</td></tr>
+<tr><td><code>Ast/AstBuilder.cs</code></td><td><code>OutOfProfile</code>, <code>Invalid</code>, <code>NotYet</code> and the internal <code>Unsupported</code>; the exception's <code>Diagnostic</code> (section 2)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/GapSweepExpressionsTests.cs</code> (new)</td><td>24 cases from TypeScript source (section 8)</td></tr>
+</tbody>
+</table>
+<p>Edits to files this stream does not own, each an arm or a few lines:</p>
+<table>
+<thead>
+<tr><th>File</th><th>Edit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend/TypeScriptCompiler.cs</code></td><td>Reports the adapter refusal's <code>Diagnostic</code> (one line)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/ITypeSeam.cs</code>, <code>CheckerTypes.cs</code></td><td><code>GetShorthandValueSymbol</code>: a default interface method (null, so the stub typer is unchanged) and the checker's answer, its resolved symbol for the name</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Arrays.cs</code></td><td><code>LowerForOf</code> hands an assignment-target head to <code>LowerForOfTarget</code>; <code>Bind</code> hands an object pattern to <code>BindObject</code></td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Classes.cs</code></td><td>A constructor body is lowered as one statement list (<code>LowerStatements</code>), so its functions are planned</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/CheckerTypes.Shapes.cs</code></td><td>The blanket refusal of a method read as a value (<code>IsMethodReadAsValue</code>) is removed: lowering binds it, or refuses what it does not bind yet</td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.ControlFlow.cs</code>, <code>Caldril.Backend/Ir/ControlFlow.cs</code></td><td>A <code>Sequence</code>'s effects may also be <code>ShapeSet</code> and <code>SetForeignField</code>, straight-line writes that complete or throw (an assignment to a view's member or a Caldril field used as a value)</td></tr>
+<tr><td>Seven existing test files</td><td>Expectations, section 8</td></tr>
+</tbody>
+</table>
+</section>
+<section id="2Y53VV0DFM" data-kind="section">
+<h2>2. The triage</h2>
+<p>Every refusal site in this half at the base, 149 of them, is in the table below (by file; a line number is the base's).
+Each is one of:</p>
+<ul>
+<li><strong>Closed</strong>: built now, with tests.</li>
+<li><strong>Profile</strong>: a refusal the profile makes on purpose.
+It is now a permanent diagnostic that names the rule and its section of the profile, and the rule is written there.
+JavaScript quirks are refused under the owner's rule 5.</li>
+<li><strong>TypeScript</strong>: invalid TypeScript the grammar accepts and upstream's own checks refuse; the diagnostic is TypeScript's message (the AST adapter would have no node to give the checks).</li>
+<li><strong>Assertion</strong>: a site no program reaches after the grammar and the checks: an internal error now, not "yet".</li>
+<li><strong>Left</strong>: a gap, with how common it is in ordinary TypeScript (high, medium, low), how hard it is to build, and why it waits.
+Its wording keeps "yet".</li>
+</ul>
+<table>
+<thead>
+<tr><th>Outcome</th><th>AST adapter</th><th>Lowering</th><th>Total</th></tr>
+</thead>
+<tbody>
+<tr><td>Closed</td><td>0</td><td>17</td><td><strong>17</strong></td></tr>
+<tr><td>Profile</td><td>14</td><td>17</td><td><strong>31</strong></td></tr>
+<tr><td>TypeScript</td><td>7</td><td>5</td><td><strong>12</strong></td></tr>
+<tr><td>Assertion</td><td>28</td><td>5</td><td><strong>33</strong></td></tr>
+<tr><td>Left</td><td>3</td><td>53</td><td><strong>56</strong></td></tr>
+<tr><td>All</td><td>52</td><td>97</td><td><strong>149</strong></td></tr>
+</tbody>
+</table>
+<p>So 17 sites are closed, 76 are made permanent (31 profile rules, 12 TypeScript errors, 33 assertions), and 56 are left.
+Beyond the table, three refusals outside this half were closed through it: the <code>for…of</code> head refusal and <code>Bind</code>'s "object destructuring" in <code>Lowerer.Arrays.cs</code>, and the profile check's method-value refusal in <code>CheckerTypes.Shapes.cs</code>.</p>
+<p>The two that stopped real programs came first: <code>x++</code> used as a value and a compound assignment whose object is not <code>this</code> or a variable.
+The phase-2 identity probes <code>60-identity/i02-one-object-two-bindings.ts</code> and <code>70-lifetime/l01-sync-counter.ts</code> now compile and print what Node prints (<code>true 8</code>, <code>1 2</code>), natively and on WASM.</p>
+<section id="S92S9EPPCN" data-kind="section">
+<h3>2.1 The AST adapter (<code>AstBuilder.cs</code>, <code>AstBuilder.Branches.cs</code>)</h3>
+<p>The refusal's <code>Detail</code>, by which the binder and checker baseline harnesses classify a skipped upstream case ("out of profile", "deferred"), is unchanged; the compiler's diagnostic is the new <code>Diagnostic</code> text.</p>
+<table>
+<thead>
+<tr><th>Line</th><th>Construct</th><th>Example</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>145</td><td>A name rule with no token</td><td>—</td><td>Assertion</td></tr>
+<tr><td>265</td><td><code>with</code></td><td><code>with (o) { }</code></td><td>Profile, 2</td></tr>
+<tr><td>267</td><td>Another statement shape</td><td>—</td><td>Assertion</td></tr>
+<tr><td>319</td><td><code>for (using …)</code>; an empty declaration list</td><td><code>for (using r of rs)</code>; <code>for (let of xs)</code></td><td>Left: <code>using</code> (low; disposal needs <code>Symbol.dispose</code>, deferred with the well-known symbols). The empty list is TypeScript's TS1123 now</td></tr>
+<tr><td>326, 354</td><td>A <code>for</code> head without a tail; another tail</td><td>—</td><td>Assertion (2)</td></tr>
+<tr><td>403</td><td>A catch variable's initializer</td><td><code>catch (e = 1)</code></td><td>TypeScript, TS1197</td></tr>
+<tr><td>468</td><td>Another modifier</td><td>—</td><td>Assertion</td></tr>
+<tr><td>589, 603, 914, 1227, 2664</td><td>Decorators</td><td><code>@d class A {}</code></td><td>Profile, 2 (5)</td></tr>
+<tr><td>617</td><td>Another declaration shape</td><td>—</td><td>Assertion</td></tr>
+<tr><td>640</td><td>A namespace without a body</td><td><code>namespace a.b;</code></td><td>TypeScript, TS1005</td></tr>
+<tr><td>650, 1567, 1726</td><td>Module and import attributes</td><td><code>import j from "./a.json" with { type: "json" }</code></td><td>Profile, 8.2 (3)</td></tr>
+<tr><td>749</td><td>Another binding name</td><td>—</td><td>Assertion</td></tr>
+<tr><td>784, 2950</td><td>A shorthand that is not a name</td><td><code>const { "a" } = o</code></td><td>TypeScript, TS1005 (2)</td></tr>
+<tr><td>1136</td><td>A base computed by a call</td><td><code>class A extends f().B {}</code></td><td>Profile, 2</td></tr>
+<tr><td>1191, 2037</td><td>An empty name, an empty entity name</td><td>—</td><td>Assertion (2)</td></tr>
+<tr><td>1209</td><td>A static block with modifiers</td><td><code>static async { }</code></td><td>TypeScript, TS1184</td></tr>
+<tr><td>1213</td><td>Another class element</td><td>—</td><td>Assertion</td></tr>
+<tr><td>1502</td><td>Another property name</td><td>—</td><td>Assertion</td></tr>
+<tr><td>1532</td><td>Import phases</td><td><code>import defer * as m from "./m.ts"</code></td><td>Profile, 8.2</td></tr>
+<tr><td>1611</td><td>A module specifier that is not a string</td><td>—</td><td>Assertion</td></tr>
+<tr><td>1710</td><td><code>export export</code> (and any other export head)</td><td><code>export export const x = 1</code></td><td>TypeScript, TS1030</td></tr>
+<tr><td>1860</td><td><code>infer</code> with a conditional constraint</td><td><code>T extends [infer U extends (X extends Y ? A : B)] ? …</code></td><td>Left (low; type-level, rare)</td></tr>
+<tr><td>1916, 1930, 1984</td><td>Another type shape, keyword type, type primary</td><td>—</td><td>Assertion (3)</td></tr>
+<tr><td>1949, 1982</td><td>Import types</td><td><code>typeof import("./a.ts")</code>, <code>import("./a.ts").T</code></td><td>Profile, 8.2 (2)</td></tr>
+<tr><td>2021</td><td>A private name in a <code>typeof</code> type</td><td><code>typeof this.#x</code></td><td>Left (low)</td></tr>
+<tr><td>2271, 2288, 2350, 2464, 2547, 2666, 2776, 2810, 2813, 2825, 2960, 3026</td><td>Another expression, operator, suffix, argument list, callee, primary, property or literal shape</td><td>—</td><td>Assertion (12)</td></tr>
+<tr><td>2536</td><td>A tagged template in an optional chain</td><td><code>a?.b`x` </code></td><td>TypeScript, TS1358</td></tr>
+<tr><td>2662</td><td>Dynamic <code>import()</code> and <code>import.meta</code></td><td><code>await import("./a.ts")</code></td><td>Profile, 8.2</td></tr>
+<tr><td>Branches 31</td><td>Another conditional-branch atom</td><td>—</td><td>Assertion</td></tr>
+</tbody>
+</table>
+</section>
+<section id="JZ13KYSNAF" data-kind="section">
+<h3>2.2 Statements and control flow</h3>
+<table>
+<thead>
+<tr><th>File:line</th><th>Construct</th><th>Example</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>Statements 24</td><td><code>declare</code> on a variable statement</td><td><code>declare const x: number;</code></td><td>Profile, 8</td></tr>
+<tr><td>Statements 53</td><td><code>for…in</code> (the profile check refuses it first)</td><td><code>for (k in o)</code></td><td>Assertion</td></tr>
+<tr><td>Statements 91</td><td>A function declared in a block or function</td><td><code>function f() { function g() {} }</code></td><td><strong>Closed</strong> (section 4)</td></tr>
+<tr><td>Statements 95</td><td>Another statement in a function: a local class</td><td><code>function f() { class C {} }</code></td><td>Left (medium; hard: classes are laid out program-wide, and a local one would capture)</td></tr>
+<tr><td>Statements 107, 369</td><td><code>var</code>, also in a <code>for</code> head</td><td><code>var x = 1</code></td><td>Profile, 2 (2); a <code>using</code> declaration is Left with 319</td></tr>
+<tr><td>Statements 134</td><td>A declaration name that is no name or pattern</td><td>—</td><td>Assertion</td></tr>
+<tr><td>Statements 143, 145</td><td>A variable whose type has no carrier</td><td><code>const t: [number, string] = …</code></td><td>Left (types: tuples and other carriers, outside this sweep) (2)</td></tr>
+<tr><td>Statements 254</td><td>An assignment target other than a variable</td><td><code>({ a, b } = o)</code>; <code>(x) = 1</code></td><td>Left: object destructuring assignment (low-medium; medium effort). <code>(x) = 1</code> is closed</td></tr>
+<tr><td>Statements 306</td><td>A compound assignment to a field of a computed object</td><td><code>pick().count += 1</code></td><td><strong>Closed</strong> (section 3)</td></tr>
+<tr><td>ControlFlow 50</td><td>A labelled <code>continue</code> to a <code>for…of</code></td><td><code>L: for (const x of xs) { … continue L; }</code></td><td><strong>Closed</strong>: every <code>for…of</code> lowering ends in its Loop</td></tr>
+<tr><td>ControlFlow 185</td><td>A case clause's <code>let</code>, <code>const</code> or function used in another clause</td><td><code>case 1: let x = 1; break; case 2: x = 5;</code></td><td>Profile, 2</td></tr>
+<tr><td>ControlFlow 229</td><td>A definite assignment assertion</td><td><code>let x!: number</code></td><td>Profile, 3</td></tr>
+<tr><td>ControlFlow 236, 241</td><td>An uninitialized variable a function, or another file, uses</td><td><code>let y: number; const f = () =&gt; y;</code></td><td>Profile, 3 (2)</td></tr>
+<tr><td>ControlFlow 247</td><td>A variable with neither an initializer nor an annotation</td><td><code>let x; x = 1;</code></td><td>Left (low; the checker's evolving <code>let</code> type)</td></tr>
+<tr><td>ControlFlow 269</td><td>A modifier on <code>interface</code> or <code>type</code></td><td><code>declare interface I {}</code></td><td><strong>Closed</strong> (<code>declare</code> changes nothing about a type)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="HST5JM2ABG" data-kind="section">
+<h3>2.3 Expressions</h3>
+<table>
+<thead>
+<tr><th>Line</th><th>Construct</th><th>Example</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>28</td><td>A numeric literal with no value</td><td>— (the grammar refuses legacy octal)</td><td>Assertion</td></tr>
+<tr><td>32</td><td>A string escape beyond <code>\n \t \r \0 \\ \" \'</code></td><td><code>"\x41é\u{1F600}"</code></td><td><strong>Closed</strong> (section 7)</td></tr>
+<tr><td>42</td><td>Regular expression and BigInt literals</td><td><code>/a+/</code>, <code>1n</code></td><td>Profile, 2</td></tr>
+<tr><td>56</td><td><code>super</code> outside a call or member access</td><td>— (TS2660)</td><td>Assertion</td></tr>
+<tr><td>62, 158</td><td><code>x++</code>, <code>++x</code> as a value</td><td><code>const id = next++</code></td><td><strong>Closed</strong> (section 3) (2)</td></tr>
+<tr><td>98</td><td>Another expression</td><td><code>class {}</code> as a value; <code>tag`x`</code>; <code>void 0</code>; <code>yield</code>; <code>new.target</code>; <code>x satisfies T</code></td><td>Left: class expressions (low-medium; with local classes) and tagged templates (low). <code>satisfies</code> is closed; <code>void</code>, <code>new.target</code>, <code>import.meta</code>, <code>yield</code> are profile rules now</td></tr>
+<tr><td>118</td><td>A module object as a value</td><td><code>f(m)</code> for <code>import * as m</code></td><td>Profile, 8.3</td></tr>
+<tr><td>120, 124</td><td><code>console</code> or a collection constructor as a value</td><td><code>const log = console.log</code>; <code>const M = Map</code></td><td>Left (low) (2)</td></tr>
+<tr><td>128</td><td>A generic function as a value</td><td><code>xs.map(identity)</code></td><td>Left (low-medium; needs an instantiation at the value)</td></tr>
+<tr><td>130, 319</td><td>A function or call lowering has no storage for (after refused declarations)</td><td>—</td><td>Left: backstops, not proven unreachable (2)</td></tr>
+<tr><td>141</td><td>Another name: a shorthand property's, whose symbol is the property it declares</td><td><code>return { x, y }</code></td><td><strong>Closed</strong> (high): the seam gives the value the name reads (<code>GetShorthandValueSymbol</code>, upstream's <code>getShorthandAssignmentValueSymbol</code>), and capture detection counts it as a read, so a closure shares the binding</td></tr>
+<tr><td>132</td><td>A function with optional or default parameters as a value</td><td><code>xs.map(format)</code></td><td>Left (low-medium; the receiving function type may have fewer parameters, so it needs an adapter closure)</td></tr>
+<tr><td>138</td><td>A class as a value</td><td><code>const C = Point; new C()</code></td><td>Left (medium-low; hard: constructor values)</td></tr>
+<tr><td>167</td><td>A unary operator: <code>~</code>, and <code>+</code></td><td><code>~x</code>, <code>+n</code></td><td>Left: <code>~</code> (with the bitwise operators). <code>+</code> of a number is closed; of anything else a profile rule (5)</td></tr>
+<tr><td>175</td><td>An assignment as a value</td><td><code>a = b = 0</code>, <code>while ((m = next()) !== null)</code></td><td><strong>Closed</strong> (section 3)</td></tr>
+<tr><td>199</td><td><code>&lt;</code> and the other orderings between non-numbers</td><td><code>a.name &lt; b.name</code></td><td><strong>Closed</strong> for two strings, by code point (section 7); anything else is a profile rule (5)</td></tr>
+<tr><td>220</td><td>Another binary operator</td><td><code>a &amp; b</code>, <code>x &lt;&lt; 2</code>, <code>a ??= b</code></td><td>Left (medium; the bitwise operators need i32 IR operators and a ToInt32 lowering in the backend, and the logical assignments a short-circuit store)</td></tr>
+<tr><td>283, 437</td><td>Type arguments on a call or <code>new</code> lowering does not instantiate</td><td>—</td><td>Left: backstops (2)</td></tr>
+<tr><td>285, 343, 477</td><td>Optional chaining reached outside <code>OptionalChain</code></td><td>—</td><td>Left: backstops (3)</td></tr>
+<tr><td>287</td><td>Spread arguments</td><td><code>f(...xs)</code></td><td>Left (medium; with rest parameters, Functions 69)</td></tr>
+<tr><td>330, 341</td><td>Calling another expression</td><td><code>o["m"]()</code>, <code>(cond ? f : g)()</code> of a union</td><td>Left (low) (2)</td></tr>
+<tr><td>353</td><td><code>console</code> methods other than <code>log</code></td><td><code>console.error(e)</code></td><td>Left (medium; Std has no standard-error service yet)</td></tr>
+<tr><td>367, 489</td><td>Methods and properties of library values</td><td><code>n.toFixed(2)</code></td><td>Left: the library's half of the sweep (2)</td></tr>
+<tr><td>440</td><td><code>new C</code> without an argument list</td><td><code>new Box</code></td><td><strong>Closed</strong></td></tr>
+<tr><td>442</td><td><code>new</code> of a non-class</td><td><code>new f()</code></td><td>Left (low; with class values)</td></tr>
+<tr><td>444</td><td><code>new</code> of a class not at the top level</td><td><code>new Local()</code></td><td>Left (with local classes, Statements 95)</td></tr>
+<tr><td>475</td><td>Another member name</td><td><code>o.#secret</code></td><td>Left (low-medium; private names)</td></tr>
+<tr><td>496</td><td>A method read as a value</td><td><code>xs.map(item.label)</code></td><td><strong>Closed</strong> (section 5)</td></tr>
+<tr><td>520</td><td><code>instanceof</code> with a non-class right side</td><td><code>x instanceof Map</code></td><td>Left (low)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="8G060H90B8" data-kind="section">
+<h3>2.4 Functions, bindings, exceptions, templates, shapes, destructuring</h3>
+<table>
+<thead>
+<tr><th>File:line</th><th>Construct</th><th>Example</th><th>Outcome</th></tr>
+</thead>
+<tbody>
+<tr><td>Functions 22</td><td><code>declare</code> on a function</td><td><code>declare function f(): void;</code></td><td>Profile, 8</td></tr>
+<tr><td>Functions 28, 218</td><td>Generator functions</td><td><code>function* g()</code></td><td>Profile, Q4 (deferred) (2)</td></tr>
+<tr><td>Functions 40</td><td>A function without a body: overloads</td><td><code>function f(x: number): number; function f(x: string): string; …</code></td><td>Left (medium; the call's type is an overload's and lowering's the implementation's)</td></tr>
+<tr><td>Functions 69</td><td>Rest, destructured and property parameters; optional parameters of a closure</td><td><code>(...xs: number[])</code>, <code>({ x, y }: P)</code>, <code>constructor(public x: number)</code></td><td>Left (medium; each is a binding built at entry, and a call that packs arguments)</td></tr>
+<tr><td>Functions 98</td><td>A return type with no carrier</td><td>—</td><td>Left (types)</td></tr>
+<tr><td>Functions 220</td><td>A named function expression</td><td><code>function fact(n) { … fact(n - 1) … }</code> as a value</td><td><strong>Closed</strong> (section 4)</td></tr>
+<tr><td>Functions 222</td><td>A generic function expression</td><td><code>&lt;T&gt;(x: T) =&gt; x</code></td><td>Left (low-medium; generic closures)</td></tr>
+<tr><td>Bindings 190</td><td>A library value</td><td><code>Promise</code> as a value</td><td>Left (low)</td></tr>
+<tr><td>Bindings 203</td><td>A variable used in a closure created before its declaration</td><td><code>const f = () =&gt; x; let x = 1;</code></td><td>Left (low-medium; hoisting the cell needs a check of its first write)</td></tr>
+<tr><td>Bindings 208</td><td>A program variable inside a function without a module field</td><td>—</td><td>Left: backstop</td></tr>
+<tr><td>Exceptions 159</td><td>Throwing a non-Error</td><td><code>throw "bad"</code></td><td>Profile, P-3</td></tr>
+<tr><td>Exceptions 196</td><td>Destructuring a caught error</td><td><code>catch ({ message })</code></td><td>Left (low)</td></tr>
+<tr><td>Exceptions 254</td><td>Assigning a non-Error to the caught error</td><td><code>e = 1</code></td><td>Profile, P-3</td></tr>
+<tr><td>Exceptions 276</td><td>Type arguments on an Error construction</td><td>—</td><td>Left: backstop</td></tr>
+<tr><td>Exceptions 296</td><td><code>instanceof Error</code> on a value that is not <code>unknown</code> or a class</td><td>—</td><td>Left (low)</td></tr>
+<tr><td>Templates 49</td><td>A substitution with no text</td><td>a union with an object</td><td>Left (low). An object, array, function or view is a profile rule (5)</td></tr>
+<tr><td>Templates 94, 105, 113, 125, 131</td><td>A malformed or legacy octal escape</td><td><code>"\1"</code>, <code>"\xZ"</code></td><td>TypeScript (scanner) (5)</td></tr>
+<tr><td>Templates 149</td><td>A lone surrogate</td><td><code>"\uD800"</code></td><td>Profile, 5</td></tr>
+<tr><td>Joins 32</td><td>A joined value whose type has no carrier</td><td>—</td><td>Left (types)</td></tr>
+<tr><td>Shapes 113</td><td>A view member whose type has no carrier</td><td>—</td><td>Left (structural types)</td></tr>
+<tr><td>Shapes.Access 41</td><td>A view's method read as a value</td><td><code>const l = named.label</code></td><td><strong>Closed</strong> (section 5)</td></tr>
+<tr><td>Shapes.Access 65</td><td>Assigning to a view's method</td><td><code>named.label = …</code></td><td>Profile, 2</td></tr>
+<tr><td>Shapes.Access 73</td><td>A compound assignment to a computed view</td><td><code>tally().total++</code></td><td><strong>Closed</strong> (section 3)</td></tr>
+<tr><td>Shapes.Access 123</td><td><code>in</code> on another type</td><td><code>"x" in u</code> for a union</td><td>Left (low)</td></tr>
+<tr><td>Shapes.Access 137</td><td>A member of a value that may be absent</td><td>— (TS18047)</td><td>Left: backstop</td></tr>
+<tr><td>Destructuring 22</td><td>A destructuring declaration without an initializer</td><td>— (TS1182)</td><td>Assertion</td></tr>
+<tr><td>Destructuring 39</td><td>Destructuring a nullable, a union or an array by an object pattern</td><td><code>const { length } = xs</code></td><td>Left (low)</td></tr>
+<tr><td>Destructuring 56</td><td>A computed key</td><td><code>const { [k]: v } = o</code></td><td>Profile, 2</td></tr>
+<tr><td>Destructuring 63</td><td>Destructuring a method</td><td><code>const { describe } = shape</code></td><td><strong>Closed</strong> (section 5)</td></tr>
+<tr><td>Destructuring 92</td><td>An array pattern inside an object pattern</td><td><code>const { pts: [a, b] } = path</code></td><td><strong>Closed</strong></td></tr>
+<tr><td>Destructuring 106</td><td>A binding whose type has no carrier</td><td>—</td><td>Left (types)</td></tr>
+<tr><td>Destructuring 116, 126</td><td>A rest element of a class instance, or with a method</td><td><code>const { a, ...rest } = instance</code></td><td>Left (low) (2)</td></tr>
+<tr><td>CheckerTypes.Expressions 114, 655</td><td>A narrowed type, a conversion, with no carrier</td><td>—</td><td>Left (types) (2)</td></tr>
+<tr><td>CheckerTypes.Expressions 152</td><td><code>this</code> outside a class member</td><td><code>{ n: 1, get() { return this.n; } }</code></td><td>Left (medium; object literal methods would need a receiver)</td></tr>
+<tr><td>CheckerTypes.Expressions 524</td><td>Reading a field through <code>super</code></td><td><code>super.x</code></td><td>Left (low)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="RE8TZ2MK92" data-kind="section">
+<h3>2.5 What is left, and why</h3>
+<p>Of the 56 left: 8 wait on type carriers (tuples, unions and conversions), which are other streams' work; 10 are backstops that the checks or an earlier dispatch should keep unreachable, but not provably, so they keep their wording; 2 are the library's half of this sweep.
+The 36 real gaps (12 medium, 24 low), most common first:</p>
+<ul>
+<li><strong>medium:</strong> the bitwise operators and logical assignments; rest, destructured and property parameters, and spread arguments; overloads; local classes and class expressions; classes as values; <code>console.error</code>; <code>this</code> in an object literal's methods; object destructuring assignment;</li>
+<li><strong>low:</strong> the rest, each named in the tables.</li>
+</ul>
+<p>The next wave's order, by commonness and effort: parameters (rest, destructured, property) with spread arguments; the bitwise operators (an IR operator family on i32, with JavaScript's ToInt32 wrap computed in f64, so native and WASM agree bit for bit); overloads; then local classes.</p>
+</section>
+</section>
+<section id="2X9EZ8SV48" data-kind="section">
+<h2>3. Assignments as values, and compound assignments to any object</h2>
+<p>The target's operands are evaluated once, left to right, before anything else: the object of <code>o.f</code>, the array and index of <code>a[i]</code>, each into a temporary unless it is inert (a local, a constant).
+A name, <code>this</code>, <code>super</code>, a class, an enum or a module object is left as it is.
+The statement paths of <code>Lowerer.Statements.cs</code> then read the operands back through a table of values already evaluated (<code>precomputed</code>, consulted first by <code>Expression</code>), so the write goes through exactly the code an assignment statement uses: fields, accessors, views, statics, Caldril fields, module bindings and array elements.
+The value is:</p>
+<table>
+<thead>
+<tr><th>Form</th><th>Value</th><th>Order</th></tr>
+</thead>
+<tbody>
+<tr><td><code>x++</code>, <code>x--</code></td><td>the old value, as a number</td><td>operands, read, write</td></tr>
+<tr><td><code>++x</code>, <code>--x</code></td><td>the new value</td><td>operands, read, write</td></tr>
+<tr><td><code>x op= v</code></td><td>the new value</td><td>operands, read, v, write</td></tr>
+<tr><td><code>x = v</code></td><td>v</td><td>operands, v, write</td></tr>
+</tbody>
+</table>
+<p>The whole is one <code>Sequence</code>: the effects, then the value.
+A module binding's check that its declaration has run (an <code>if</code> that traps) becomes a conditional trap evaluated for its effect, since a sequence's effects never jump.
+A compound assignment or an increment <em>statement</em> whose object is computed (<code>pick(0).count += 5</code>, <code>left!.value++</code>) evaluates the object the same way, so the statement paths' "pure object" condition always holds and their refusals are now assertions.</p>
+</section>
+<section id="5PMB8VY9QX" data-kind="section">
+<h2>4. Functions declared in a block</h2>
+<p>Such a function is a closure in a constant binding of its block; a binding other functions use is in a cell, as any variable's. JavaScript hoists the function to the start of its block.
+Here it is created there too, unless it uses a <code>let</code> or <code>const</code> declared directly in that block, itself or through another function of the block it uses: it is then created just after the last such declaration, since before it the variable has no value to share.
+Every function of the block has its binding from the start, so mutual recursion works.
+A use of the function before its creation point, other than from the block's own functions (each of which is created after every function it uses), is refused, naming the declaration that holds it back.
+That refuses a little more than JavaScript, which fails only when the call actually comes too early; it never lets a closure read a variable that has no value.</p>
+<p>A call is a call of the closure: an omitted argument is absent, and the function's defaults apply in its body (the same <code>ApplyDefaults</code> as a top-level function's).
+As a value, a function with optional or default parameters is refused, as a top-level one is.
+A function declared directly in a case clause follows the clause rule (a use from another clause is refused).
+Constructor bodies, case clauses, blocks and function bodies all go through one statement-list lowering.
+A named function expression is the same mechanism for one function: its name is a constant binding only its body sees.
+Not yet: generic functions declared in a block, functions in a block of a generic function or class, and overloads in a block.</p>
+</section>
+<section id="DCQ0A8VBKK" data-kind="section">
+<h2>5. Methods read as values</h2>
+<p>A method read as a value is a closure bound to the object it was read from: one bound closure per class and method (or view and method), whose environment's one field is the receiver and whose body calls the method through the class's virtual slot or the view's call slot, converting arguments and the result through the slot's carriers as a call does.
+The object is evaluated once, at the read.
+Destructuring a method binds it the same way.
+Node prints a TypeError for the same programs when the method uses <code>this</code> (its method value is unbound); the tests state the profile's output.</p>
+</section>
+<section id="H79R491DNB" data-kind="section">
+<h2>6. <code>for…of</code> heads and patterns</h2>
+<p>A <code>for…of</code> head may be an assignment target: a variable, a member, an element or an array pattern, over an array or a string.
+Each turn assigns the element to the target through the assignment statement's paths, before the body, so the target's operands are evaluated on each turn.
+A Map or Set with an assignment target as its head, and an object pattern as an assignment target, are left.
+An object pattern in a <code>for…of</code> declaration (<code>for (const { x, y } of points)</code>), an array pattern inside an object pattern and an object pattern inside an array pattern are built.</p>
+</section>
+<section id="BRCXAZ3H4Y" data-kind="section">
+<h2>7. Small forms</h2>
+<ul>
+<li>A string literal's escapes are a template's: <code>\x</code>, <code>\u</code>, <code>\u{…}</code>, surrogate pairs, line continuations, <code>\b \f \v</code>.
+A lone surrogate is a profile rule (section 5), a malformed or octal escape TypeScript's error.</li>
+<li><code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> between two strings compare by code point, through <code>StringCompare</code> (the bytes of UTF-8; exactly -1, 0 or 1).
+JavaScript compares UTF-16 code units; the orders differ only between a character above U+FFFF and one in U+E000 to U+FFFF, which the profile states.</li>
+<li><code>x satisfies T</code> is x; <code>+x</code> of a number is x; <code>new C</code> without arguments; <code>(x) = v</code>; <code>declare interface</code> and <code>declare type</code>.</li>
+<li>A shorthand property (<code>{ x }</code>) reads the variable it names.
+It was refused as "this name" everywhere, closures or not: the name's symbol is the property it declares.
+Capture detection and the nested-function plan count it as a read of the variable.</li>
+</ul>
+</section>
+<section id="4DSYMFGYYM" data-kind="section">
+<h2>8. Tests</h2>
+<p><code>GapSweepExpressionsTests.cs</code>: 24 cases, each compiled from TypeScript source and run natively, and kept for the WASM parity run.
+Every program's expected output is Node 24's (<code>node --experimental-strip-types</code>), except the method values (section 5), where Node throws by design.
+The refusals are checked to name their rule and not to say "yet".</p>
+<p>Expectations changed elsewhere, each for what now compiles or for a permanent wording:</p>
+<table>
+<thead>
+<tr><th>Test</th><th>Change</th></tr>
+</thead>
+<tbody>
+<tr><td><code>SliceOneTests</code></td><td>Drops "<code>i++</code> used as a value is refused"</td></tr>
+<tr><td><code>StructuralTypesTests</code></td><td>Drops the two "a method is not read as a value" rows</td></tr>
+<tr><td><code>RuntimeLibraryTests</code></td><td><code>xs.map</code> as a value now meets lowering's library refusal; the <code>for (x of xs)</code> row becomes <code>for (x of set)</code>, still refused; the lone-surrogate and object-in-template rows take the permanent wordings</td></tr>
+<tr><td><code>EnumsStaticsAccessorsTests</code></td><td>A static method as a value meets lowering's refusal (not yet bound)</td></tr>
+<tr><td><code>ExceptionLoweringTests</code>, <code>SliceThreeTests</code>, <code>StatementTests</code>, <code>ProjectRefusalTests</code>, <code>LoweringOverTheAstTests</code></td><td>The permanent wordings of throwing and catching non-Errors, generators, the case clause rule, definite assignment, uninitialized variables, <code>with</code>, decorators and dynamic import; one new row for a catch initializer</td></tr>
+<tr><td><code>WalkingSkeletonTests</code></td><td>Drops <code>var</code> from the "not supported" rows: it is a profile rule now</td></tr>
+</tbody>
+</table>
+</section>
+</article>

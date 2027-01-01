@@ -1,0 +1,14 @@
+interface Shape { fn area() -> f64; }
+interface Named { fn name() -> string; }
+interface Solid : Shape, Named { fn volume() -> f64; }
+record Box<T>(value: T);
+record Pair<A, B: object>(first: A, second: B);
+type Row<T> = [string, T];
+type Maybe<T: object> = T?;
+class Node<T> { mut value: T; }
+class Leaf<T> : Node<T> { }
+class Numbers : Node<Box<i32>> { }
+fn total<T: Shape>(xs: T[]) -> f64 { let mut s = 0.0; foreach (x in xs) { s = s + x.area(); } return s; }
+fn label<T: Shape & Named, U: Box<Box<i32>>>(x: T, u: U) -> string { return x.name(); }
+class Registry<K: Named> { fn add<V: Shape>(k: K, v: V) -> void { } }
+fn main() -> i32 { return 0; }

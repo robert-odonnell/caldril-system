@@ -1,0 +1,8 @@
+enum Color { Red, Green }
+fn name(c: Color) -> i32 {
+  switch (c) {
+    case Color.Red: return 1;
+    case Color.Green: return 2;
+  }
+}
+fn main() -> i32 { return name(Color.Red); }

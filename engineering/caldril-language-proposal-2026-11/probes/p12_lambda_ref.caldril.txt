@@ -1,0 +1,1 @@
+fn main() -> i32 { let f: fn(ref mut i32) -> void = fn(ref mut x: i32) -> void { x = 3; }; let mut n = 0; f(ref mut n); return n; }

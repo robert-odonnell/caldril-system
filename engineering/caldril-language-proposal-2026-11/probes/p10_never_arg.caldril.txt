@@ -1,0 +1,2 @@
+class Box<T> { mut v: T?; }
+fn main() -> i32 { let b = new Box<void>(); return 0; }

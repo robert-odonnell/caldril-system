@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the runtime library in TypeScript</title>
+<article id="0Y6XA6D07K" data-kind="log">
+<h1>Phase 3: the runtime library in TypeScript</h1>
+<p>History: the design note of wave 8 (runtime library, with slices from waves 9, 10, 14 and 15).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The TypeScript runtime library was C# that writes IR (<code>compiler/src/csharp/Caldril.TypeScript.Runtime/ RuntimeLibrary*.cs</code>): every helper the compiler needs was built as IR builder code, again in every program that used it.
+Since wave 7 a TypeScript project can export to another (<a href="27-modules.html">27-modules.html</a>, section 16), so the library can be ordinary TypeScript source, compiled once as a library project and referenced by every program.
+The owner decided the direction in <a href="14-owner-decisions-2026-11-26.html">14</a>, item 10 ("the helpers later become TypeScript compiled by the new compiler"), and the profile lists the runtime library among a program's sources (section 8.1).</p>
+<p>This note designs the mechanism, builds it, and moves a first slice: Math's and Number's helpers.
+Section 14 moves the second, String's methods (wave 9).
+Section 15 makes <code>Error</code>, <code>Map</code> and <code>Set</code> the module's classes (wave 10).
+Section 16 moves a number's text and the numbers a text spells (wave 14).
+The toolchain changes; the change is settled under the standing rule.
+Branch <code>ts-phase3-w8-runtime-ts</code>, on <code>ts-phase3</code> at <code>c71c52ec</code>.
+Date: 2026-11-27.</p>
+<section id="FKJ3CACPVZ" data-kind="section">
+<h2>1. The design, in one place</h2>
+<table>
+<thead>
+<tr><th>Question</th><th>Answer</th><th>Section</th></tr>
+</thead>
+<tbody>
+<tr><td>What is it?</td><td>A TypeScript library project, <code>Caldril.TypeScript.Runtime</code>, whose files are the helpers written in TypeScript</td><td>2</td></tr>
+<tr><td>How is it built?</td><td>By the toolchain's own caldril-compile, without Std, into <code>std/Caldril.TypeScript.Runtime.rmod</code> (package.build); by the compiler under test in the tests, once per run</td><td>3</td></tr>
+<tr><td>How do programs reference it?</td><td>Implicitly: the compiler links it for every TypeScript program, and the module lists it, pinned, exactly when its code calls one of its exports. No specifier names it</td><td>4</td></tr>
+<tr><td>How does the compiler call it?</td><td>Lowering asks the runtime library for a member as before; the binding returns an import of the export's contract entry, by file and name, at the exact signature</td><td>5</td></tr>
+<tr><td>What stays IR?</td><td>What needs a VM primitive or a representation the profile's TypeScript cannot express</td><td>6</td></tr>
+<tr><td>Bootstrapping?</td><td>The library is compiled by the same compiler, without itself; a member it implements is refused inside it</td><td>7</td></tr>
+<tr><td>Determinism, native = WASM?</td><td>Its bytes depend on its sources and the compiler only; its results are the IR helpers' bit for bit</td><td>8</td></tr>
+<tr><td>Performance?</td><td>A call to another module instead of to the program's own function; programs no longer carry the helpers</td><td>9</td></tr>
+</tbody>
+</table>
+</section>
+<section id="C5HWWGH8JM" data-kind="section">
+<h2>2. The library project</h2>
+<p><code>compiler/src/csharp/Caldril.TypeScript.Runtime/Library/</code>, beside the IR half it replaces piece by piece:</p>
+<pre><code data-lang="text"># Caldril.TypeScript.Runtime.rproj
+module: Caldril.TypeScript.Runtime
+language: typescript
+files:
+  math.ts       round, sign, abs, min, max, minOf, maxOf
+  number.ts     isInteger, isSafeInteger, isFinite, isNaN, sameNumber; a number's text and the numbers
+                a text spells (section 16)
+  string.ts     String's methods (section 14)</code></pre>
+<ul>
+<li><strong>An ordinary library</strong> (profile section 8.7): no <code>main:</code>, so the module has an <code>EXPORTS</code> contract, a <code>DECLARATIONS</code> section and a <code>MODULE_INIT</code> whose effect is inert (every file is declarations only, section 8.5).
+It references no other module.</li>
+<li><strong>Its identity is <code>Caldril.TypeScript.Runtime</code>.</strong>
+The notes already name the runtime library's module so ("until Caldril.TypeScript.Runtime is a module of its own", 14, item 26; 27-modules.html 16.2), and the error code every project declares sits in the namespace <code>Caldril.TypeScript.Runtime</code>.
+The file is <code>Caldril.TypeScript.Runtime.rmod</code>, which the VM finds by identity (<code>&lt;identity&gt;.rmod</code>) beside Std.</li>
+<li><strong>Each export is the member's semantics, written as the profile's TypeScript.</strong>
+<code>Math.round</code> is <code>round</code> in <code>math.ts</code>; <code>Number.isNaN</code> and the global <code>isNaN</code> are <code>isNaN</code> in <code>number.ts</code>, which shadows the global function in that file only.
+The comments state each rule (halves toward +Infinity, <code>-0</code> below <code>0</code>, NaN first), as the IR helpers' did.</li>
+</ul>
+</section>
+<section id="8THFVXCM5K" data-kind="section">
+<h2>3. How it is built</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>How</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>package.build</strong> (<code>eng/build-linux.sh</code>, <code>eng/build-windows.ps1</code>)</td><td>Right after Std, the staged caldril-compile compiles <code>Caldril.TypeScript.Runtime.rproj</code> into <code>std/Caldril.TypeScript.Runtime.rmod</code>, against the Std it has just built. The file is a required artifact, as <code>Std.rmod</code> is. The registry's description says so.</td></tr>
+<tr><td><strong>The tests</strong> (<code>Caldril.TypeScript.Frontend.Tests/Toolchain.cs</code>)</td><td>The project's files are copied to <code>TestData/runtime/</code> (the test csproj), and <code>Toolchain.RuntimeLibraryBuild</code> compiles them with the compiler under test against the Std the tests link (their own, or <code>RILL_TS_STD_DIR</code>'s), once per test run, as caldril-compile compiles a TypeScript project. Every compilation links the result. A test therefore never runs against a stale library.</td></tr>
+<tr><td><strong>wasm.build</strong></td><td>Unchanged. The browser bundle compiles no new-compiler TypeScript, so its <code>std/</code> needs no runtime library. The parity harness gets the module from the kept module's <code>.refs/</code> directory (section 8).</td></tr>
+</tbody>
+</table>
+<p>The runtime library references no other module, and the compiler refuses one that does.</p>
+</section>
+<section id="EHK39Z0AYB" data-kind="section">
+<h2>4. How programs reference it</h2>
+<p>The rule is CMP-SOURCE-005(7).
+Profile section 8.1 now writes it too.</p>
+<ul>
+<li><strong>Linked for every TypeScript program.</strong> caldril-compile loads <code>std/Caldril.TypeScript.Runtime.rmod</code> from beside the <code>Std.rmod</code> it links (<code>CompileToolToolchainPaths.ResolveRuntimeLibraryPath</code>) and passes it to the compiler (<code>TypeScriptProject.RuntimeLibrary</code>; the <code>Compile</code> overload for a single source).
+It does so for a single <code>.ts</code> source and for a project, but not for the runtime library's own project.</li>
+<li><strong>Referenced exactly when used.</strong>
+The emitted module lists the runtime library in <code>MODULE_REFERENCES</code>, pinned by its digest in <code>DEPENDENCY_DIGESTS</code>, exactly when its compiled code calls one of its exports (<code>RuntimeModule.IsUsed</code>).
+Every other reference follows the same rule (section 8.1; item 53).
+A program that calls none is unchanged: it does not reference the runtime library, and nothing about it differs.</li>
+<li><strong>Five files named by a specifier.</strong>
+A program imports <code>args.ts</code>, <code>clock.ts</code>, <code>console.ts</code>, <code>fs.ts</code> and <code>utf8.ts</code>, as <code>"Caldril.TypeScript.Runtime/fs.ts"</code>.
+The library's other exports are the compiler's to call.
+<code>import { round } from "Caldril.TypeScript.Runtime/math.ts"</code> is refused (TS2307), and the message lists the five files.
+A program reaches the rest of the library only through the members that <code>lib.profile.d.ts</code> declares.</li>
+<li><strong>Initialization.</strong>
+The library's <code>MODULE_INIT</code> is inert.
+A program with module state lists it as a dependency, as it lists every referenced module that has one (27-modules.html, 16.5).
+A program without module state needs no listing: the loader runs every initializer before the entry (VM-EXEC-016).
+An inert module never takes part in an ambiguity (VM-LOAD-018(5)).</li>
+<li><strong>Across projects.</strong>
+A library whose code calls the runtime library references and pins it like any other module.
+A program importing that library loads one runtime library for both.
+If the library pinned another version than the one the program links, the program is refused at the specifier ("built against another version of 'Caldril.TypeScript.Runtime'"), as for any module a library pins (CMP-SOURCE-005(6)): <code>RillModules.Linked</code> knows the runtime library for this check.</li>
+<li><strong>No runtime library.</strong>
+Where none is linked, because the toolchain lacks the file or an API caller passes none, a program that calls a helper written in TypeScript is refused at the call: "'Math.round' is implemented by the TypeScript runtime library (Caldril.TypeScript.Runtime's math.ts:round), and this compilation links no runtime library: … Build the toolchain (rl run package.build)."
+A program that calls none compiles as before.</li>
+</ul>
+</section>
+<section id="CMMWHMTR8R" data-kind="section">
+<h2>5. How the compiler calls it</h2>
+<p>Nothing changes for lowering's callers.
+<code>Lowerer.Library.cs</code> asks <code>owner.Runtime.Round(x)</code> as it did.
+The binding behind the method changed (<code>Caldril.TypeScript.Runtime/RuntimeLibrary.Math.cs</code>):</p>
+<pre><code data-lang="csharp">public IrExpression Round(IrExpression value) =&gt; Export("Math.round", "math.ts", "round", IrType.Number, value);</code></pre>
+<ul>
+<li><strong><code>RuntimeModule.Call</code></strong> (<code>Caldril.TypeScript.Runtime/RuntimeModule.cs</code>) finds the contract entry: a free function with no type parameters, in the namespace <code>[math.ts]</code>, named <code>round</code>.
+That is how a project's exports name a library file's export, and how <code>ProjectImports.Map</code> finds one.
+It matches by identity, never by text.</li>
+<li><strong>The signature is checked exactly.</strong>
+Each argument's and the result's IR type must be the contract's type: <code>number</code>, <code>boolean</code>, <code>string</code> and arrays of them, which cross a project boundary as they are (27-modules.html, 16.4).
+Anything else is refused as a defect of this compiler (an <code>ArgumentException</code>, reported as an internal error at the use).
+It is never called at another layout.</li>
+<li><strong>The call</strong> is <code>IrCallee.Imported(identity, signature)</code>, a <code>CALL_IMPORT</code> the loader matches against the library's <code>EXPORTS</code> (VM-LOAD-006).
+The arguments are evaluated by the caller, left to right, once, as an IR helper's were.</li>
+<li><strong>An export the module lacks</strong>, or no module at all, raises <code>RuntimeExportUnavailableException</code>.
+<code>Lowerer.Library.cs</code>'s <code>Helper</code> reports it at the use, with one of three texts (<code>Lowerer.RuntimeModule.cs</code>): no runtime library; a runtime library from another compiler version; the runtime library's own project (section 7).</li>
+<li><strong>IR helpers may call exports.</strong>
+A helper still written in IR that needs a moved one, for example a number-formatting helper testing <code>IsFinite</code>, calls it through the same method.
+The program's helper function then imports the library's export.
+The layering is one way: the IR half may call the TypeScript half for programs, and the TypeScript half may use the IR half (section 7).</li>
+</ul>
+</section>
+<section id="DBQ3GEM3RF" data-kind="section">
+<h2>6. What stays IR, and why</h2>
+<p>A helper moves to TypeScript when it can be written in the profile's TypeScript, over operators, intrinsic-backed library members and other exports, with parameters and a result that cross a project boundary as they are.
+It stays IR when it needs one of these:</p>
+<table>
+<thead>
+<tr><th>Needs</th><th>Helpers that stay IR (today's files)</th></tr>
+</thead>
+<tbody>
+<tr><td>A byte array (<code>u8[]</code>), which the profile cannot name, and Std's <code>Utf8.encode</code> and <code>decode</code>, which would give one, take and return a <code>Std.Bytes</code> TypeScript cannot use</td><td><code>String.fromCodePoint</code> and <code>String.fromCodePoints</code> (build a code point's bytes) (<code>Strings.cs</code>). The scalar check is in <code>string.ts</code> (section 17)</td></tr>
+<tr><td>Text that may not be well-formed UTF-8, which a TypeScript string never is, and the unchecked byte slice that copies its well-formed runs</td><td>The UTF-8 checks and the lossy decode (<code>Text.cs</code>)</td></tr>
+<tr><td>A nullable number, which RMOD spells as it spells a nullable boolean, <code>Object?</code>, so the compiler could not verify the import exactly</td><td>The nullable <code>codePointAt</code> result: the export returns -1 for absence, and a thin wrapper of the program supplies the nullable result (<code>Absent.cs</code>)</td></tr>
+<tr><td>A separator held in a wider union</td><td>A caller-side narrowing before the nullable string crosses into <code>split</code> (<code>Strings.cs</code>)</td></tr>
+<tr><td>Intrinsic 145, the profile's number notation, whose TypeScript spelling, <code>String(x)</code>, is this helper, in the library's own files too (section 16.3)</td><td><code>NumberToText</code> (<code>NumberText.cs</code>)</td></tr>
+<tr><td>A representation the profile cannot name: the nullable <code>Object</code> carrier of <code>T | undefined</code> for a number, the library's own collection classes and their hashing, per-element-type specialization and callback adapters</td><td><code>Array.at</code>, <code>Map</code> and <code>Set</code> (<code>Collections.cs</code>), the array methods (<code>Arrays.cs</code>)</td></tr>
+<tr><td><code>ArrayTruncate</code> (STD-ARRAY-009)</td><td><code>a.length = n</code> (<code>ArrayLength.cs</code>)</td></tr>
+</tbody>
+</table>
+<p>The intrinsic tables (<code>MathIntrinsics</code>, <code>Constants</code>) are bindings and stay with the compiler.
+The runtime's TypeScript now throws every catchable error in the former error row.
+IR operations that still need to raise a range or type error call <code>errors.ts</code> (section 17).</p>
+<p><strong>The next slices</strong>, in the order they become possible:</p>
+<ol>
+<li><strong>The array methods.</strong>
+Generic free functions cross projects (16.4, as templates), and so do function types.
+What is left is the callback adapters and per-type equality.
+Moving them needs the generic exports' instantiation at the program's element types.
+That is a measured slice of its own: <code>Arrays.cs</code> is the other wave 8 stream's file this wave.</li>
+<li><strong>The VM's string primitives, reached from the library.</strong>
+Done in wave 9 (section 14), as the owner decided (14, item 67): a TypeScript string has the prelude's <code>String</code> methods, three of them new, and the string methods are <code>string.ts</code>.</li>
+<li><strong><code>Error</code>, <code>Map</code> and <code>Set</code> as the module's classes.</strong>
+Done in wave 10 (section 15).
+With them in <code>Caldril.TypeScript.Runtime</code>, every project shares one <code>Error</code> code and one layout of each collection.
+That lifts 16.2's refusal of an export naming them, and 16.7's "a catch catches only its own project's errors" (14, item 26).
+Section 16.4 of note 27 describes the imported-base contract this required.</li>
+<li><strong>Number text.</strong>
+Done in wave 14 (section 16): <code>toFixed</code>, <code>toExponential</code>, <code>toPrecision</code>, <code>toString(radix)</code>, <code>parseFloat</code>, <code>parseInt</code> and <code>Number(text)</code> are <code>number.ts</code>, over one new <code>String</code> method for the VM's decimal parse.</li>
+<li><strong>Throwing from the library.</strong>
+Done in wave 15 (section 17).
+The provider resolves the profile error names to its own classes.
+Its string and number exports throw directly.</li>
+</ol>
+</section>
+<section id="SDTDNXX7CX" data-kind="section">
+<h2>7. Bootstrapping</h2>
+<ul>
+<li><strong>One compiler builds both.</strong>
+The runtime library is compiled by the same compiler that compiles programs, before any of them: in package.build by the staged caldril-compile; in the tests by the compiler under test.</li>
+<li><strong>The library is compiled without itself.</strong>
+The compiler links no runtime library for the project whose module is <code>Caldril.TypeScript.Runtime</code> (<code>TypeScriptCompiler.Run</code>; caldril-compile does not load one for it either).
+Its files call one another directly (<code>number.ts</code> imports <code>abs</code> from <code>./math.ts</code>).
+Calling a built-in member that would import one of the module's function exports produces the diagnostic "'Math.round' is implemented by the runtime library itself (Caldril.TypeScript.Runtime's math.ts:round), which is compiled without itself: call 'round' of 'math.ts' directly."
+Nothing can form a cycle unseen.</li>
+<li><strong>Error classes during bootstrap.</strong>
+When checking the provider, the compiler binds each profile error global to its class export from <code>errors.ts</code> in this compilation's symbol table.
+Lowering uses the corresponding local layout for the error payload and the private box.
+The staged compiler and the test harness both use this path.</li>
+<li><strong>What the library can use:</strong> operators, the members that are one intrinsic (<code>Math.ceil</code>, <code>Math.floor</code>), the IR half, and its own functions.
+It cannot use a member whose helper is IR and in turn calls a moved helper: that is the refusal above, reported where the library uses it.</li>
+<li><strong>Order.</strong>
+The IR half never depends on the module to be built.
+The module depends on the IR half.
+So "IR half, then the runtime library, then programs" is a total order, and package.build follows it.</li>
+</ul>
+</section>
+<section id="620MDW0J4J" data-kind="section">
+<h2>8. Determinism and native = WASM</h2>
+<ul>
+<li><strong>The library's bytes depend only on its sources and the compiler.</strong>
+Two builds give the same bytes.
+The bytes caldril-compile writes are the bytes the tests build in-process (<code>RuntimeLibraryProjectTests</code>).
+So every toolchain built from one commit pins the same digest.</li>
+<li><strong>The results are the IR helpers' bit for bit.</strong>
+Each export is the same operations in the same order: <code>ceil</code> then a compare for <code>round</code>, <code>0 - x</code> for <code>abs</code>, <code>x !== x</code> and <code>1 / x</code> for NaN and signed zeros, <code>x - x === 0</code> for finiteness.
+<code>MathTests.MathAndNumberMatchRecordedOutput</code> prints each value with its reciprocal, so a signed zero shows.
+Its expected text is unchanged, line for line, and so are <code>RuntimeLibraryTests</code>' Math and Number cases.</li>
+<li><strong>A call to another module does not touch the arithmetic.</strong> f64 values cross in registers, and the VM computes the same bits natively and in WASM (CLAUDE.md, determinism rule 3).</li>
+<li><strong>Native = WASM is checked as before.</strong>
+A kept module that references the runtime library is kept with it in <code>&lt;test&gt;-&lt;n&gt;.refs/</code> (and <code>Program-&lt;name&gt;.refs/</code> for the corpus).
+The WASM harness mounts that directory beside Std.
+Every kept module prints the same on both VMs (section 11).</li>
+</ul>
+</section>
+<section id="B4HXETS9NP" data-kind="section">
+<h2>9. Performance</h2>
+<p>Correctness first.
+These are the costs, stated, with what was measured (section 11):</p>
+<ul>
+<li><strong>The call.</strong>
+A helper was a function of the program, reached by <code>CALL</code>.
+It is now another module's function, reached by <code>CALL_IMPORT</code>, which the loader binds once at link time.
+The callee runs the same instructions as before.</li>
+<li><strong>The program shrinks.</strong>
+It no longer carries a copy of each helper it uses.</li>
+<li><strong>Loading.</strong>
+A program that uses the library loads, verifies and links one more module, about 6.5 KB with 11 functions.
+In each isolate it also runs that module's inert initializer, which allocates one state object and one module object per file.
+A program that uses none pays nothing.</li>
+<li><strong>Not done, deliberately.</strong>
+No inlining across the module boundary.
+Inlining would copy the library's code into programs and take back the single definition this note is for.</li>
+<li><strong>Measured</strong> on the release toolchain (<code>bin/caldril-run</code>), on a shared machine (load average 9 to 20), so only differences beyond a few per cent would show.
+A loop of 3 million iterations calls <code>Math.round</code>, <code>Math.abs</code>, <code>Math.max</code> and <code>Number.isInteger</code> once each.
+Five runs took 5.50 to 6.10 s of user time at the base (median 5.61 s) and 5.50 to 6.01 s on this branch (median 5.62 s).
+Both print the same total.
+The program's module shrinks from 2,923 to 1,741 bytes, and a two-call program's from 1,700 to 1,259 bytes.
+A run of the two-call program takes 0.03 to 0.06 s either way.</li>
+</ul>
+</section>
+<section id="XCRZ5XPD5K" data-kind="section">
+<h2>10. What moved, exactly</h2>
+<table>
+<thead>
+<tr><th>Member</th><th>Was (IR, <code>RuntimeLibrary.Numbers.cs</code>)</th><th>Is (TypeScript, <code>Library/</code>)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Math.round</code></td><td><code>Round</code></td><td><code>math.ts</code> <code>round</code></td></tr>
+<tr><td><code>Math.sign</code></td><td><code>Sign</code></td><td><code>math.ts</code> <code>sign</code></td></tr>
+<tr><td><code>Math.abs</code></td><td><code>Abs</code></td><td><code>math.ts</code> <code>abs</code></td></tr>
+<tr><td><code>Math.min(a, b)</code>, <code>Math.max(a, b)</code></td><td><code>Min</code>, <code>Max</code> (over <code>Extreme</code>)</td><td><code>math.ts</code> <code>min</code>, <code>max</code></td></tr>
+<tr><td><code>Math.min(...xs)</code>, <code>Math.max(...xs)</code></td><td><code>MinOf</code>, <code>MaxOf</code> (over <code>Fold</code>)</td><td><code>math.ts</code> <code>minOf</code>, <code>maxOf</code></td></tr>
+<tr><td><code>Number.isInteger</code></td><td><code>IsInteger</code></td><td><code>number.ts</code> <code>isInteger</code></td></tr>
+<tr><td><code>Number.isSafeInteger</code></td><td><code>IsSafeInteger</code></td><td><code>number.ts</code> <code>isSafeInteger</code></td></tr>
+<tr><td><code>Number.isFinite</code>, <code>isFinite</code></td><td><code>IsFinite</code></td><td><code>number.ts</code> <code>isFinite</code></td></tr>
+<tr><td><code>Number.isNaN</code>, <code>isNaN</code></td><td><code>IsNaN</code></td><td><code>number.ts</code> <code>isNaN</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Deleted:</strong> the IR bodies of the 11 helpers above, and their private builders <code>Extreme</code> and <code>Fold</code> (<code>RuntimeLibrary.Numbers.cs</code>, 124 lines).</li>
+<li><strong>Kept:</strong> the 11 C# methods, with the same names and signatures, now one line each that returns the import (<code>RuntimeLibrary.Math.cs</code>).
+Lowering's call sites, and any IR helper that calls them, are unchanged.</li>
+<li><strong>Why this slice.</strong>
+It is self-contained (no byte-level string primitive, no representation beyond <code>number</code> and <code>boolean</code>, no callbacks), and much used: 17 of the corpus's 30 programs call one of these members, in 27 of their files.
+The other wave 8 stream edits <code>Lowerer.Library.cs</code> and the array, collection and string files, but adds new number formatting rather than changing these helpers.</li>
+</ul>
+</section>
+<section id="70HR9PB5NR" data-kind="section">
+<h2>11. Evidence</h2>
+<ul>
+<li><strong>Unchanged in behaviour:</strong> <code>MathTests</code> (expected text unchanged; now through the module), <code>RuntimeLibraryTests</code>, and the rest of <code>Caldril.TypeScript.Frontend.Tests</code>.
+The corpus is re-measured: its first causes are unchanged (31-program-corpus.html).</li>
+<li><strong>New, <code>RuntimeLibraryProjectTests</code>:</strong>
+<ul>
+<li>the project builds as a library that exports every entry of <code>RuntimeExports.All</code> at the signature the compiler calls it with, and a wrong signature or a missing export is refused;</li>
+<li>two builds give the same bytes;</li>
+<li>a program references the module, pinned by the library's digest, exactly when it calls an export, imports only those exports, and runs;</li>
+<li>a library and its program share one runtime library;</li>
+<li>no specifier names it;</li>
+<li>a program that needs it is refused without it, naming package.build;</li>
+<li>the library's own project refuses a member it implements;</li>
+<li>a library built against another runtime library is refused;</li>
+<li>caldril-compile builds the project exactly as the tests do, refuses a program that needs the library while the file is missing, and links it once it is there, and the VM runs the program.</li>
+</ul>
+</li>
+<li><strong>Backend tests:</strong> <code>StringTests.RunWithLibraryAsync</code>, the harness of <code>MathTests</code>, gives the library the module and the program the reference.</li>
+<li><strong>Numbers, at the end of the branch:</strong>
+<ul>
+<li>Caldril.Compiler.Tests 2323/2323, RMOD fragments 360/360, Index 58/58;</li>
+<li>Caldril.TypeScript.Frontend.Tests 1078/1078: the base's 1068, and the 10 new ones;</li>
+<li>vm.test 8/8, portable tests 170/170 under WASM, wasm.test 42/42, examples 20/20, hosting 14/14;</li>
+<li>native = WASM on 390 kept modules, the base's 388 and the 2 new tests that run programs.
+Eight of them reference the runtime library and are kept with it: <code>MathAndNumberMatchRecordedOutput</code>, <code>MathIsTheVmsMath</code>, <code>NumberAndTheGlobalFunctions</code>, <code>SpreadSplicesArraysAndCopiesWhenReached</code>, <code>AccessorsReadAndWriteThroughTheirSlots</code>, the corpus's <code>word-count</code>, and the 2 new ones;</li>
+<li>the corpus passes 1 of 30 before and after.
+<code>known-failures.txt</code> is unchanged when re-recorded: no program's first cause was a moved helper.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="93VM4GAZXR" data-kind="section">
+<h2>12. For the owner</h2>
+<p>Nothing here blocks: the record is settled under the standing rule.
+Three choices are recorded as made, and can be revisited:</p>
+<ol>
+<li><strong>The module's identity is <code>Caldril.TypeScript.Runtime</code>,</strong> the name the notes already use for it.</li>
+<li><strong>No specifier names the runtime library.</strong>
+Its exports are the compiler's implementation of the profile's library, so a program reaches them only through the members the profile declares.
+Exposing them would put a second spelling of <code>Math.round</code> into the language.</li>
+<li><strong>The next string slice needs a way for the library to reach the VM's string primitives</strong> (section 6, item 2).
+The proposal: through Std's existing functions where Std has them.
+Where it has none, through new methods on the <code>String</code> intrinsic interface (14, item 35), each with its own record.
+No library-only declaration file, which would be a hidden surface.</li>
+</ol>
+</section>
+<section id="EQEKNPP56H" data-kind="section">
+<h2>13. Edits outside this stream's own files</h2>
+<p>The stream's own files are the new ones: <code>Library/*</code>, <code>RuntimeModule.cs</code>, <code>RuntimeLibrary.Math.cs</code>, <code>Lowerer.RuntimeModule.cs</code>, <code>RuntimeLibraryProjectTests.cs</code>, this note and the record.
+The other wave 8 streams' files edited minimally:</p>
+<ul>
+<li><code>Lowering/Lowerer.Library.cs</code>: one line (<code>Module = RuntimeLibraryModule</code> in the library's initializer) and one <code>catch</code> in <code>Helper</code> (5 lines);</li>
+<li><code>Caldril.TypeScript.Runtime/RuntimeLibrary.Numbers.cs</code>: the moved bodies deleted, and the file's header comment (4 lines).</li>
+</ul>
+<p><code>Lowering/Lowerer.Exports.cs</code> has one change: the export refusal's text now says that <code>Map</code>, <code>Set</code> and <code>Error</code> are each project's own "until they are classes of the runtime library's module", since the module now exists.
+Its tests match the unchanged first half.</p>
+<p>Other shared files: <code>TypeScriptCompiler.cs</code>, <code>Projects/RillModules.cs</code>, caldril-compile (<code>CompileToolApplication.cs</code>, <code>CompileToolToolchainPaths.cs</code>), the package build (<code>eng/build-linux.sh</code>, <code>eng/build-windows.ps1</code>, <code>scripts/registry.json</code>), the test toolchain (<code>Toolchain.cs</code>, <code>TypeScriptProjects.cs</code>, <code>ProgramCorpusTests.cs</code>, <code>Backend/StringTests.cs</code>, the test csproj), the profile (sections 6 and 8.1) and CMP-SOURCE-005.</p>
+</section>
+<section id="46T6X7JP0Q" data-kind="section">
+<h2>14. The string slice (wave 9)</h2>
+<p>Branch <code>ts-phase3-w9-runtime-strings</code>, on <code>ts-phase3</code> at <code>4e86ba32</code>.
+Date: 2026-11-27.
+The owner decided how the string helpers reach the VM's string primitives (14, item 67; section 12, choice 3): through Std's existing functions where Std has them, and otherwise through new methods on the <code>String</code> intrinsic interface, each with its own record, with no library-only declaration file.</p>
+<section id="2PAZKDXPJ5" data-kind="section">
+<h3>14.1 How the library reaches the primitives</h3>
+<ul>
+<li><code>Std.Utf8.decodeNext</code> returns a <code>DecodeResult</code> class whose <code>ok</code>, <code>cp</code> and <code>next</code> fields TypeScript can read.
+Scalar decoding uses it.
+If it reports invalid input, the VM's validating advance supplies the profile's hard trap.
+Case conversion sends bounded runs of ASCII letters to <code>Std.SourceString.toUpperCase</code> and <code>toLowerCase</code>, which accept ASCII.
+Other bytes pass through intact.
+Std's general source-position operations count UTF-16 units, and <code>Utf8.encode</code> and <code>decode</code> require the unrepresentable <code>u8[]</code> carrier.</li>
+<li><strong>A TypeScript string has the prelude's <code>String</code> methods</strong> under their own names, but <code>length()</code> and <code>slice(start, length)</code>, whose names the profile's own members take (profile section 6).
+They are declared in <code>lib.profile.d.ts</code> for every program, so the library uses nothing a program cannot.
+Each call is its intrinsic, inline (<code>Lowering/Lowerer.StringMethods.cs</code>), and an offset is Caldril's <code>i32</code>, checked at the call (<code>IntegerOverflow</code> for one that is not).</li>
+<li><strong>Three methods are new</strong>, each with its record:</li>
+</ul>
+<table>
+<thead>
+<tr><th>Method</th><th>Is</th><th>Record</th></tr>
+</thead>
+<tbody>
+<tr><td><code>byte_length()</code></td><td><code>@string_byte_length</code> (45) as a method</td><td>—</td></tr>
+<tr><td><code>byte_at(index)</code></td><td><code>@string_byte_at</code> (46) as a method</td><td>—</td></tr>
+<tr><td><code>cut(fromByte, toByte)</code></td><td>new: <code>@string_cut</code>, <code>IntrinsicId.StringCut</code> (179); the bytes between two code-point boundaries, refusing any other offset</td><td>—</td></tr>
+</tbody>
+</table>
+<p>The rest were there: <code>code_points</code>, <code>advance</code>, <code>index_of</code>, <code>starts_with_at</code> and <code>concat</code>.
+<code>cut</code> is what makes the view safe: Caldril's <code>slice</code> copies any byte range, and given to every program it would let any program make a string that is not UTF-8.
+With <code>cut</code>, no method of the view can, so the profile's promise that a TypeScript string is always well formed stays true.
+Of the reserved identities 179 to 184, only 179 is used.</p>
+</section>
+<section id="H6YWKCGRYF" data-kind="section">
+<h3>14.2 What moved</h3>
+<p><code>Library/string.ts</code> supplies 21 exports.
+The compiler keeps the original C# entry points.</p>
+<table>
+<thead>
+<tr><th>Member</th><th>IR helper (C# method, unchanged)</th><th>Export of <code>string.ts</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>s.length</code></td><td><code>StringLength</code></td><td><code>length</code></td></tr>
+<tr><td><code>s.charAt(p)</code></td><td><code>CharAt</code></td><td><code>charAt</code></td></tr>
+<tr><td><code>s.at(i)</code> (<code>""</code> outside; the absent form below)</td><td><code>At</code>, <code>StringAtOrAbsent</code></td><td><code>atOrEmpty</code>, <code>atOrAbsent</code></td></tr>
+<tr><td><code>s.codePointAt(p)</code></td><td><code>CodePointAt</code>, <code>StringCodePointAtOrAbsent</code></td><td><code>codePointAt</code></td></tr>
+<tr><td><code>s.toUpperCase</code>, <code>s.toLowerCase</code></td><td><code>ToUpperCase</code>, <code>ToLowerCase</code></td><td><code>changeCase</code></td></tr>
+<tr><td><code>s.slice</code>, <code>s.substring</code></td><td><code>Slice</code>, <code>Substring</code></td><td><code>slice</code>, <code>substring</code></td></tr>
+<tr><td><code>s.indexOf</code>, <code>s.lastIndexOf</code>, <code>s.includes</code></td><td><code>IndexOf</code>, <code>LastIndexOf</code>, <code>Includes</code></td><td><code>indexOf</code>, <code>lastIndexOf</code>, <code>includes</code></td></tr>
+<tr><td><code>s.startsWith</code>, <code>s.endsWith</code></td><td><code>StartsWith</code>, <code>EndsWith</code></td><td><code>startsWith</code>, <code>endsWith</code></td></tr>
+<tr><td><code>s.padStart</code>, <code>s.padEnd</code></td><td><code>PadStart</code>, <code>PadEnd</code> (a helper that checks, then calls)</td><td><code>pad</code></td></tr>
+<tr><td><code>s.repeat(n)</code></td><td><code>Repeat</code> (a helper that checks, then calls)</td><td><code>repeat</code></td></tr>
+<tr><td><code>s.trim</code>, <code>s.trimStart</code>, <code>s.trimEnd</code></td><td><code>Trim</code>, <code>TrimStart</code>, <code>TrimEnd</code></td><td><code>trimSides</code></td></tr>
+<tr><td><code>s.split(sep, limit)</code></td><td><code>Split</code>, <code>SplitOptional</code></td><td><code>split</code></td></tr>
+<tr><td><code>s.replace</code>, <code>s.replaceAll</code></td><td><code>Replace</code> (a helper that checks, then calls)</td><td><code>replace</code></td></tr>
+<tr><td><code>s[i]</code></td><td><code>StringIndex</code></td><td><code>indexed</code></td></tr>
+<tr><td><code>for (const c of s)</code>'s step</td><td><code>CodePointStringAt</code></td><td><code>codePointStringAt</code></td></tr>
+<tr><td>parseFloat's and parseInt's leading white space</td><td><code>SkipWhitespace</code> (<code>Numbers.cs</code>)</td><td><code>skipWhitespace</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Kept:</strong> every C# method's name and signature, so lowering and the IR helpers that call them compile unchanged (the generic-arrays stream may call them from <code>join</code>).
+Each is now the call of its export, or a small helper of the program that calls it.</li>
+<li><strong>Deleted:</strong> the IR bodies of the helpers above and their private builders <code>Advance</code>, <code>DecodeAt</code>, <code>IsWhitespace</code>, <code>IsAsciiWhitespace</code> and <code>Width</code>.</li>
+<li><strong>The library joins its own strings.</strong>
+<code>replace</code> builds its result with a halving join of its own (<code>joined</code>), not <code>Array.join</code>: the library is compiled without itself, and a <code>join</code> that called a moved string helper would be refused inside it.
+It also concatenates no separator, so it copies less than <code>Array.join("")</code> did.</li>
+</ul>
+</section>
+<section id="7Q1BCCZ0QR" data-kind="section">
+<h3>14.3 What stays IR, and why (section 6)</h3>
+<table>
+<thead>
+<tr><th>Helper</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>The checks of <code>repeat</code>, <code>padStart</code>, <code>padEnd</code>, <code>replace</code> and <code>replaceAll</code></td><td>They throw an error the program catches: an object of the program's own <code>RangeError</code> class. An error the library's project threw would be its own, which a program's <code>catch</code> does not catch (27-modules.html 16.7). Each is a helper of the program that makes the check, in the order the member makes it, and calls the export only with input that cannot fail.</td></tr>
+<tr><td><code>String.fromCodePoint</code>, <code>String.fromCodePoints</code></td><td>These construct text from numbers. The existing encoder needs <code>u8[]</code>, which the profile cannot represent. Scalar encoding has no string receiver. The variadic form calls the encoder in argument order so the first invalid value throws the caller's <code>RangeError</code>.</td></tr>
+<tr><td>A split separator in a wider union</td><td>The caller narrows the union before passing a nullable string. The export handles absence and limits.</td></tr>
+<tr><td>The nullable <code>codePointAt</code> result</td><td>RMOD spells both a nullable number box and a nullable boolean box as <code>Object?</code>. Returning f64 with -1 for absence lets the compiler verify the import exactly. A thin caller wrapper supplies the nullable result.</td></tr>
+<tr><td>The UTF-8 checks and the lossy decode (<code>Text.cs</code>)</td><td>Their input may be ill-formed, which a TypeScript string never is, and the lossy decode copies runs with the unchecked byte slice. No TypeScript source reaches them yet.</td></tr>
+<tr><td><code>parseFloat</code>, <code>parseInt</code>, <code>NumberToText</code></td><td>Section 6: <code>ParseDecimal</code> and intrinsic 145. They now call <code>skipWhitespace</code> and, for <code>Number(s)</code>, <code>trimSides</code>.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="H6NQ600VG1" data-kind="section">
+<h3>14.4 Quota accounting</h3>
+<p>The quota fixture resolves each manifest and constructs its child budget before it starts any child.
+It checks the first reservation of 64 bytes and then the total of 64 bytes plus 1 MiB while both reservations are live.
+VM-CAP-008(1) defines the stated amount and (3) requires reservation before creation.
+After both children join, (4) accounts for the starved child's <code>BudgetExhausted</code>, the sibling's three result bytes and the release of unused quota.
+The same assertions run with driven and threaded children on native.</p>
+</section>
+<section id="EP95GCB71N" data-kind="section">
+<h3>14.5 Performance</h3>
+<p><a href="data/34-string-benchmark.py">The paired benchmark</a> takes two caldril-compile executables (each with its own toolchain's <code>std/</code> beside it) and one release <code>caldril-run</code>.
+It compiles the same sources on each side, warms both, alternates execution order and reports median process user CPU seconds.
+The checksum on every run must match Node.
+Both texts use BMP characters so Node and Caldril agree on all positions, including widths after padding.
+The string tests also cover supplementary characters.</p>
+<p>Base <code>4e86ba32</code> versus this branch, using the rebuilt release VM and seven timed runs per executable after one warm-up.
+The last column counts VM instructions in one additional loop iteration (the difference between two iterations and one on <code>caldril-trace</code>).</p>
+<table>
+<thead>
+<tr><th>Member</th><th>Text</th><th align="right">Base CPU s</th><th align="right">Branch CPU s</th><th align="right">Change</th><th align="right">Instructions, base → branch</th></tr>
+</thead>
+<tbody>
+<tr><td><code>indexOf</code></td><td>ASCII</td><td align="right">0.2408</td><td align="right">0.2222</td><td align="right">-7.7%</td><td align="right">122 → 106</td></tr>
+<tr><td><code>indexOf</code></td><td>wide</td><td align="right">0.2533</td><td align="right">0.2309</td><td align="right">-8.9%</td><td align="right">122 → 106</td></tr>
+<tr><td><code>slice</code></td><td>ASCII</td><td align="right">0.2810</td><td align="right">0.3089</td><td align="right">+9.9%</td><td align="right">182 → 178</td></tr>
+<tr><td><code>slice</code></td><td>wide</td><td align="right">0.2593</td><td align="right">0.2056</td><td align="right">-20.7%</td><td align="right">182 → 178</td></tr>
+<tr><td><code>split</code></td><td>ASCII</td><td align="right">0.1668</td><td align="right">0.1775</td><td align="right">+6.4%</td><td align="right">4,615 → 4,499</td></tr>
+<tr><td><code>split</code></td><td>wide</td><td align="right">0.1660</td><td align="right">0.1585</td><td align="right">-4.5%</td><td align="right">4,615 → 4,499</td></tr>
+<tr><td><code>replaceAll</code></td><td>ASCII</td><td align="right">1.1127</td><td align="right">1.2332</td><td align="right">+10.8%</td><td align="right">14,811 → 12,959</td></tr>
+<tr><td><code>replaceAll</code></td><td>wide</td><td align="right">0.9239</td><td align="right">0.7335</td><td align="right">-20.6%</td><td align="right">14,811 → 12,959</td></tr>
+<tr><td><code>padStart</code></td><td>ASCII</td><td align="right">0.2156</td><td align="right">0.1738</td><td align="right">-19.4%</td><td align="right">437 → 422</td></tr>
+<tr><td><code>padStart</code></td><td>wide</td><td align="right">0.2156</td><td align="right">0.2094</td><td align="right">-2.9%</td><td align="right">437 → 422</td></tr>
+<tr><td><code>trim</code></td><td>ASCII</td><td align="right">0.3278</td><td align="right">0.2747</td><td align="right">-16.2%</td><td align="right">330 → 337</td></tr>
+<tr><td><code>trim</code></td><td>wide</td><td align="right">0.8205</td><td align="right">0.6572</td><td align="right">-19.9%</td><td align="right">848 → 568</td></tr>
+</tbody>
+</table>
+<p>An initial wide-text <code>trim</code> decoded every candidate into a Std <code>DecodeResult</code> object.
+That cost 0.9076 s versus 0.5006 s on the base (+81.3%).
+The final trim walks to a validated boundary and checks the scalar against the profile’s UTF-8 whitespace table.
+The measured iteration fell from 848 instructions on the base to 568.
+The search in <code>indexOf</code> also reuses the byte length when clamping the start position.</p>
+<p>ASCII <code>replaceAll</code> was the only result over the 10% threshold (+10.8%).
+A repeat with both executables pinned to the same CPU, 13 timed runs each, took 1.2297 s on the base and 1.0634 s on the branch (−13.5%).
+The same workload executes 1,852 fewer instructions per iteration because the join skips empty separators.
+The sign change shows that the first timing depends on run conditions.
+If copying remains a bottleneck on larger replacements, a size-checked bulk concatenation could copy each piece once instead of once per level of the balanced join.</p>
+</section>
+<section id="ETCYFRY4YQ" data-kind="section">
+<h3>14.6 Evidence</h3>
+<ul>
+<li>New: <code>StringMethodTests</code> (the view equals the prelude's <code>String</code>; every method over ASCII and wider text; the refusals as <code>InvalidString</code>; <code>IntegerOverflow</code> for an offset that is not an <code>i32</code>; no helper and no runtime library for these calls; a method read as a value refused; <code>length</code> and <code>slice</code> stay the profile's), <code>StringMethodClauseConformanceTests</code> (Caldril: <code>byte_length</code>, <code>byte_at</code>, <code>cut</code>), <code>code_point_tests.cpp</code>'s <code>cut</code> cases and the verifier's refusal of the unassigned identities 173 to 178.</li>
+<li>Changed: <code>RuntimeLibraryProjectTests</code> calls every export of <code>string.ts</code> at the signature the compiler calls it with; <code>IntrinsicCatalogTests</code> and <code>IntrinsicLifecycleTests</code> know 179 and the unassigned range; <code>TypeCheckingSignatureTests</code> lists <code>String</code>'s ten methods.</li>
+<li>Compiler expectations changed for the public prelude entry, the ten-method interface and the additional export scope.
+The IR deduplication test now exercises <code>FromCodePoints</code> and checks that <code>Slice</code> requires the runtime module.
+Program output expectations were preserved.</li>
+<li>All 37 public IR entry-point signatures in <code>Strings</code>, <code>Replace</code>, <code>Absent</code>, <code>Numbers</code> and <code>Text</code> match the wave-8 base.</li>
+<li>Two independent caldril-compile builds produced identical 47,286-byte modules (base 6,472 bytes).
+The SHA-256 of the serialized file was <code>792dfe8728532d8c9347f915e97f516e4c9a974d8a4a135f01ba8f6f80a03a74</code>.</li>
+<li>Compiler build passed with zero warnings and errors.
+Caldril.TypeScript.Frontend.Tests passed 1,194/1,194 with the release VM and 1,194/1,194 with the debug VM.
+The first debug run under load hit the existing 10-second timeout in three stress tests.
+The complete rerun with <code>DOTNET_PROCESSOR_COUNT=1</code> passed in 3 min 12 s with the same timeouts.
+Caldril.Compiler.Tests passed 2,333/2,333, RMOD fragments 361/361 and Index 58/58.
+Recording the 30-program corpus reproduced the wave-8 failure list byte for byte, with 10/30 passing.</li>
+<li>Native and WASM stdout matched byte for byte on all 496 kept modules, with matching exits including 111 nonzero exits.
+Native vm.test passed 8/8, Emscripten's portable suite 176/176 and wasm.test 42/42.
+The quota case passed 100 consecutive native runs of 38 assertions each.</li>
+</ul>
+</section>
+</section>
+<section id="KQGY2H3XZ7" data-kind="section">
+<h2>15. Shared runtime classes (wave 10)</h2>
+<p><code>Library/errors.ts</code> defines <code>Error</code>, <code>RangeError</code> and <code>TypeError</code>.
+Their constructors initialize <code>message</code> and <code>name</code>.
+Virtual <code>toString()</code> joins the two with <code>": "</code> when both are nonempty, and returns the other field when either is empty.
+A subclass in another project uses the same fields and dispatch slots.
+The library lists structural views of the three public members, including the single-method view <code>{ toString(): string }</code> and the single-field view <code>{ message: string }</code>.</p>
+<p>The runtime module exports one error code, <code>Caldril.TypeScript.Runtime.Error</code>, with its non-null <code>Error</code> class as the payload type.
+A producer imports it for a throw and a caller imports it for a catch.
+Both name the same definition even when compiled separately.
+A caught subclass can be narrowed against its declaring library.
+A linked project that still defines its own TypeScript Error code gets a diagnostic asking for a rebuild.
+The internal <code>ThrownObject</code> carrier also belongs to the runtime module, so a catch can unwrap the original object across a project boundary.</p>
+<p><code>Library/collections.ts</code> defines the <code>Map&lt;K, V&gt;</code>, <code>Set&lt;K&gt;</code> and <code>TableEntry&lt;K, V&gt;</code> type templates.
+The compiler instantiates these exports using the same RMOD mechanism as a generic class from another TypeScript project.
+The IR helpers still implement lookup, resizing and live iteration.
+They operate on these shared fields, so updates made in a library are visible to its caller.
+Equal keys share an entry, including NaNs and the two signed zeros.
+Replacing a value preserves the first key and its position.
+Deleting and reinserting appends a new entry.</p>
+<p>The emitter checks the runtime field names, order, storage kinds and types against the linked contract before writing code that addresses them.
+A class use pins the same digest as a function use.
+The library itself builds against no other module.
+The existing class, type-template, dispatch and error-code records carry the required identities across modules.
+The imported-base rules and their limits are in <a href="27-modules.html#PVQKHVYX1Z">note 27, section 16</a>.</p>
+<p>Two independent caldril-compile processes compiled the project against the packaged Std and produced identical 57,907-byte RMOD files.
+Their SHA-256 was <code>e84c438c04c94bef84e7d1d9dedf40458b5bceb8b3fae0888d6c3ebf253362ba</code>.
+<code>RuntimeLibraryProjectTests</code> also compares two in-process builds to the module used by the frontend tests and checks that a provider with reordered table-entry fields is refused.</p>
+<p>The native and WASM VMs produced byte-identical stdout and stderr and the same exit status for all 576 executable frontend fixtures, including 120 nonzero exits.
+The six new runnable multi-project examples also matched Node on their shared semantics.
+The ordered Map retains the sign of the first inserted zero key, so the profile prints <code>-0</code> where Node prints <code>0</code>. The corpus passed 25 of 30 before and after.
+Its one changed failure message names the shared Error code when the mini-interpreter reads a missing dictionary key.</p>
+</section>
+<section id="G1AYZH7P8M" data-kind="section">
+<h2>16. The number slice (wave 14)</h2>
+<p>Branch <code>ts-phase3-w14-fable-numbers</code>, on <code>ts-phase3</code> at <code>581e87a7</code>.
+Date: 2026-11-28.
+A number's text in fixed, exponential and precision notation and in a radix, and the numbers a text spells, are now <code>Library/number.ts</code>.
+Their IR helpers are deleted.
+Every result is the IR helpers' bit for bit: section 16.4's differential holds the library to what they printed.</p>
+<section id="13MBDRJJ2B" data-kind="section">
+<h3>16.1 How the library reaches the primitives</h3>
+<p>Two things here are the VM's. Everything else is arithmetic and the <code>String</code> methods.</p>
+<table>
+<thead>
+<tr><th>Primitive</th><th>How <code>number.ts</code> reaches it</th></tr>
+</thead>
+<tbody>
+<tr><td>The binary64 value nearest a decimal text, correctly rounded on every host (<code>@string_parse_f64</code>, behind the backend's <code>IrExpression.ParseDecimal</code>)</td><td><code>text.parse_f64_or_nan()</code>, a new method of the <code>String</code> intrinsic interface: intrinsic 195, <code>IntrinsicId.StringParseF64OrNan</code></td></tr>
+<tr><td>A number's shortest text (intrinsic 145)</td><td><code>String(x)</code>, which is the IR helper <code>NumberToText</code> (section 16.3)</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Why a new method.</strong>
+Item 67 says the library reaches a VM primitive through a function Std has, and otherwise through a new method of an intrinsic interface with its own record.
+Std has <code>Parse.toF64</code>, but it returns a <code>result</code>, which TypeScript cannot use, and the intrinsic behind it takes a runtime type witness, which TypeScript cannot name.</li>
+<li><strong>It is the same parse</strong>, not a second one: the handler calls <code>parse_float.h</code> as <code>@string_parse_f64</code> does, and returns the value, or NaN where that parse fails.
+One call replaces the IR's two (the parse, then <code>@result_get_or</code> with NaN) and its witness.</li>
+<li><strong>Every program has it</strong>, as it has every <code>String</code> method: the library uses nothing a program cannot.
+It reads Caldril's notation, not the profile's, and <code>lib.profile.d.ts</code> and the profile (section 6) say so.</li>
+<li><strong>No raw bit access is needed.</strong>
+The decimal expansion scales the value by exact powers of two until it is an integer, with arithmetic alone, as the IR did.
+No <code>Number</code> intrinsic interface was added.
+Of the reserved identities 180 to 195, only 195 is used.</li>
+</ul>
+</section>
+<section id="3FFS29ZFVC" data-kind="section">
+<h3>16.2 What moved</h3>
+<p><code>number.ts</code> supplies 7 more exports.
+Every C# method keeps its name and signature.</p>
+<table>
+<thead>
+<tr><th>Member</th><th>C# method (unchanged)</th><th>Export of <code>number.ts</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>x.toFixed(d)</code>, <code>x.toExponential(d)</code>, <code>x.toPrecision(d)</code></td><td><code>FormatNumber(method, value, digits)</code> (a helper that checks, then calls)</td><td><code>toFixed</code>, <code>toExponential</code>, <code>toPrecision</code></td></tr>
+<tr><td><code>x.toString(radix)</code></td><td><code>RadixText(value, radix)</code> (a helper that checks, then calls)</td><td><code>radixText</code>, over <code>integerRadixText</code> (wave 11), now a function of the file</td></tr>
+<tr><td><code>parseFloat(s)</code>, <code>Number.parseFloat(s)</code></td><td><code>ParseFloat(text)</code>, <code>ParseDecimalText(text, false)</code></td><td><code>parseFloat</code></td></tr>
+<tr><td><code>Number(s)</code></td><td><code>ParseFloat(text, wholeString: true)</code>; <code>ParseDecimalText(text, true)</code>, whose text its caller has trimmed, so trimming again gives the same number</td><td><code>fromString</code></td></tr>
+<tr><td><code>parseInt(s, radix)</code>, <code>Number.parseInt</code></td><td><code>ParseInt(text, radix)</code> (a helper that calls, then checks)</td><td><code>parseInt</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Deleted:</strong> the IR bodies of <code>ParseDecimalText</code> and <code>ParseInt</code> and their builders <code>IsDigit</code> and <code>DigitValue</code> (<code>RuntimeLibrary.Numbers.cs</code>); the IR body of <code>FormatNumber</code>, and the branch of <code>RadixText</code> that returned the ordinary text (<code>RuntimeLibrary.DecimalFormat.cs</code>); the private binding <code>SkipWhitespace</code> (<code>RuntimeLibrary.Strings.cs</code>), since <code>number.ts</code> calls <code>skipWhitespace</code> of <code>string.ts</code> directly.
+<code>RuntimeLibrary.Numbers.cs</code> went from 258 lines to 118, and <code>RuntimeLibrary.DecimalFormat.cs</code> from 105 to 50.</li>
+<li><strong>The library converts for itself.</strong>
+<code>number.ts</code>'s <code>Number</code> conversion value (<code>numberConversion</code>, wave 13) calls <code>fromString</code> directly, where it wrote <code>Number(value)</code>: the library is compiled without itself, and <code>Number(text)</code> inside it is now refused, naming <code>fromString</code> of <code>number.ts</code> as the function to call (section 7).</li>
+<li><strong><code>parseInt</code> beyond 2^53.</strong>
+In a radix other than 10 the member fails with an error the program catches, from inside the digit loop.
+The export returns 0.5 for such a value, and the program's helper throws on it.
+No parse gives a fraction: every other result is an integer, NaN or an infinity.
+The export and the helper both say so.</li>
+</ul>
+</section>
+<section id="XDY0YVSG34" data-kind="section">
+<h3>16.3 What stays IR, and why (section 6)</h3>
+<table>
+<thead>
+<tr><th>Helper</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>The digit check of <code>toFixed</code>, <code>toExponential</code> and <code>toPrecision</code>; the two checks of <code>toString(radix)</code>; the failure of <code>parseInt</code> beyond 2^53</td><td>Each throws an error the program catches (a <code>RangeError</code>, or an <code>Error</code> for <code>parseInt</code>). The error classes are the runtime module's since wave 10, but the library's own project cannot throw one: it is compiled without the module, and lowering finds <code>Error</code> through the linked module, so <code>throw new RangeError(…)</code> in <code>number.ts</code> is refused (RILL0350, "'RangeError' is implemented by the TypeScript runtime library …, which this compilation does not link"; tried on this branch). Each check is a helper of the program, in the order the member makes it, calling the export only with input that cannot fail, as for the string members (section 14.3).</td></tr>
+<tr><td><code>NumberToText</code> (<code>NumberText.cs</code>): intrinsic 145 and the <code>-0</code> rule</td><td>Std's <code>SourceString.fromNumber</code> would give TypeScript intrinsic 145, so access is not the reason. It stays for two others. It is what <code>String(x)</code>, a template literal, <code>+</code>, <code>join</code> and <code>console.log</code> mean for a number, in the library's own files too: <code>number.ts</code> writes each limb's digits with <code>String(limb)</code>, and the library is compiled without itself, so as an export it would be refused there. And as an export it would make every program that prints a number reference and load the runtime module, and put two module calls (the library, then Std) on each conversion, for a helper of two instructions and one intrinsic.</td></tr>
+<tr><td><code>IrExpression.ParseDecimal</code> (the backend's node)</td><td>Not a runtime library helper. The runtime library no longer uses it; the backend tests do.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="VER3FSTC1Z" data-kind="section">
+<h3>16.4 The differential</h3>
+<p><code>compiler/tests/Caldril.TypeScript.Frontend.Tests/NumberText/differential.ts</code> is a program of the profile.
+It runs deterministic inputs through every member above and prints one line for each.
+<code>NumberText/expected.txt</code> is what it printed at the base, <code>581e87a7</code>, with the IR helpers, on the release VM.
+<code>NumberTextDifferentialTests</code> compiles the program with the compiler under test, runs it on the native VM and requires the same bytes, reporting the first line that differs.
+The module is kept for the WASM VM like every other.</p>
+<ul>
+<li><strong>The inputs</strong> come from one generator, Park-Miller's, whose product stays below 2^53 and so is exact, and from hand-written lists.
+Nothing reads a clock or a random source.
+<ul>
+<li>Number to text, 1,432 lines of <code>toFixed</code>, <code>toExponential</code> and <code>toPrecision</code>: rounding ties and near-ties; signed zeros; the largest and smallest values, subnormals included, with 0 and 100 digits; short decimals; random significands over the middle and the whole exponent range; every digit count each member refuses.</li>
+<li><code>toString(radix)</code>, 240 lines: integers to the largest values in every radix from 2 to 36, and each radix and fraction it refuses.</li>
+<li>Text to number, 1,363 lines of <code>parseFloat</code>, <code>Number(text)</code> and <code>parseInt</code>: white space, signs, <code>Infinity</code>, incomplete exponents, hundreds of digits, values at and beyond both ends of the range, ties of the decimal parse, radix prefixes, every radix argument, digits up to and past 2^53 in each radix, random literals and random characters.</li>
+<li>60 lines that read back what the library wrote.</li>
+</ul>
+</li>
+<li><strong>3,096 lines, 107,751 bytes</strong>, of which 138 are a <code>RangeError</code> and 49 the <code>parseInt</code> error.
+The release VM runs it in half a second and the debug VM, which the tests use, in about five.
+The test allows two minutes, for a loaded machine.</li>
+<li><strong>A larger run too.</strong>
+Before the program was cut to that size, a version three times as large (9,036 lines) was run at the base.
+The first transcription printed the same bytes on the release VM, and the final <code>number.ts</code> prints them on the release VM, the debug VM and the WASM VM.</li>
+<li><strong>The file is never re-recorded from the implementation under test.</strong>
+To add inputs, append them to the program, so the generator's earlier draws are unchanged, and check that every existing line is still printed before adding the new ones.
+The test's comment says so.</li>
+</ul>
+</section>
+<section id="P4HRRQ4DR4" data-kind="section">
+<h3>16.5 Performance</h3>
+<p><a href="data/34-number-benchmark.py">The paired benchmark</a> is section 14.5's, for numbers: two caldril-compile executables, each with its own <code>std/</code>, and one release <code>caldril-run</code>, the branch's, which runs both.
+It warms both, alternates the order and reports median user CPU seconds.
+Both sides must print the same checksum on every run.
+The last column is the VM instructions of one more loop iteration, counted with <code>caldril-trace</code>, which does not depend on the machine's load.</p>
+<p>Base <code>581e87a7</code> versus this branch, seven timed runs per executable after one warm-up, on a shared machine (load average 5 to 6).</p>
+<table>
+<thead>
+<tr><th>Member</th><th>Input</th><th align="right">Base CPU s</th><th align="right">Branch CPU s</th><th align="right">Change</th><th align="right">Instructions, base → branch</th></tr>
+</thead>
+<tbody>
+<tr><td><code>toFixed</code></td><td>short</td><td align="right">1.4824</td><td align="right">0.4018</td><td align="right">-72.9%</td><td align="right">11,248 → 1,987</td></tr>
+<tr><td><code>toFixed</code></td><td>long</td><td align="right">1.9610</td><td align="right">0.5330</td><td align="right">-72.8%</td><td align="right">10,922 → 2,034</td></tr>
+<tr><td><code>toPrecision</code></td><td>short</td><td align="right">2.0692</td><td align="right">0.4951</td><td align="right">-76.1%</td><td align="right">11,299 → 2,055</td></tr>
+<tr><td><code>toPrecision</code></td><td>long</td><td align="right">0.6592</td><td align="right">0.5800</td><td align="right">-12.0%</td><td align="right">2,023 → 1,557</td></tr>
+<tr><td><code>parseFloat</code></td><td>short</td><td align="right">1.1524</td><td align="right">0.9326</td><td align="right">-19.1%</td><td align="right">746 → 635</td></tr>
+<tr><td><code>parseFloat</code></td><td>long</td><td align="right">1.1324</td><td align="right">1.1310</td><td align="right">-0.1%</td><td align="right">1,583 → 1,358</td></tr>
+<tr><td><code>Number(text)</code></td><td>short</td><td align="right">1.2784</td><td align="right">0.8630</td><td align="right">-32.5%</td><td align="right">837 → 718</td></tr>
+<tr><td><code>Number(text)</code></td><td>long</td><td align="right">1.3206</td><td align="right">0.9206</td><td align="right">-30.3%</td><td align="right">1,603 → 1,334</td></tr>
+</tbody>
+</table>
+<p>"Short" is a value like <code>12345.67</code> with 2 fraction digits or 6 significant ones, and its text.
+"Long" is a full 53-bit significand with 20 fraction digits or 30 significant ones, and a text with white space, a sign, 17 digits, an exponent and a suffix.
+An iteration includes the generator and the checksum, about 100 instructions.
+An earlier run under a load average of 15 to 25 counted the same instructions and measured -11% to -76%; the times move with the load, the instructions do not.</p>
+<ul>
+<li><strong>The decimal expansion is faster by design, not by accident.</strong>
+A line-for-line transcription of the IR helper came first.
+It printed the same 9,036 lines, and on the rows above its formatting ran the same instructions to within 1% (<code>toFixed</code>: 11,248 at the base, 11,168 transcribed).
+On the 9,036-line run, which the longest expansions dominate, it took 25.3 s of CPU where the base took 20.6 s. The final <code>decimalText</code> takes 2.8 s there.
+It computes the same exact integers in fewer steps:
+<ul>
+<li>the limbs are multiplied by 2^29 or 5^12 at a time, where the helper multiplied by 2 or 5 once per binary place.
+A limb is below 10^7, so each product stays below 2^53 and exact;</li>
+<li>the least power of two that makes the value an integer is found by steps of 512 down to 1, where the helper doubled once per place;</li>
+<li>a limb's seven digits are cut from the text of the limb plus 10^7, with no padding call.
+The differential and the larger run print the same bytes for it.
+The longest expansion, <code>(5e-324).toFixed(100)</code>, takes 245,956 instructions where the helper took 3,020,867.</li>
+</ul>
+</li>
+<li><strong>The parses run fewer instructions too</strong>: one intrinsic instead of two and a witness, and a literal that is the whole text is not copied before it is parsed.</li>
+<li><strong>No member is slower</strong>, so there is no slowdown to explain in what is built.
+The transcription's 23% on the longest expansions was not investigated further, because the final form replaces the loops it was in.
+On the eight rows above the transcription measured between -18% and +8% in time with fewer instructions on every row, which is the machine's load.</li>
+<li><strong>Programs shrink.</strong>
+A one-line program that calls <code>toFixed</code>, <code>toPrecision</code>, <code>parseFloat</code>, <code>parseInt</code>, <code>Number(text)</code> and <code>toString(16)</code> is 6,044 bytes, where it carried 38,980 bytes of helpers.
+The library's module grows from 77,087 to 94,931 bytes, once per toolchain.</li>
+</ul>
+</section>
+<section id="APT11SA4RS" data-kind="section">
+<h3>16.6 Evidence</h3>
+<ul>
+<li><strong>New:</strong> <code>NumberTextDifferentialTests</code> (section 16.4); <code>StringMethodTests.ParseF64OrNanReadsRillsNotationAndGivesNaNOtherwise</code> (TypeScript); <code>StringMethodClauseConformanceTests.ParseF64OrNanIsTheF64ParseWithTheValueAsItsResult</code> (Caldril); <code>vm/tests/portable/string_parse_tests.cpp</code>, three cases, natively and under WASM.</li>
+<li><strong>Changed:</strong> <code>RuntimeLibraryProjectTests</code> calls every new export at the signature the compiler calls it with; <code>StringMethodTests</code> maps an <code>f64</code> result to a number; <code>IntrinsicCatalogTests</code>, <code>IntrinsicLifecycleTests</code> and <code>TypeCheckingSignatureTests</code> know 195, the unassigned range 180 to 194, 137 public intrinsics and <code>String</code>'s eleven methods; the verifier test checks the new range.
+No expected output of an existing test changed.</li>
+<li><strong>The 7 public C# entry points</strong> of <code>RuntimeLibrary.Numbers.cs</code>, <code>DecimalFormat.cs</code> and <code>NumberText.cs</code> have the signatures they had at the base.</li>
+<li><strong>Reproducible.</strong>
+Two independent caldril-compile processes and <code>package.build</code> produced the same 94,931-byte module.
+Its SHA-256 is <code>d75bb30d6373d87beecd3ad98917d6cf7f0a88b133bc661e0d45975c11dc69b6</code>.</li>
+<li><strong>Inside the library,</strong> <code>Number(text)</code> is refused with "'Number' is implemented by the runtime library itself (Caldril.TypeScript.Runtime's number.ts:fromString), which is compiled without itself: call 'fromString' of 'number.ts' directly", and <code>throw new RangeError(…)</code> with RILL0350 (section 16.3).
+Both were tried on a copy of the project.</li>
+<li><strong>Numbers, at the end of the branch.</strong>
+<code>vm.build</code>, <code>compiler.build</code> (0 warnings, 0 errors), <code>package.build</code>, then <code>wasm.build</code>:
+<ul>
+<li>Caldril.TypeScript.Frontend.Tests 1,481/1,481 with <code>RILL_TS_STD_DIR=bin/wasm/std</code>: the base's 1,479 and the 2 new ones.
+The corpus passes 90 of 90, as before;</li>
+<li>Caldril.Compiler.Tests 2,334/2,334 (the base's 2,333 and 1 new), RMOD fragments 362/362 (361 and 1 new), Index 58/58;</li>
+<li><code>vm.test</code> 8/8; the portable tests 180/180 natively and 180/180 under WASM (<code>wasm.build --test</code>; 177 and the 3 new); <code>wasm.test</code> 42/42.
+These three ran on the VM the branch ends with: no VM file changed after the commit that adds the intrinsic;</li>
+<li>native = WASM on all 694 kept modules, 305 of them kept with the modules they reference.
+The differential's module prints <code>expected.txt</code> on the WASM VM, byte for byte;</li>
+<li><code>conformance.generate</code> rewrote the strings chapter's table and the ledger for the new rule; <code>conformance.check</code>, <code>docs.check</code> and <code>ids.check</code> pass.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="81DX7V2XNN" data-kind="section">
+<h3>16.7 Edits outside this stream's own files</h3>
+<p>The stream's own files are <code>Caldril.TypeScript.Runtime/*</code>, the differential and its test, the benchmark, this section and the record.
+The new <code>String</code> method needed the files every intrinsic needs: <code>std/prelude.caldril</code>, <code>IntrinsicLifecycle.json</code>, <code>IntrinsicCatalog.cs</code>, the VM's <code>intrinsic_abi.h</code>, <code>parse_intrinsics.h</code> and <code>call_ops.h</code>, their tests, and the two spec chapters.
+It also needed two additions in files other wave 14 streams edit, both additive and small, because a TypeScript string has the prelude's <code>String</code> methods and <code>StringMethodTests</code> holds the view to the prelude:</p>
+<ul>
+<li><code>Lowering/Lowerer.StringMethods.cs</code>: one entry of the method table (3 lines);</li>
+<li><code>Library/lib.profile.d.ts</code>: the method's declaration and its comment (5 lines).</li>
+</ul>
+<p>No other lowering or checker file changed.</p>
+</section>
+</section>
+<section id="WDYX0XDE0Y" data-kind="section">
+<h2>17. Throwing from the runtime library (wave 15)</h2>
+<section id="3NHGXQCP4X" data-kind="section">
+<h3>17.1 One declaration at bootstrap and one identity at load</h3>
+<p>The provider compiles against Std and the Prelude in a single pass.
+Within that project, an import from <code>./errors.ts</code> and the corresponding global name resolve to the same class.
+For example, an imported <code>RangeError</code> is assignable to a variable typed with the global <code>Error</code>.
+The bootstrap binding uses the provider's exports in the current checker's global table.
+A local declaration that shadows an error name retains its lexical meaning.</p>
+<p>Lowering selects the local <code>errors.ts</code> layouts for the implicit <code>Error</code> payload and <code>ThrownObject</code> box in the provider.
+Consumers continue to import those identities and the <code>Caldril.TypeScript.Runtime.Error</code> code pinned to that provider.
+The ordinary throw, catch and rethrow paths therefore work on either side of the module boundary.
+An <code>Error</code> carries its message and travels as itself.
+A catch unwraps any other thrown class instance to the original object.
+The existing hard-trap path still bypasses TypeScript handlers (P-3 and P-4).</p>
+<p>At base <code>0df05318</code>, wave 10's provider defined <code>Error</code>, <code>RangeError</code> and <code>TypeError</code>.
+This slice adds the requested <code>SyntaxError</code> as an ordinary subclass with the same optional message and inherited formatting.
+Section 8.7 of the profile lists it.
+The module format, intrinsic catalogue, build order and digest checks suffice as they stand.</p>
+</section>
+<section id="MT8RFV7864" data-kind="section">
+<h3>17.2 Checks and bindings</h3>
+<table>
+<thead>
+<tr><th>Member</th><th>Where it can now throw</th></tr>
+</thead>
+<tbody>
+<tr><td><code>repeat</code></td><td><code>string.ts</code> truncates the count and maps NaN to zero. Negative counts and positive infinity fail even on an empty string. Zero or empty input returns before the code-point length limit is tested.</td></tr>
+<tr><td><code>padStart</code>, <code>padEnd</code></td><td>Both use <code>pad</code>. An empty fill or a target already reached needs no padding. Otherwise the truncated target must fit within 536,870,888 code points.</td></tr>
+<tr><td><code>replace</code>, <code>replaceAll</code></td><td><code>replace</code> checks a computed replacement for the four dollar directives before looking for a match. The compiler still diagnoses directives in a literal.</td></tr>
+<tr><td><code>String.fromCodePoint</code></td><td><code>checkedCodePoint</code> tests integrality and the Unicode range, then excludes the surrogate interval. The IR loop processes arguments in order and its encoder builds UTF-8 bytes using the byte array that TypeScript cannot name.</td></tr>
+<tr><td><code>toFixed</code>, <code>toExponential</code>, <code>toPrecision</code></td><td>Each export checks digits before formatting the number, including a nonfinite receiver. Precision starts at one. Fixed and exponential digits start at zero.</td></tr>
+<tr><td><code>toString(radix)</code></td><td><code>radixText</code> checks the radix first. Radix 10 and nonfinite receivers use ordinary number text. A finite noninteger in another radix throws the second range error.</td></tr>
+<tr><td><code>parseInt</code></td><td>The nondecimal digit loop throws <code>Error</code> before accumulating a digit that would exceed 2^53. The 0.5 sentinel and the caller's test are gone.</td></tr>
+<tr><td><code>Fail</code></td><td>The remaining IR array, 32-bit word and UTF-8 operations call <code>failRange</code> or <code>failType</code> in <code>errors.ts</code>. The throw site chooses the class explicitly.</td></tr>
+</tbody>
+</table>
+<p>The string and number bindings issue direct export calls.
+The caller no longer defines their checking functions or constructs an error on their behalf.
+The array operations retain their element types, callbacks and VM allocation or truncation operations.
+UTF-8 validation still inspects possibly ill-formed bytes at the input boundary.
+The word arithmetic helpers use <code>Word32</code> to normalize signed and unsigned arguments before computing <code>imul</code> and <code>clz32</code>.
+<code>NumberToText</code> serves every primitive number conversion, including in the library, for the reasons in section 16.3.</p>
+</section>
+<section id="QXG33RK6FZ" data-kind="section">
+<h3>17.3 Measurements</h3>
+<p><a href="data/34-library-throw-benchmark.ts">The benchmark program</a> makes twelve failing calls per cycle and sums their caught message lengths.
+Save it as <code>bench.ts</code> and run <code>caldril-compile compile --lang typescript bench.ts -o bench.rmod</code> with each debug caldril-compile and its own runtime module against the same Std.
+One release caldril-run ran both programs.
+After one warm-up, seven timed runs alternated toolchain order.
+Times include process startup and are median user CPU seconds on the shared machine.
+Both printed <code>648000</code>, as did the packaged program on WASM.</p>
+<table>
+<thead>
+<tr><th>12,000 caught throws</th><th align="right">Base <code>0df05318</code></th><th align="right">This slice</th></tr>
+</thead>
+<tbody>
+<tr><td>Program RMOD, bytes</td><td align="right">19,605</td><td align="right">10,642</td></tr>
+<tr><td>Shared runtime RMOD, bytes</td><td align="right">94,931</td><td align="right">103,286</td></tr>
+<tr><td>Compile program, seconds</td><td align="right">1.4077</td><td align="right">1.4168</td></tr>
+<tr><td>Run program, seconds</td><td align="right">0.1640</td><td align="right">0.1653</td></tr>
+<tr><td>VM instructions per cycle of twelve calls</td><td align="right">4,104</td><td align="right">4,079</td></tr>
+</tbody>
+</table>
+<p>The program loses 8,963 bytes (45.7%).
+The shared module gains 8,355 bytes once per toolchain.
+Instruction counts subtract the trace of one cycle from the trace of two.
+Two independent caldril-compile processes and the packaged toolchain produced the same 103,286 bytes against this Std, SHA-256 <code>6a943355cff7911a87b3632264bc0826683645a36defe29e1d93ba776277074b</code>.</p>
+</section>
+<section id="DKF8XJ8CF8" data-kind="section">
+<h3>17.4 Evidence</h3>
+<p>A caller that uses every checked string and number member imports nine shared functions and emits an empty error-code table.
+The source tests catch every moved check and inspect the object's class and exact message.</p>
+<p>The provider fixture mixes a global error annotation with an imported subclass, throws it through <code>unknown</code>, then throws a plain class instance through the same function.
+Both catches compare the original reference.
+A separately compiled parser throws its own <code>SyntaxError</code> subclass and calls <code>repeat</code> on bad input.
+Its caller catches both.
+Node agrees on the class, the user-supplied syntax error message and the type and message of an empty reduction.
+For a negative repeat count, the compiler preserves the original profile message <code>Invalid count value</code>.
+Node 24.22.3 includes the count in its text.</p>
+<p>The raw-IR fixtures previously used a message-only code called <code>program.Error</code> and prefixed the kind to the message.
+Those fixtures now import <code>Caldril.TypeScript.Runtime.Error</code> with its typed payload, so their uncaught diagnostic names that provider and their caught message excludes the kind.
+The UTF-8 decoder test still catches invalid input.
+The code-point and indexing tests still observe hard traps where the profile requires them.
+The IR helper interning test now links the scalar validator.
+All existing TypeScript source output expectations, including the 3,096-line number differential, retain their base text.</p>
+<p>The compiler build finished with zero warnings and errors.
+Caldril.TypeScript.Frontend.Tests passed 1,589/1,589 on each of the debug and release VMs, including 18 new cases.
+The recording run passed 121/121 corpus assertions.
+The same 113 of 120 programs pass on both sides, with the seven first causes reproduced byte for byte.
+An earlier full run on the debug VM hit the corpus's 60-second timeout on <code>big-decimal</code> under load.
+The final debug run passed with the same timeout.</p>
+<p>Caldril.Compiler.Tests passed 2,334/2,334, RMOD fragments 362/362 and Index 58/58.
+The native VM passed 8/8 suites, including 180/180 portable cases.
+The WASM build passed the same 180/180 portable cases, and the browser suite passed 42/42.
+Native and WASM produced byte-identical stdout and stderr and the same exit code for all 760 kept modules, including 122 nonzero exits.
+Of these modules, 368 ran with additional module references.</p>
+</section>
+</section>
+</article>

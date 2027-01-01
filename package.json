@@ -1,0 +1,13 @@
+{
+  "name": "caldril-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scripts for the Caldril browser bundle: build it, then serve it over HTTP.",
+  "type": "module",
+  "scripts": {
+    "build": "pwsh -NoProfile -File eng/build-wasm.ps1",
+    "build:compiler": "pwsh -NoProfile -File eng/build-wasm.ps1 -SkipRuntime",
+    "dev": "node eng/serve-wasm.mjs",
+    "start": "node eng/serve-wasm.mjs"
+  }
+}

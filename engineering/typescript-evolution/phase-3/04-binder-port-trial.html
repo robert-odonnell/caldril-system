@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the binder port trial</title>
+<article id="GXYNBBQF2D" data-kind="log">
+<h1>Phase 3: the binder port trial</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>A measured trial of porting the upstream TypeScript binder (microsoft/TypeScript at <code>502a981</code>, Go, <code>tsc/internal</code>) to C# on top of the RDPG parse tree.
+This is step 3 of the order of work in <a href="01-new-compiler.html">01</a> section 5: the AST adapter and the binder, checked against the upstream <code>.symbols</code> baselines.
+Date: 2026-11-26.</p>
+<section id="EJG5P7BGGS" data-kind="section">
+<h2>1. What was built</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Lines (non-blank, non-comment)</th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend/Ast/Kind.cs</code>, <code>NodeFlags.cs</code>, <code>ModifierFlags.cs</code>, <code>SymbolFlags.cs</code></td><td>557</td><td>Upstream enums, translated</td></tr>
+<tr><td><code>Ast/Node.cs</code>, <code>Ast/Symbol.cs</code></td><td>212</td><td>Node with the slots and accessors the binder reads; Symbol, SymbolTable</td></tr>
+<tr><td><code>Ast/Utilities.cs</code></td><td>414</td><td>58 predicates from <code>ast/utilities.go</code>, translated</td></tr>
+<tr><td><code>Ast/AstBuilder.cs</code></td><td>2,790</td><td><strong>Ours</strong>: RDPG tree to upstream-shaped AST</td></tr>
+<tr><td><code>Binding/Binder.cs</code></td><td>794</td><td><code>binder/binder.go</code>, translated</td></tr>
+<tr><td><code>Binding/NameResolver.cs</code></td><td>297</td><td><code>binder/nameresolver.go</code>, translated</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/THIRD-PARTY-NOTICES.md</code></td><td></td><td>Apache-2.0 text; NOTICE preamble</td></tr>
+<tr><td><code>tests/.../Binding/*</code></td><td>947</td><td>Comparison harness, unit tests, a dump tool</td></tr>
+</tbody>
+</table>
+<p>Every translated file starts with the attribution header (upstream paths, revision, the functions it derives from, "Modified: translated to C#").
+The harness reads upstream sources and baselines in place (<code>RILL_TS_UPSTREAM</code> overrides the path) and skips with a message when they are absent.
+Nothing from upstream is in the repository except the licence text and the NOTICE preamble.</p>
+</section>
+<section id="GF160MQ8H4" data-kind="section">
+<h2>2. Selection rule</h2>
+<p>From <code>tests/cases/{compiler,conformance}/**/*.ts</code> (12,834 files), in this order:</p>
+<ol>
+<li>not a <code>.d.ts</code>;</li>
+<li>every <code>// @</code> option is in a list that changes nothing the binder or the positions depend on (<code>target</code>, <code>strict</code>, <code>lib</code>, <code>module</code>, <code>noEmit</code>, ...).
+This excludes <code>@filename</code> (1,168), <code>@allowJs</code>/<code>@checkJs</code> (965), <code>@experimentalDecorators</code> (199), <code>@useDefineForClassFields</code>, <code>@isolatedModules</code>, <code>@moduleDetection</code> and the rest;</li>
+<li>no <code>/// &lt;reference&gt;</code>;</li>
+<li>the unit text, built as the upstream harness builds it (option lines dropped, <code>\n</code> joins), has no other line terminator;</li>
+<li>a <code>.symbols</code> baseline exists (the unsuffixed one, else the first variant).</li>
+</ol>
+<p>That leaves 9,198 eligible cases.
+The default sample is the first 400 by SHA-256 of the path.
+<code>RILL_TS_BINDER_SAMPLE=all</code> runs all of them, in about 7 seconds.</p>
+</section>
+<section id="V4DXA64Z5P" data-kind="section">
+<h2>3. Agreement</h2>
+<p>A baseline line is <em>attempted</em> when it names an identifier or literal declaration name that our binder or lexical name resolver can answer.
+Lines that need the checker are counted apart, not compared.</p>
+<table>
+<thead>
+<tr><th></th><th>Sample (400)</th><th>All eligible (9,198)</th></tr>
+</thead>
+<tbody>
+<tr><td>Cases compared</td><td>328</td><td>7,520</td></tr>
+<tr><td>Cases skipped</td><td>72</td><td>1,678</td></tr>
+<tr><td>Baseline lines in compared cases</td><td>9,144</td><td>280,140</td></tr>
+<tr><td><strong>Matched</strong></td><td><strong>7,796 (99.9% of attempted)</strong></td><td><strong>236,216 (99.8%)</strong></td></tr>
+<tr><td>of which declaration names</td><td>4,595</td><td>124,403</td></tr>
+<tr><td>of which lexical references</td><td>3,201</td><td>111,813</td></tr>
+<tr><td><strong>Mismatched</strong></td><td><strong>9</strong></td><td><strong>466</strong></td></tr>
+<tr><td>Not attempted (needs checker or lib)</td><td>1,339</td><td>43,458</td></tr>
+<tr><td>Extra (ours, no baseline line)</td><td>0</td><td>7</td></tr>
+</tbody>
+</table>
+<p>Mismatches, all eligible cases:</p>
+<table>
+<thead>
+<tr><th>Count</th><th>Category</th></tr>
+</thead>
+<tbody>
+<tr><td>417</td><td>The checker merges a script's global (<code>Array</code>, <code>String</code>, <code>Symbol</code>, ...) with the lib's declarations; our symbol has only the file's</td></tr>
+<tr><td>33</td><td>Declaration position differs. Mostly grammar divergences in error recovery: a modifier word followed by a line break (<code>static</code>, <code>public</code>, <code>const</code>, <code>accessor</code>) is a modifier in our grammar and a property name upstream. 5 are interface members the checker merges across declarations</td></tr>
+<tr><td>10</td><td>Display name of a string-named member (<code>C["a\a"]</code>: upstream prints the cooked value)</td></tr>
+<tr><td>5</td><td>Alignment: more baseline lines than identifiers at a position (unresolved names in error tests)</td></tr>
+<tr><td>1</td><td>An unresolved type parameter the checker reports as <code>Symbol(T)</code></td></tr>
+</tbody>
+</table>
+<p>Not attempted: non-identifier expressions (19,333: property access, <code>this</code>, <code>super</code>, module specifiers), member names (14,820), globals from the lib or undeclared names (8,628), binding-pattern property names (540), and small groups (export assignments, alias targets, <code>this</code> in type queries).</p>
+<p>Skipped cases: namespaces (1,109; <code>bindModuleDeclaration</code> is deferred), parse errors in our grammar (479; 449 of them also have an upstream TS1xxx syntax error, 27 have only checker errors upstream, 3 none), out of profile (decorators 20, <code>import =</code> 19, <code>with</code> 19, dynamic import 9), and adapter gaps (23, by rule).</p>
+</section>
+<section id="6HAVRNPQNJ" data-kind="section">
+<h2>4. Translation rate, time and rework</h2>
+<ul>
+<li><strong>Go translated:</strong> about 2,900 lines.
+<ul>
+<li><code>binder.go</code>: 48 of 166 functions, about 1,190 of 2,819 lines.
+The flow halves of <code>bind</code>, <code>bindContainer</code> and <code>bindChildren</code> were left out.</li>
+<li><code>nameresolver.go</code>: 10 of 13 functions, 439 of 509 lines.</li>
+<li><code>ast/</code>: 58 functions from <code>utilities.go</code> (511 lines), the kind and flag enums (672 lines), and parts of <code>symbol.go</code>.</li>
+</ul>
+</li>
+<li><strong>C# written:</strong> about 2,300 lines translated, 2,790 lines of adapter, and 950 lines of harness and tests.</li>
+<li><strong>Time:</strong> about 45 minutes of wall-clock agent time, from reading the sources to the second commit.
+<ul>
+<li>The binder and resolver translation was direct and needed no rework after the first build.</li>
+<li>The adapter took the most time.</li>
+</ul>
+</li>
+<li><strong>Rework:</strong>
+<ul>
+<li>The display-name rule (symbolToString) was rewritten once after the first run.
+That took the "display name differs" mismatches from 211 to 10.</li>
+<li>The adapter was fixed for:
+<ul>
+<li>comma expressions the parser inlines into <code>for</code> heads;</li>
+<li>general heritage clauses;</li>
+<li>type predicates;</li>
+<li><code>new.target</code>;</li>
+<li><code>var;</code>;</li>
+<li>malformed escapes and large numeric literals, which had crashed it.</li>
+</ul>
+</li>
+<li>The selection rule gained the <code>/// &lt;reference&gt;</code> exclusion after extra lines showed multi-file cases.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="0DYE0DT6Y7" data-kind="section">
+<h2>5. Adaptation problems between the RDPG tree and upstream's AST</h2>
+<ol>
+<li><strong>Wrapper and synthetic rules.</strong>
+<ul>
+<li>The tree has grammar rules with no upstream node (<code>Statement</code>, <code>Declaration</code>, <code>Atom</code>, <code>PrimaryType</code>, the <code>__syn_*</code> groups, and right-nested repetition groups).
+The adapter looks through all of them.</li>
+<li>The parser is not uniform about elision.
+<ul>
+<li>An <code>[ Expression ]</code> arrives either as the <code>Expression</code> node or inlined as its operands and commas, as in <code>for</code> heads.</li>
+<li>A one-operand <code>SingleExpression</code> arrives as its <code>Atom</code>.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Kinds the grammar does not separate.</strong>
+<ul>
+<li>Keyword types are <code>TypeReference</code>s (<code>number</code>).</li>
+<li>Constructors are methods named <code>constructor</code>.</li>
+<li>Shorthand properties, omitted elements and optional chains are shapes, not rules.</li>
+</ul>
+</li>
+<li><strong>Modifiers are spread over many rules.</strong>
+<ul>
+<li>Examples: <code>ModifiedDeclaration</code>, <code>DeclareDeclaration</code>, <code>AsyncFunctionDeclaration</code>, <code>AbstractClassDeclaration</code>, <code>const enum</code>, and <code>export</code>/<code>export default</code> wrapping a declaration.</li>
+<li>Upstream puts them on the declaration and starts the declaration at the first one.
+The adapter collects them and moves <code>Pos</code>.</li>
+</ul>
+</li>
+<li><strong>Positions.</strong>
+<ul>
+<li>Upstream's <code>Pos</code> is the full start (trivia included), and declaration positions depend on it.</li>
+<li>It can be computed exactly from the token stream (the end of the previous token).
+No mismatch traces to positions except the grammar divergences above.</li>
+</ul>
+</li>
+<li><strong>What the RDPG tree cannot supply.</strong>
+<ul>
+<li>Parser context flags (<code>YieldContext</code>, <code>AwaitContext</code>, <code>DisallowInContext</code>) and the error flags (<code>ThisNodeHasError</code>).
+The binder uses them for diagnostics and error propagation, so files with parse errors are skipped rather than bound.</li>
+<li>JSDoc (comments are trivia), so <code>HasJSDoc</code> and JSDoc-dependent binding are absent.
+JSDoc is not in the profile.</li>
+<li>Upstream's error-recovery shapes.
+Where the grammar recovers differently (a modifier before a line break), the binder sees a different tree.
+These are the 33 position mismatches.
+They are grammar questions for Phase 1, not adapter bugs.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="FE1FWFR7T1" data-kind="section">
+<h2>6. Deferred</h2>
+<ul>
+<li><strong>Control flow:</strong> flow nodes, labels, reachability, <code>HasImplicitReturn</code>, and the flow half of <code>bindChildren</code> and <code>bindContainer</code>.</li>
+<li><strong><code>referenceresolver.go</code>:</strong> not started.</li>
+<li><strong>Namespaces and ambient modules:</strong> <code>bindModuleDeclaration</code>, <code>declareModuleSymbol</code>, module instance state, and <code>bindNamespaceExportDeclaration</code>.</li>
+<li><strong>Strict-mode and contextual-identifier diagnostics.</strong></li>
+<li><strong>JavaScript, JSX and JSDoc binding:</strong> CommonJS, expando and <code>this</code> property assignments.</li>
+<li><strong>Name resolver callbacks:</strong> the checker callbacks in <code>nameresolver.go</code>, such as unused-symbol bookkeeping and use-before-declaration.</li>
+<li><strong>Adapter gaps, refused by rule:</strong>
+<ul>
+<li><code>for (let of x)</code>;</li>
+<li>an extends clause continuing after a call;</li>
+<li>a static block with modifiers;</li>
+<li><code>import()</code> types;</li>
+<li><code>infer X extends Y ? ...</code>;</li>
+<li>a private name in <code>typeof</code>;</li>
+<li>shorthand properties with non-identifier names.</li>
+</ul>
+</li>
+<li><strong>Harness approximations:</strong>
+<ul>
+<li>Symbol display is approximated: the accessible-chain rule, without aliases or name types.</li>
+<li>Aliases match any meaning, because imports cannot be resolved in one file.</li>
+</ul>
+</li>
+</ul>
+</section>
+</article>

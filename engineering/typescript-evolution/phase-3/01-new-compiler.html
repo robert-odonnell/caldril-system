@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: a new TypeScript compiler beside the old one</title>
+<article id="ZX3TVZKYWJ" data-kind="log">
+<h1>Phase 3: a new TypeScript compiler beside the old one</h1>
+<p>Owner's direction, 2026-11-26: build a brand-new compiler, a TypeScript frontend on the RDPG lexer and parser feeding a brand-new backend that produces RMOD.
+The old compiler stays as it is until later.
+This document is the brief for that compiler: what is reused, what is new, what it must produce, and the order of work.
+Draft for review; nothing is built yet.</p>
+<section id="NYFAEZX14R" data-kind="section">
+<h2>1. Shape</h2>
+<pre><code data-lang="text">TypeScript source
+      |
+RDPG lexer and parser  (Phase 1 grammar, unchanged)
+      |
+TypeScript frontend    reading layer -&gt; upstream-shaped AST -&gt; ported binder and checker
+      |                -&gt; profile and representability check -&gt; lowering
+      |
+New backend            executable type model -&gt; body IR -&gt; closures, async, generics
+      |                -&gt; bytecode -&gt; ModuleImage
+      |
+Caldril.Rmod.Assembler    (reused) serializer, bytecode assembler, module verifier
+      |
+RMOD v6  ------------------------------------------------&gt;  existing VM, native and WASM
+      ^
+      |  Std, prelude, libraries: read as compiled RMOD contracts</code></pre>
+<p>The old compiler is untouched: the Caldril frontend, the frozen legacy TypeScript frontend, the shared checker, MIR and the emitter.
+The <strong>contract between the two compilers is RMOD v6 and the VM</strong> (<code>CONTRACT-RMOD</code> and the VM chapters), and both are already specified.
+Nothing in the new compiler references <code>Caldril.Compiler.Syntax</code>, <code>Caldril.Compiler.Semantics</code>, <code>Caldril.Compiler.Mir</code> or <code>Caldril.Compiler.Emit</code>.</p>
+</section>
+<section id="GDE6QC0TK8" data-kind="section">
+<h2>2. Reused, not rewritten</h2>
+<table>
+<thead>
+<tr><th>Piece</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>RDPG runtime and source generator, and <code>compiler/grammar/TypeScript.ebnf</code></td><td>The parser and lexer. Phase 1 brought its decisions into agreement with the reference parser.</td></tr>
+<tr><td><code>Caldril.Rmod.Assembler</code> (about 16,000 lines)</td><td>The RMOD format in code: <code>ModuleImage</code>, serializer and writer, reader and decoder, <code>BytecodeAssembler</code> and opcode tables, <code>ModuleVerifier</code> and <code>BytecodeVerifier</code>, the contract model, <code>IntrinsicCatalog</code>. A second copy would have to stay bit-identical.</td></tr>
+<tr><td><code>Caldril.Compiler.Core</code>, where it is language-neutral</td><td>Ids, strings, spans, diagnostics. The new compiler gets its own type model (section 4), not Core's <code>TypeSystem</code>.</td></tr>
+<tr><td>Std, the prelude and the libraries, as compiled RMOD</td><td>The new compiler links against their contracts, as a separately compiled consumer. It never compiles Caldril.</td></tr>
+<tr><td>The VM, including the Phase 2 platform features</td><td>Capture cells (layout kind 4 and template kind 2) and relocating stores (header flag <code>0x0004</code>) are available to the new backend as RMOD features.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="3XTC7P824A" data-kind="section">
+<h2>3. What an RMOD producer has to produce</h2>
+<p>From the inventory of the old backend (<a href="02-old-backend-inventory.html">02</a>).
+Each row names where the old compiler does it, as a reference to read and not to call.</p>
+<table>
+<thead>
+<tr><th>Obligation</th><th>Old compiler reference</th></tr>
+</thead>
+<tbody>
+<tr><td>Module identity, imports, exports and the portable contract (types, callables, fields, tokens), with type identities and fingerprints</td><td><code>Emit/TypeIdentityBuilder.cs</code>, <code>Semantics/TypeChecking/SemanticContracts.cs</code>, <code>Semantics/ModuleTypeProjector.cs</code></td></tr>
+<tr><td>Runtime type metadata: storage kind per type, class and record layouts with reference maps, enums</td><td><code>ObjectModelAndLayout.cs</code> (<code>TypeLayoutBuilder</code>), <code>RecordRepresentation</code> sites</td></tr>
+<tr><td>Object model and dispatch: fields and slots, vtables, interface maps, conformance witnesses</td><td><code>ObjectModelAndLayout.cs:401-507</code></td></tr>
+<tr><td>Generics: templates, instantiation requests and roots, the generic ABI (packing, boxing, wide fields), runtime type-id patches</td><td><code>TemplateFacts</code>, <code>GenericCallAbiPlan</code>, <code>StorageAccessAbiPlan</code>; <code>Emit</code> template paths</td></tr>
+<tr><td>Function bodies: frames, registers, locals, try regions and handlers, debug spans, body patches and relocations, indirect-call evidence</td><td><code>Mir/</code>, <code>Emit/BodyEmitter.cs</code>; the <code>FunctionBodyImage</code> schema in the assembler</td></tr>
+<tr><td>Closures: environment layouts and capture fields; named function values</td><td><code>Closures</code> facts, <code>MirCompiler</code> closure paths</td></tr>
+<tr><td>Shared bindings: capture cells, generic cells, per-iteration copies, the relocating-stores flag</td><td><code>CMP-SHARED-BINDINGS</code> draft; <code>Cells</code> facts</td></tr>
+<tr><td>Async: task fields, worker functions, promotion, awaiting and joining</td><td><code>AsyncFunctionLoweringInfo</code>, <code>AsyncHirRewriter</code>, <code>MirCompiler</code> await paths</td></tr>
+<tr><td>Static constants: the once-per-isolate initialization protocol</td><td><code>ConstantInitializations</code></td></tr>
+<tr><td>Runtime operations through intrinsics, with exact ABI</td><td><code>RuntimeOperations</code>, <code>IntrinsicCatalog</code></td></tr>
+<tr><td>Custom sections: debug names, source exports, extension provenance</td><td><code>ModuleDebugNameCollector</code>, <code>EmitEnvironment.SourceExports</code></td></tr>
+</tbody>
+</table>
+<p>The old backend implements about 10 operations only the frozen TypeScript path needs, such as dictionaries, <code>typeof</code> values and <code>undefined</code> tests.
+The new backend implements the TypeScript semantics it needs from the profile, not from that list.</p>
+</section>
+<section id="QD48FQKS06" data-kind="section">
+<h2>4. The new compiler's parts</h2>
+<p>Proposed project names, open for decision (section 7):</p>
+<table>
+<thead>
+<tr><th>Part</th><th>Responsibility</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>TypeScript.Syntax</strong></td><td>RDPG grammar and lexer; a typed reading layer over the raw tree that keeps spans and tokens; building the upstream-shaped AST (parent pointers, node flags, the shape the ported binder expects)</td></tr>
+<tr><td><strong>TypeScript.Semantics</strong></td><td>Ported upstream binder and checker in C#: type construction, relations, inference, flow, diagnostics with upstream codes and wording. Every file carries an Apache-2.0 attribution header (upstream path, revision, symbols, "modified"); <code>NOTICE</code> and the licence text ship with the package.</td></tr>
+<tr><td><strong>TypeScript.Lowering</strong></td><td>The profile and representability check (refuse in source terms), then lowering to the backend: choosing carriers, structural views, cells for shared bindings, the number model (binary64)</td></tr>
+<tr><td><strong>Backend.Types</strong></td><td>Executable type model: storage kinds, layouts, object model and dispatch, generic ABI, closure and cell layouts. Language-neutral, called by a frontend while it lowers.</td></tr>
+<tr><td><strong>Backend.Ir</strong></td><td>The body IR: a resolved, typed tree with every operation decided, sized to what RMOD bytecode needs and nothing more ("not LLVM")</td></tr>
+<tr><td><strong>Backend.Lowering</strong></td><td>Closure conversion, async lowering, generic realisation, construction, then bytecode through <code>BytecodeAssembler</code> into a <code>ModuleImage</code></td></tr>
+<tr><td><strong>Backend.Links</strong></td><td>Reading referenced RMODs (Std, packages) into the type model, through the assembler's reader</td></tr>
+<tr><td><strong>Driver</strong></td><td>Entered through the existing tools' language selector (<code>caldril-compile --lang typescript</code>, project setting, <code>caldril-browser</code> API)</td></tr>
+</tbody>
+</table>
+<p>The backend does not know which frontend fed it, so a future Caldril frontend could target it.
+That is a later decision, not part of this phase.</p>
+</section>
+<section id="MABY5GAM5T" data-kind="section">
+<h2>5. Order of work: thin end to end first, then widen</h2>
+<ol>
+<li><strong>Walking skeleton.</strong>
+<ul>
+<li>TypeScript <code>console.log("hello")</code> through every part to an RMOD that loads, verifies and runs natively and in WASM.</li>
+<li>Links against Std as RMOD.</li>
+<li>No checker yet: a stub assigns the few types needed.</li>
+<li>Proves the pipeline, the links and the module image end to end.</li>
+</ul>
+</li>
+<li><strong>Vertical slices,</strong> each from source to execution with Node as the reference:
+<ul>
+<li>numbers and functions;</li>
+<li>classes and objects (layouts, dispatch);</li>
+<li>closures and shared bindings (cells);</li>
+<li>generics;</li>
+<li>unions and narrowing;</li>
+<li>async.</li>
+</ul>
+</li>
+<li><strong>The ported checker,</strong> in parallel with the slices:
+<ul>
+<li>reading layer and AST adapter;</li>
+<li>binder (against the 6,141 <code>.symbols</code> baselines);</li>
+<li>checker slice (construction, assignability, contextual generic inference, flow facts);</li>
+<li>then the rest of the core.</li>
+<li>The slices switch from the stub to the real checker as it arrives.
+The adopted 23-entry corpus is not a measure for the new compiler (owner, 2026-11-26).
+Acceptance comes from the witnesses, the probes and the upstream baselines (section 6).</li>
+</ul>
+</li>
+</ol>
+<p>Streams that can run at once:</p>
+<ul>
+<li><strong>after the skeleton:</strong> skeleton hardening, the reading layer and AST adapter, the binder port, the witness corpus with Node and <code>tsc</code> results, and the profile draft;</li>
+<li><strong>after that:</strong> one stream per vertical slice, and the checker port.</li>
+</ul>
+</section>
+<section id="JM1YYHV551" data-kind="section">
+<h2>6. Acceptance</h2>
+<ul>
+<li><strong>Behaviour:</strong> agrees with Node, natively and in WASM, on the witnesses, probes and Phase 2 capture probes.</li>
+<li><strong>Safety:</strong> every module passes the VM's loader and verifier.
+The VM, not the new compiler, is the safety boundary.</li>
+<li><strong>Types:</strong>
+<ul>
+<li>upstream conformance on the <code>.types</code> and <code>.symbols</code> baselines (informative);</li>
+<li>profile conformance per the brief's §5.1 (gating).</li>
+</ul>
+</li>
+<li><strong>The old compiler is untouched:</strong> its full test suites pass unchanged.</li>
+</ul>
+</section>
+<section id="WSWV0EFKSK" data-kind="section">
+<h2>7. Decisions for the owner</h2>
+<ol>
+<li>
+<p><strong>Tools (settled 2026-11-26).</strong>
+No new tool.
+The existing tools gain a language selector:</p>
+<ul>
+<li><code>caldril-compile</code> already has <code>--lang caldril|ts</code>; a new value, <code>--lang typescript</code>, selects the new compiler;</li>
+<li><code>--lang ts</code> and the <code>.ts</code> extension default stay on the frozen legacy TypeScript frontend until the new compiler is accepted;</li>
+<li>project files and <code>caldril-browser</code>'s exported API carry the same selector;</li>
+<li><code>caldril-index</code> is unchanged, because both frontends use the same RDPG grammar.</li>
+</ul>
+<p>The projects live in <code>caldril-system</code> beside the old ones.</p>
+</li>
+<li>
+<p><strong>The profile (brief §3.1).</strong>
+It sets the checker's scope and the representability rules.
+Wanted before slice 2 widens.</p>
+</li>
+<li>
+<p><strong>The brief's gates (settled 2026-11-26).</strong>
+The owner's decision is go: build.
+The §3.2 spike and the §3.4 decision gate are not run as separate steps.
+The walking skeleton and the vertical slices carry the evidence they asked for.</p>
+</li>
+<li>
+<p><strong>TypeScript library surface (settled 2026-11-26; the owner left the choice to us).</strong></p>
+<ul>
+<li>A TypeScript runtime library separate from Caldril's Std, which "really supports Caldril".</li>
+<li>Declarations: our own profile <code>.d.ts</code> set, derived from upstream <code>es5</code>/<code>es2015*</code> with attribution, utility types included as written.
+Only what the profile supports is declared, so unsupported members fail as ordinary type errors.</li>
+<li>Implementations: mostly TypeScript compiled by the new compiler.
+SameValueZero, stable sort and number formatting live here.
+The native and WebAssembly VMs must print identical numbers.</li>
+<li>Primitives (string storage, raw arrays, math, console) are bound through an intrinsic-style declaration to VM intrinsics or existing Std functions.
+That small, explicit list is the only seam.</li>
+<li>Std and its <code>source_*</code> modules stay as they are for the frozen frontend.</li>
+<li>Early slices use a tiny hand-written library until the compiler can build the real one.</li>
+<li>The first profile decision this raises: string representation (JavaScript strings are UTF-16).</li>
+</ul>
+</li>
+</ol>
+</section>
+</article>

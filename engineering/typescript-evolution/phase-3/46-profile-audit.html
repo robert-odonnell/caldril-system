@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the profile audit (wave 13)</title>
+<article id="64W8AFDKYJ" data-kind="log">
+<h1>Phase 3: the profile audit (wave 13)</h1>
+<p>History: the design note of wave 13. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>An audit of the TypeScript profile (<a href="03-profile.html">03-profile.html</a>) against the compiler that implements it (<code>Caldril.TypeScript.Frontend</code>, <code>Caldril.TypeScript.Runtime</code>), under the owner's rule of no hidden rules: every rule a program is subject to is written in the profile, and a diagnostic says exactly what triggered it and cites the right rule.</p>
+<section id="MDCWA7R2SA" data-kind="section">
+<h2>1. What was done</h2>
+<ul>
+<li><strong>Method.</strong>
+Every string a diagnostic is built from was read: about 700 message lines in <code>Lowering/</code> (the lowerer, the checker seam and the profile check), 181 in <code>Projects/</code>, 71 in <code>Ast/</code>, <code>Syntax/</code> and <code>Binding/</code>, and 54 in <code>Caldril.TypeScript.Runtime</code>.
+<code>Checking/</code> is the ported checker, whose diagnostics are TypeScript's own.
+168 of the lines cite the profile, a note or a record.
+Each cited place was opened.
+Each refusal was matched to a written rule, or to one written now.</li>
+<li><strong>Probes.</strong>
+About 170 small programs were compiled with the packaged toolchain (<code>caldril-compile compile --lang typescript</code>, then <code>caldril-run</code>), to check what the profile calls in, out or not yet.
+The findings below name the program where one decided the finding.</li>
+<li><strong>Limits kept.</strong>
+No compiler behaviour changed.
+The profile's text on indexing an ordinary object with a computed key (item 71) and on library functions as values (item 72) was left alone, and so were <code>Lowerer.Library.cs</code> and the keyed-access lowering.</li>
+</ul>
+<p>Counts: 30 diagnostic strings with a corrected citation, 1 stale reference in the profile itself, and 4 cited places that did not state the rule, now written; 60 rules written into the profile (17 beside the rules they belong to, 43 in the new section 12); 21 pieces of stale, contradictory, duplicated or wave-bound text fixed; 2 diagnostics reworded so that they no longer say what Node does; 9 disagreements reported and left as they are.</p>
+</section>
+<section id="G4XR4N83TP" data-kind="section">
+<h2>2. Citations</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What was wrong</th><th>Fix</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowerer.Shapes.Literals.cs</code>, accessors in object literals</td><td>Cited section 8 (modules). The rule is section 9, "Accessors"</td><td>Section 9</td></tr>
+<tr><td>Profile section 2, row 1, "accessors in object literals (section 8)"</td><td>The same wrong section</td><td>Section 9 in the integrated profile</td></tr>
+<tr><td><code>CheckerTypes.Shapes.cs</code>, the two spread refusals</td><td>"(03 section 4)": no document is named</td><td>"03-profile.html section 4"</td></tr>
+<tr><td><code>ProfileCheck.Surface.cs</code>, an enum declared twice</td><td>"(03 section 2)"</td><td>"03-profile.html section 2"</td></tr>
+<tr><td><code>ProfileCheck.Surface.cs</code>, <code>**</code> and negative zero in an enum member's value</td><td>"(03 section 5)": the rule itself is section 9, "Values"; section 5 holds its reason</td><td>"03-profile.html sections 5 and 9"</td></tr>
+<tr><td><code>Lowerer.Arrays.cs</code>, <code>flat</code> depth and the two <code>Array.from(map)</code> mapper refusals</td><td>"(section 6)": no document is named</td><td>"03-profile.html section 6, Arrays"</td></tr>
+<tr><td><code>Lowerer.CollectionKeys.cs</code>, a Caldril record or interface as a Map key</td><td>Cited sections 5 and 8.6. Section 5's "Equality" does not state it; section 6 ("Tasks and utility types", last item) does</td><td>"sections 6 and 8.6"</td></tr>
+<tr><td>Generic function values: 18 strings in <code>Lowerer.Generics.Values.cs</code> (11), <code>CheckerTypes.FunctionVariance.cs</code> (2), <code>CheckerTypes.Shapes.cs</code> (2), <code>Lowerer.Shapes.cs</code>, <code>Lowerer.NestedFunctions.cs</code>, <code>TsType.Shapes.cs</code></td><td>Cited section 3, whose table only points on. Each rule is in section 3.1</td><td>Section 3.1</td></tr>
+<tr><td><code>Lowerer.Collections.cs</code>, an iterator as a value</td><td>Cited section 5, "Collections", which does not state it. Section 10, "Iterators", does, and <code>Lowerer.Library.cs</code> already cites it for arrays</td><td>"section 10, Iterators"</td></tr>
+<tr><td><code>Lowerer.ClassMembers.cs</code>, an index signature in a class</td><td>Cited section 2. The rule is section 10, "Index signatures"</td><td>"section 10, Index signatures"</td></tr>
+<tr><td><code>ShapeRules.cs</code>, "R4"</td><td>The profile is meant to list R1 to R8. The profile did not state R4</td><td>Written: section 3, a new row</td></tr>
+<tr><td><code>CheckerTypes.Shapes.cs</code>, "R6"</td><td>R6 is named only in note 13</td><td>The id is written beside the rule, section 4</td></tr>
+<tr><td><code>AstBuilder.cs</code> and <code>Lowerer.Statements.cs</code>, <code>using</code></td><td>Cited section 2, which did not name <code>using</code></td><td>Written: section 2</td></tr>
+<tr><td><code>Lowerer.Printing.cs</code>, the two <code>console.log</code> refusals</td><td>Cited nothing, and no rule was written</td><td>Written: section 6; both now cite "section 6, console"</td></tr>
+<tr><td>Profile section 5, "NaN keys, proposed"</td><td>The decision is settled (note 14, item 59)</td><td>"proposed" removed</td></tr>
+<tr><td><code>Lowerer.Arrays.cs</code>, "a dictionary access with a non-string key (section 6)"</td><td>No document is named</td><td>03-profile.html section 6 (wave 14)</td></tr>
+<tr><td><code>Lowerer.Library.cs</code>, "flatMap with a mixture … (section 6)"</td><td>No document is named</td><td>03-profile.html section 6 (wave 14)</td></tr>
+</tbody>
+</table>
+<p>Every other citation was checked and stands: sections 2, 2.1, 3, 4, 5, 6, 7 (Q4, P-3), 8, 8.2, 8.3, 8.4, 8.7, 9, 10 and 11; note 14, item 57; R1, R3, R5 and R8; 27-modules.html, section 15; 34-runtime-library-in-typescript.html, section 7.</p>
+</section>
+<section id="ANKHS4WED6" data-kind="section">
+<h2>3. Refusals with no written rule</h2>
+<p>Written beside the rules they belong to:</p>
+<table>
+<thead>
+<tr><th>Where in the profile</th><th>The rule written, as the code has it</th></tr>
+</thead>
+<tbody>
+<tr><td>Header</td><td>The two kinds of refusal (out of the profile; not built yet) and what each diagnostic says</td></tr>
+<tr><td>Section 2</td><td><code>using</code> and <code>await using</code> are out. <code>debugger</code> is accepted and does nothing</td></tr>
+<tr><td>Section 3</td><td><code>implements</code> names interfaces of the program: a class there is refused (R1), and so is a type alias</td></tr>
+<tr><td>Section 3</td><td>A class instance is not viewed as an object type that declares a writable optional member the class lacks (R4)</td></tr>
+<tr><td>Section 5, Absence</td><td><code>in</code> takes a string literal key naming a member the static type declares</td></tr>
+<tr><td>Section 5, Comparison (new row)</td><td><code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> compare two numbers or two strings, and nothing else</td></tr>
+<tr><td>Section 5, Text with <code>+</code> (new row)</td><td>What <code>+</code> joins with a string. <code>+=</code> with a union is not built yet</td></tr>
+<tr><td>Section 5, Collections</td><td>An array literal with a hole is refused. A longer <code>length</code> is refused at compile time for <code>+=</code> and <code>++</code>, and traps <code>InvalidArray</code> at run time</td></tr>
+<tr><td>Section 5, <code>void</code> (new row)</td><td>A <code>void</code> result is not stored, compared by a <code>switch</code> or used as a conditional branch's value</td></tr>
+<tr><td>Section 6, <code>console</code></td><td><code>console</code> is not a value. What <code>console.log</code> prints. An object, class instance, array, Map, Set, function or promise is not printed yet. With several arguments, a first argument that may be a string is a literal without <code>%</code></td></tr>
+<tr><td>Section 7, P-9</td><td>Case conversion converts the ASCII letters only (it said "ASCII, or Caldril's")</td></tr>
+<tr><td>Section 8.6</td><td>Four more refused contract forms: nullable type parameters, generic aliases, generic methods of an interface, types with an intrinsic role</td></tr>
+<tr><td>Section 8.6</td><td>A "not built yet" row: what of a Caldril class template, a Caldril interface and an absent Caldril value is refused where it is used</td></tr>
+<tr><td>Section 8.7</td><td>Three more "not yet" cases: a method called on an absent value of another project's class; a generic class's method through a derived class; a declaration the library cannot describe</td></tr>
+<tr><td>Section 10, Initialization order</td><td>A derived class's constructor calls <code>super(...)</code> as its first statement</td></tr>
+<tr><td>Section 10, Iterators</td><td>A Map's <code>entries()</code> used as a value is the array of its pairs</td></tr>
+<tr><td>Section 10, An object's text</td><td><code>console.log(o)</code> does not call <code>toString()</code> yet</td></tr>
+</tbody>
+</table>
+<p>The additions to sections 8.6 and 8.7 are taken from the diagnostics' text: no program of several modules was compiled for them.</p>
+<p>Written in the new <strong>section 12, "Not built yet"</strong>: 43 entries for the constructs refused with "The new TypeScript compiler does not support … yet" that no section named.
+They are grouped as types with no representation (9), declarations and statements (11), classes (11), values and unions (6) and the library (6).
+The fallback diagnostics that name only a type ("a value of type 'T'", "this type annotation") are covered by the section's first rule.</p>
+<p>How far section 12 was checked:</p>
+<ul>
+<li><strong>Confirmed by a program,</strong> wholly or in part: 35 of the 43 entries.</li>
+<li><strong>Taken from the diagnostic's text alone,</strong> with no program tried that reaches it: 8 whole entries (a narrowing with no representation; a conditional or <code>??</code> with no common representation; <code>infer</code> with a conditional constraint; a <code>readonly</code> override field of another representation; an optional chain with no representation; the sources a <code>Set</code> does not take; those <code>Array.from</code> does not take; <code>Promise.resolve</code>, <code>Promise.all</code> and <code>Math.sumPrecise</code>) and a part of 3 more (a view whose readonly member needs a conversion; an override with no bridge; a callback with no conversion).</li>
+<li><strong>Not written, because another check refuses first</strong> in every program tried, so the diagnostic looks unreachable: "an overloaded function declared in a block" (it compiles and runs); "a compound assignment to the length of an array other than 'this' or a variable" (<code>o.xs.length -= 1</code> and <code>m[0].length--</code> compile and run); "splice without a start index" and "a spread in the start or delete count of splice" (TS2554, TS2555); "destructuring a caught error" (TS2339 on <code>unknown</code>); "'new' of anything but a class's name" (the class-as-a-value rule of section 9); "Number conversion on a union" (TS2345: the declaration takes <code>string | number | boolean</code>); "an overload that can omit a required implementation parameter" (TS2394).</li>
+</ul>
+</section>
+<section id="PVZ0EJ4978" data-kind="section">
+<h2>4. Stale, contradictory and duplicated text</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What was wrong</th><th>Fix</th></tr>
+</thead>
+<tbody>
+<tr><td>Section 11, Promises</td><td>"A promise of an array is refused for now". <code>Promise&lt;number[]&gt;</code> compiles and runs, and so do promises of a Map, a union, a tuple and a function</td><td>Rewritten to what is in. A promise as an object type's member stays refused</td></tr>
+<tr><td>Section 10, "A static method read as a value"</td><td>Said a static method with its own type parameters needs an arrow. Sections 2.1 and 3.1 say it is a generic function value, and <code>const f = S.id; f(2)</code> runs</td><td>Rewritten. Only optional or default parameters need the arrow</td></tr>
+<tr><td>Section 5, <code>JSON</code></td><td>Described as a host service. <code>JSON</code> is not declared: a use is TS2304</td><td>Marked "not built yet"; the design is kept</td></tr>
+<tr><td>Section 5, Strings</td><td>"an ASCII fast path, and a VM intrinsic can follow if profiling asks". The String methods of section 6 exist</td><td>Rewritten</td></tr>
+<tr><td>Section 6, Implementations</td><td>"Its files are Math's and Number's helpers and String's methods". The project has six files</td><td>The six files are named</td></tr>
+<tr><td>Section 8.5, inert statement 2</td><td>Called "a <code>declare</code> declaration" inert. Section 2 refuses <code>declare</code> on a value</td><td>Reworded</td></tr>
+<tr><td>Section 8.5, inert expression 4</td><td>Spoke of an object literal's accessors. Section 9 says it has none</td><td>"methods" only</td></tr>
+<tr><td>Section 10, introduction</td><td>"Each refusal below is permanent", above rows that say "currently" and "deferred"</td><td>Qualified</td></tr>
+<tr><td>Section 2, last two rows</td><td>Generators and <code>var</code> were each listed twice, the second time in rows of their own</td><td>The rows are removed; the first mentions point to section 10</td></tr>
+<tr><td>Section 5, Collections</td><td><code>WeakMap</code> and <code>WeakSet</code> refused, stated a second time</td><td>A pointer to section 2</td></tr>
+<tr><td>Section 2, spread row</td><td>"a class instance whose type has methods", where section 4 says "a value whose static type has methods"</td><td>Section 4's wording</td></tr>
+<tr><td>Sections 7 (P-3, P-5 and P-6), 8, 8.6, 8.7, 9 (twice), 10 and 11</td><td>Nine references to waves and stages ("since wave 9", "wave 6's stage 2", "Built in wave 7"), and one to a plan that was replaced</td><td>Removed. The links to the design notes are kept</td></tr>
+</tbody>
+</table>
+<p>Checked and left: the "not yet" and "for now" statements of sections 2.1 (methods of a generic class and methods with optional parameters as values), 3 (<code>Circle[]</code> as <code>readonly Shape[]</code>), 4 (optional, variadic and empty tuples; <code>console.log(...xs)</code>), 10 (static overloads) and 11 (a narrowed type parameter flowing back into <code>T</code>; a type parameter at a union constraint in a template; a promise as a member; a generic class's instance as an object type) are all still refused.</p>
+</section>
+<section id="MQW1S2AY9H" data-kind="section">
+<h2>5. Rules framed by Node</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What was wrong</th><th>Fix</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowerer.Printing.cs</code>, printing an object</td><td>"Node prints a class instance with util.inspect, as …, which the profile has no rule for"</td><td>"a class instance has no text of its own for console.log. Print its fields, or a string built from them (03-profile.html section 6, console)"</td></tr>
+<tr><td><code>Lowerer.Printing.cs</code>, several arguments</td><td>"(Node formats its '%' directives, as util.format does)"</td><td>"(the profile has no '%' format directives, and a string computed at run time could hold one: write one template literal; 03-profile.html section 6, console)"</td></tr>
+</tbody>
+</table>
+<p>Twelve expectations changed with the two messages and the spread citation, in <code>ClosingTheGapsTests.cs</code> (7), <code>MapAndSetTests.cs</code> (2), <code>UnionsAndNarrowingTests.cs</code>, <code>RuntimeLibraryTests.cs</code> and <code>StructuralTypesTests.cs</code> (1 each); each carries a comment saying why.
+No other test expects a changed text.</p>
+<p>The refusals of JavaScript quirks say so plainly and were left: <code>var</code>, the enum reverse map, <code>+</code> with an object, <code>super</code> on a field.
+The profile's contrasts with JavaScript and Node ("where JavaScript compares UTF-16 code units", "where Node prints <code>0.0001</code>") state the profile's own rule first and were left.</p>
+</section>
+<section id="K9C4CQBYMA" data-kind="section">
+<h2>6. Disagreements reported in wave 13</h2>
+<ol>
+<li><strong>Unique symbols.</strong>
+Sections 2 and 4 put <code>unique symbol</code> constants and symbol-keyed members in.
+The compiler refuses every use of <code>Symbol</code> ("'Symbol' is not in the profile yet"), so <code>const id: unique symbol = Symbol()</code> does not compile and no such constant can be made.
+No owner decision or record defers them.</li>
+<li><strong><code>sort()</code> without a comparator orders numbers by their text.</strong>
+<code>[10, 9, 1, -5, 100].sort()</code> gives <code>-5,1,10,100,9</code>.
+The profile does not state the order.
+Item 68 calls this ordering a JavaScript quirk, and section 1 says quirks are not emulated.
+Strings sort by code point and booleans <code>false</code> first, which is also unwritten.
+The order is the owner's to decide, so it is not written into the profile.</li>
+<li><strong><code>+</code> with a value that is exactly absent.</strong>
+<code>"a" + undefined</code>, <code>"a" + null</code> and <code>"a" + u</code> for <code>u: undefined</code> are refused.
+Section 5 and item 37 say <code>+</code> writes the absent value as <code>undefined</code>, and a template literal and a <code>string | null</code> operand do.
+The diagnostic says "Joining a string and a value of type 'null' with '+' is not supported": it names <code>undefined</code> as <code>null</code> and cites no rule.</li>
+<li><strong><code>C.prototype</code>.</strong>
+Section 2 refuses <code>prototype</code> with a diagnostic.
+Reading it on a class reports "Internal error in the new TypeScript compiler: no static member 'prototype' to read".</li>
+<li><strong><code>new.target</code>.</strong>
+Section 2 refuses it, and <code>Lowerer.Expressions.cs</code> has the refusal.
+It is never reached: the program gets "TS2304: Cannot find name 'target'".</li>
+<li><strong><code>declare</code> on a class and on an enum.</strong>
+Section 2 refuses <code>declare</code> on a value for good, and <code>declare const</code> and <code>declare function</code> say so.
+<code>declare class</code> says "does not support the modifier 'declare' yet", and <code>declare enum E { A }</code> says "The enum member 'A' has no constant value".</li>
+<li><strong><code>console.log(o)</code> and <code>toString()</code>.</strong>
+A template literal, <code>String(o)</code> and <code>join</code> call the declared <code>toString()</code> (items 68 and 69).
+<code>console.log(o)</code> refuses the object.
+The items do not name <code>console.log</code>, so section 6 now records it as not built yet; whether it should call <code>toString()</code> is the owner's to decide.</li>
+<li><strong>Three citations beside text this audit does not edit.</strong>
+"(section 6)" names no document in <code>Lowerer.Arrays.cs</code> (a dictionary access with a non-string key) and in <code>Lowerer.Library.cs</code> (<code>flatMap</code>): both mean "03-profile.html section 6". Profile section 2, row 1, cites section 8 for accessors in object literals: it means section 9.</li>
+<li><strong>Section 8.5 classifies constructs that are not built.</strong>
+A class expression is listed as an inert expression and a tagged template as effectful; section 12 now lists both as not built yet.
+The classification is right for when they are built, so it stays.</li>
+</ol>
+</section>
+<section id="QVT4FS3Q8K" data-kind="section">
+<h2>7. Verification</h2>
+<ul>
+<li><code>rl run compiler.build</code>, <code>rl run package.build</code>, then <code>rl run wasm.build</code>: all exit 0. The tests run modules on the native VM, so <code>rl run vm.build</code> (Debug) was run once first.</li>
+<li><code>RILL_TS_STD_DIR=&lt;worktree&gt;/bin/wasm/std dotnet test tests/Caldril.TypeScript.Frontend.Tests --no-build</code>: 1457 of 1457 pass, as on the base.</li>
+<li><code>rl run docs.check</code> and <code>rl run conformance.check</code>: pass.</li>
+</ul>
+</section>
+<section id="C2SZKADRND" data-kind="section">
+<h2>Resolution</h2>
+<table>
+<thead>
+<tr><th>Wave 13 finding</th><th>Change in wave 14</th></tr>
+</thead>
+<tbody>
+<tr><td>1. Unique symbols</td><td>Sections 2, 4 and 12 now mark unique identities and symbol-keyed members as unbuilt. The library has no way to construct an identity. <code>Symbol()</code> gives the section 12 refusal.</td></tr>
+<tr><td>2. Default sort order</td><td>Comparator-free <code>sort</code> accepts strings, including a type parameter constrained to string, and compares by Unicode code point. Section 6 requires an explicit comparator for other elements, including when the supplied comparator could be absent. The diagnostic gives a numeric comparator as an example.</td></tr>
+<tr><td>3. Absent operands of <code>+</code></td><td>A statically absent operand writes <code>undefined</code> on either side of a string. Calls producing either operand run once in source order. Section 5 and decision 37 cover both spellings.</td></tr>
+<tr><td>4. Class prototypes</td><td>Dot and string-literal reads, including through a class alias, receive the section 2 refusal for the synthetic prototype member. A declared instance field of that name remains ordinary data. The search through nearby assignment paths also found that replacing a static or inherited static method reported a missing setter. Method assignments now receive the existing section 2 refusal.</td></tr>
+<tr><td>5. <code>new.target</code></td><td>The grammar and AST already represent the meta-property. The checker no longer resolves its name as a variable, and the profile check reports section 2 at the whole expression.</td></tr>
+<tr><td>6. Ambient classes and enums</td><td>The profile check refuses <code>declare</code> on a value declaration at the modifier, before enum constant evaluation or ordinary class lowering.</td></tr>
+<tr><td>7. <code>console.log(o)</code></td><td>Decision 73 settles the question. Sections 6 and 10 and the diagnostic require an explicit choice of what to print, including for an object with a declared <code>toString()</code>.</td></tr>
+<tr><td>8. Citations</td><td>Dictionary access and mixed-result <code>flatMap</code> now name 03-profile.html section 6. The section 2 accessor reference already points to section 9 on the wave 14 base.</td></tr>
+<tr><td>9. Initialization</td><td>Section 8.5 lists function expressions and arrows as inert. Class expressions and tagged templates point to section 12 and have no supported initializer classification.</td></tr>
+</tbody>
+</table>
+<p>The host falls back to looking up the unqualified function body named <code>main</code>.
+Executable modules give a source function of that name a private body name.
+TypeScript calls, recursion and function values still resolve by declaration, and a library exports <code>main</code> under its source name.</p>
+<p>A generic <code>Promise.all</code> snapshots its input before starting the worker.
+Both helpers use the enclosing type arguments.
+The worker is identified by its input task type because tasks returning <code>void</code> and tasks returning <code>undefined</code> can produce the same output array through different signatures.
+A checked read of a task uses its exact task type as the runtime witness.
+Where an async generic function returns an interface, the caller uses the instantiated view of the result after checking that the two views share the same runtime representation.</p>
+<p>The previous sort expectations for numbers, booleans and mixed generic constraints now have refusal cases.
+The positive tests retain numeric comparison with a callback, stable sorting, and both branches of an optional comparator on strings.
+A BMP private-use character and a supplementary character distinguish code-point ordering from UTF-16 ordering.
+The updated diagnostic expectations cover the section 5 citation and actual operator for string addition, the section 6 sort fix-it, the section 12 symbol limit, and decision 73's permanent object printing rule.</p>
+<p>The two affected corpus programs, <code>job-runner</code> and <code>retry-policies</code>, now match their expected output, also reproduced by Node 24.22.3.
+The corpus moves from <strong>104/120 to 106/120</strong>.
+The other 14 first causes are unchanged.</p>
+<p>All 106 passing corpus programs printed byte-identical output on the native and WASM VMs.
+The compiler diagnostics for all 120 programs contained no internal errors.
+The TypeScript suite passed 1528/1528, including the 19 audit regression cases.</p>
+</section>
+</article>

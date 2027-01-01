@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Tokens and provisions</title>
+<article id="CMP-TOKENS" data-kind="specification">
+<h1>Tokens and provisions</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Tokens and provisions</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CONTRACT-RMOD</li></ul></td></tr>
+</table>
+<section id="775YVERCT2" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter states how the compiler treats tokens: the declarations that give a symbol an identity or name a set of implementations, the <code>provide</code> declaration, and provider discovery.
+The TypeScript profile gives the source forms, <code>RMOD-SECTIONS-010</code> and <code>RMOD-PROVISIONS-001</code> what a module records, and <code>VM-LOAD-020</code> how a loaded set of modules links its providers.</p>
+</section>
+<section id="42A03KBYX6" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-TOKEN-001" data-kind="rule">
+<h3>CMP-TOKEN-001 — a symbol constant has a declared identity</h3>
+<ol>
+<li id="CMP-TOKEN-001(1)" data-kind="clause"><code>export const Name = Symbol("description");</code> at file scope declares an ordinary symbol whose token identity is its module, file and exported name (CMP-HIL-024(5)).
+The description is no part of the identity.
+The token establishes identity only: it names no service and carries no authority.</li>
+</ol>
+</section>
+<section id="CMP-TOKEN-002" data-kind="rule">
+<h3>CMP-TOKEN-002 — a provision token lists implementations</h3>
+<ol>
+<li id="CMP-TOKEN-002(1)" data-kind="clause"><code>[export] const Name: Provision&lt;T&gt; = Symbol("description");</code> declares a provision token: it lists the implementations of one closed, non-generic nominal interface <code>T</code> that loaded modules provide (CMP-TOKEN-004).
+An interface that a provision token of its own project names is such an interface: its identity is its module, file and name, and its contract states its exact members.
+A provision token names no authority.
+Ordinary symbols and provision tokens share the name, scope and module identity rules of declared tokens, and never interchange.</li>
+<li id="CMP-TOKEN-002(2)" data-kind="clause">A provision token is a declaration reference, not a runtime value: a program names it only in <code>provide</code> and <code>providers</code>.
+Any other use, of a local or an imported token, is refused at every level.</li>
+</ol>
+</section>
+<section id="CMP-TOKEN-003" data-kind="rule">
+<h3>CMP-TOKEN-003 — <code>providers(Token)</code> lists a provision token's linked providers, sealed by the VM</h3>
+<ol>
+<li id="CMP-TOKEN-003(1)" data-kind="clause"><code>providers(Token)</code> is a call of the ambient function that the TypeScript runtime library implements, <code>providers&lt;T&gt;(token: Provision&lt;T&gt;): Providers&lt;T&gt;</code>.
+Its argument is the name of a local or imported provision token.
+An ordinary symbol, a computed expression or a variable of provision type is refused.
+The compiler binds the call to the library's function by its declaration, a function of one <code>array&lt;string&gt;</code> that returns a type of the role <code>Providers</code> (<code>VM-LOAD-009(6)</code>).
+The call does not evaluate or materialize its token operand.
+It passes the function the collection the VM creates and seals for the token.
+A provider list built over any other array creates no provider: <code>create()</code> traps <code>InvalidArray</code> (<code>INTRINSIC-008(2)</code>).</li>
+<li id="CMP-TOKEN-003(2)" data-kind="clause"><code>Providers&lt;T&gt;</code> gives its count, the provider at an index, and iteration, in the linked order of <code>VM-LOAD-020(2)</code>.
+A library reached along several paths contributes its providers once.
+Isolates that start in this program see the same declarations.
+A token with no linked providers yields an empty collection.
+An invalid index throws <code>RangeError</code>.</li>
+<li id="CMP-TOKEN-003(3)" data-kind="clause"><code>ProviderKey.fromText(moduleName, digest, typeName)</code> constructs a key from three strings, available as <code>moduleName()</code>, <code>digest()</code> and <code>typeName()</code>.
+Keys from <code>Provider&lt;T&gt;.key()</code> use CONTRACT-HOST-013(2) spellings, including the 64 lowercase hex digits and <code>scope/name</code> for a scoped type.
+For a linked library use its origin name and the digest of its complete HIL object.
+Rebuilding a program with that same object preserves the key.
+<code>equals(other)</code> compares the three strings exactly.
+<code>toString()</code> includes the three components in module, digest, type order.
+The fields of <code>ProviderKey</code>, <code>Provider&lt;T&gt;</code> and <code>Providers&lt;T&gt;</code> are read-only after construction.
+They are otherwise ordinary classes.</li>
+<li id="CMP-TOKEN-003(4)" data-kind="clause"><code>Providers&lt;T&gt;.get(key)</code> matches all three components exactly.
+A miss, including a different digest for an otherwise matching key, throws an <code>Error</code> that names the requested key and the declaring module and name of the provision token.</li>
+<li id="CMP-TOKEN-003(5)" data-kind="clause"><code>Provider&lt;T&gt;.create() -&gt; T</code> creates a new object with the provider's verified no-argument witness constructor (RMOD-PROVISIONS-001(2)).
+Allocation and construction run in the calling isolate, subject to its budgets and grants.
+Completion yields the object as <code>T</code>. Constructor failures propagate through the normal call and trap rules.</li>
+</ol>
+</section>
+<section id="CMP-TOKEN-004" data-kind="rule">
+<h3>CMP-TOKEN-004 — provide</h3>
+<ol>
+<li id="CMP-TOKEN-004(1)" data-kind="clause">The interface <code>T</code> of a provision token is a closed, non-generic nominal interface with at least one member (CMP-TOKEN-002(1)).</li>
+<li id="CMP-TOKEN-004(2)" data-kind="clause"><code>provide(Token, Class);</code> is a declaration, allowed only at top level.
+The token names a local or imported provision token.
+An ordinary symbol is a compile error.
+Resolve a file-local constant alias to the same class before checking the declaration or looking for duplicates.
+The class must be declared in this module (not re-exported), exported, concrete and non-generic, with a constructor callable with no arguments, and must implement the token's interface nominally.</li>
+<li id="CMP-TOKEN-004(3)" data-kind="clause">A module provides each class to a token at most once, and a module whose initialization is effectful (<code>VM-LOAD-018(5)</code>) cannot provide.
+Check the initialization effect in the declaring project before linking.
+Effects in a consuming program do not disqualify a provider.
+The declaration runs nothing and stores no module state.
+Each refusal names the declaration.
+The library object records the token and the providing class.
+Keep the class even when no ordinary call reaches it.
+Emit the provision with its origin and verified conformance witness (RMOD-PROVISIONS-001).</li>
+</ol>
+<p><strong>Why.</strong>
+Providers are found by what the loaded modules declare, verified at link, rather than by registration code a module runs at start: a registering module would be effectful, and two independent ones would be refused as unordered.
+A provision token and an ordinary symbol are different kinds so that an identity can never be used as a list of implementations.</p>
+</section>
+</section>
+<section id="521Z0WXS94" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="06656J98WE" data-kind="table-row"><td>CMP-TOKEN-001</td><td><code>SymbolTokenTests.ATokenInAnInertFileCanBeUsedAcrossFilesAndProjects</code>, <code>SymbolTokenTests.ATokenKeepsItsIdentityThroughAnotherLibrary</code>, <code>SymbolTokenTests.RefusesUnsupportedSymbolForms</code>, <code>SymbolTokenTests.SameNameAndDescriptionInDifferentModulesGiveDistinctTokens</code></td><td>structural</td></tr>
+<tr id="P8Y2P6MN5Y" data-kind="table-row"><td>CMP-TOKEN-002(1)</td><td><code>ProvisionTests.InvalidDeclarationsAreRefused</code>, <code>TypeScriptProvisionTests.AClassThatDoesNotConformIsRefused</code>, <code>TypeScriptProvisionTests.ALibraryProvidesItsOwnInterfaces</code>, <code>TypeScriptProvisionTests.ProvidersOfATypeScriptInterfaceAreFoundAndCreated</code></td><td>structural</td></tr>
+<tr id="4V1KWVW4JD" data-kind="table-row"><td>CMP-TOKEN-002(2)</td><td><code>ProvisionTests.InvalidDeclarationsAreRefused</code>, <code>vm_exec_tests::token_id traps on a provision token id</code></td><td>structural</td></tr>
+<tr id="89J8SF2M9C" data-kind="table-row"><td>CMP-TOKEN-003(1)</td><td><code>GeneratorContractTests.AHostRunsAGeneratorByItsKeyInAnIsolate</code>, <code>IntrinsicRoleTests.AnyModuleMayDeclareAProviderListAndItsDiscoveryFunction</code>, <code>ProvisionTests.DiscoveryRefusesExpressionsInPlaceOfAProvisionDeclaration</code>, <code>ProvisionTests.ProvidersAreFoundAndCreatedWithoutStd</code>, <code>TypeScriptProvisionTests.ALibraryProvidesItsOwnInterfaces</code>, <code>TypeScriptProvisionTests.ProvidersMixWithOtherBaseClasses</code>, <code>TypeScriptProvisionTests.ProvidersOfATypeScriptInterfaceAreFoundAndCreated</code></td><td>structural</td></tr>
+<tr id="CFQSK7GJPS" data-kind="table-row"><td>CMP-TOKEN-003(2)</td><td><code>ProvisionTests.ProvidersAreFoundAndCreatedWithoutStd</code></td><td>structural</td></tr>
+<tr id="H9EFT8RG1C" data-kind="table-row"><td>CMP-TOKEN-003(3)</td><td><code>IntrinsicRoleTests.AProviderBuiltOverAnotherArrayCreatesNothing</code>, <code>ProvisionTests.ProvidersAreFoundAndCreatedWithoutStd</code></td><td>structural</td></tr>
+<tr id="7SNJ3B8ZHG" data-kind="table-row"><td>CMP-TOKEN-003(4)</td><td><code>GeneratorContractTests.AHostRunsAGeneratorByItsKeyInAnIsolate</code>, <code>vm_exec_tests::provider_not_found raises ProviderNotFound only for a verified exact-key miss</code></td><td>structural and executable</td></tr>
+<tr id="M3R91H662D" data-kind="table-row"><td>CMP-TOKEN-003(5)</td><td><code>OpenIntrinsicTests.AnOrdinaryModuleCreatesALinkedProviderFromAnIssuedCollection</code>, <code>vm_exec_tests::PROVIDER_CREATE constructs the witness class from a VM-issued collection</code></td><td>structural and executable</td></tr>
+<tr id="218AJKNNCH" data-kind="table-row"><td>CMP-TOKEN-004(1)</td><td><code>ProvisionTests.InvalidDeclarationsAreRefused</code></td><td>structural</td></tr>
+<tr id="BNPQXZ46TH" data-kind="table-row"><td>CMP-TOKEN-004(2)</td><td><code>ProvisionTests.InvalidDeclarationsAreRefused</code>, <code>ProvisionTests.ReExportedClassIsNotLocalEvidence</code>, <code>ProvisionTests.TwoProvidersRoundTripAndUseTheTokenContractAcrossProjects</code>, <code>TypeScriptProvisionTests.AClassThatDoesNotConformIsRefused</code>, <code>TypeScriptProvisionTests.ProvidersOfATypeScriptInterfaceAreFoundAndCreated</code></td><td>structural</td></tr>
+<tr id="550M9YKH5N" data-kind="table-row"><td>CMP-TOKEN-004(3)</td><td><code>ProvisionTests.InvalidDeclarationsAreRefused</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

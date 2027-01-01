@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Native conformance review log</title>
+<article id="ZKGK5A9M1G" data-kind="log">
+<h1>Native conformance review log</h1>
+<p>This log records individual requirements that cannot be established by a unit test.
+It does not treat an implementation gap or an inconvenient fixture as an exemption.
+Behavioral clauses remain work until a meaningful test exists.
+Tests that fail are retained without implementing the rule.</p>
+<table>
+<thead>
+<tr><th>Rule</th><th>Why no unit test can establish this requirement</th><th>Review evidence or appropriate gate</th></tr>
+</thead>
+<tbody>
+<tr id="8ZFJGT54JM" data-kind="table-row"><td>CONTRACT-DISCIPLINE-004(1)</td><td>“Not silently reused” is a historical publication constraint. A test of only today's enum cannot establish all previously published meanings without an authoritative historical release baseline.</td><td>Compare numeric changes against published contract versions in review.</td></tr>
+<tr id="46Z22158CX" data-kind="table-row"><td>CONTRACT-DISCIPLINE-004(2)</td><td>Deciding whether a removal requires a major version or reservation depends on the owning contract and prior published history, not current runtime behavior.</td><td>Review removals against the owning contract's version policy and release baseline.</td></tr>
+<tr id="DG5PZ67MCS" data-kind="table-row"><td>OPCODE-004</td><td>The missing row groups a DRAFT generation workflow: no single catalog/generator currently exists. Creating that infrastructure would implement the rule, which the user excluded. A unit test of numeric parity cannot prove provenance or regeneration workflow.</td><td>Existing handwritten-table parity remains separate evidence; review this unimplemented generation proposal explicitly.</td></tr>
+<tr id="E2AQ329ACJ" data-kind="table-row"><td>VM-MACH-004(3)</td><td><code>RegisteredExecutionIsolate</code> constructs a fresh private registry internally in <code>vm_exec.cpp</code>; no caller input or injectable factory can make its first registration return invalid. Process allocation failure throws before that guard and is not a deterministic substitute for registration failure.</td><td>Requires an isolated allocator/factory fault-injection harness or an implementation test seam. Neither was added to production code under this test-only task. The failure behavior remains unverified.</td></tr>
+<tr id="KPEWKY063Q" data-kind="table-row"><td>VM-MACH-004(4)</td><td>The synchronous registration-failure path has the same unreachable-through-public-input setup as clause 3. Testing a normal run or an invalid entry would not exercise it.</td><td>Same missing deterministic registration-failure seam as clause 3; not claimed conformant.</td></tr>
+<tr id="1GN7SFMQ57" data-kind="table-row"><td>VM-MACH-004(5)</td><td>The session owns the same privately constructed registry. No session parameter can supply an invalid registry or force that registration guard, so a test cannot reach this branch without a new production seam or process-level fault injection.</td><td>Inspect the deferred guard, but retain this as unverified failure-path behavior.</td></tr>
+<tr id="5MK3S7B0ZT" data-kind="table-row"><td>VM-MACH-005(1)</td><td>This describes the absence of a caller stop/shutdown operation on the machine interface. A finite set of guessed member-name checks cannot prove the absence of every equivalent operation.</td><td>API-surface review of <code>VmSession</code> and the free execution functions; the separate <code>ShutdownSignal</code> is host cancellation, specified by VM-MACH-008(2).</td></tr>
+<tr id="M0TDKATYXJ" data-kind="table-row"><td>CONTRACT-DELEGATE-003(3)</td><td>Generation is explicitly reserved for future revocation; <code>AuthorityTable</code> currently exposes mint/resolve only and no retirement operation. No legal input can retire a slot and issue its successor.</td><td>Test stale generation rejection now; successor-generation behavior needs the future revocation API and must not be implemented in this task.</td></tr>
+<tr id="X3SYW9FM6P" data-kind="table-row"><td>VM-EXEC-013(2)</td><td>Unbounded recursion cannot be demonstrated by any finite unit test; actual process resource exhaustion cannot be relied upon to produce a portable VM-observable result.</td><td>Inspect configuration and trap taxonomy for absence of a VM depth limit; bounded recursion tests only provide examples.</td></tr>
+</tbody>
+</table>
+<section id="48GJEP69C3" data-kind="section">
+<h2>Outstanding behavioral work</h2>
+<ul>
+<li><code>VM-GEN-002(3)</code>: the Stamping/VerifiedPending/Ready enum and both caches are local to <code>loadProgram</code>; no returned object or callback exposes intermediate status.
+New successful reuse and failed-second-root tests exercise publication and rollback effects, but cannot distinguish those three internal states from an equivalent implementation.
+Verify their ordering in <code>module_image.cpp</code>; no source-text assertion is claimed as a behavioral test.</li>
+<li><code>VM-GEN-002(4)</code>, <code>VM-GEN-003(1)</code>, and <code>VM-GEN-003(3)</code> now have a second-root failure/retry test comparing preserved function bytes, imports, and runtime type state.
+Exact private cache erasure and the identity of the two internal transaction classes remain architectural inspection claims: failed loading destroys the local caches and there is no public later request into the same failed cache.
+The test does not claim to inspect those private entries.</li>
+<li><code>VM-TRAP-003(2)</code>: pending exception effects are exercised by explicit throws, rethrows, assertion, exceptional finally, and cancellation tests.
+Requiring these operations to call the <em>same</em> internal handler-search function (and excluding every other caller) is a call-graph requirement; an output-equivalent separate search would pass any behavioral test.
+Review <code>vm_unwind</code> and interpreter call sites for this exact architectural condition.</li>
+<li><code>VM-ISO-004(2)</code>: child bootstrap success and nested spawning are tested, but the precise publication point between queuing the initial frame and its first instruction is not externally observable: <code>Isolate::run</code> deliberately forwards only services, not the host trace callback, to child execution.
+A service can observe readiness only after several setup instructions.
+Inspect the ready release-store immediately before <code>runFiberScheduler</code> in <code>isolate.cpp</code>; a deterministic pre-first-instruction test requires a child trace/start barrier seam not added to production in this task.</li>
+<li><code>VM-CONF-007(2)</code>: cancellation tests check resource release and absence of extra service requests.
+Neither instruction trace counts nor elapsed CPU time can establish <em>zero busy-poll iterations</em>: scheduler readiness/poll and <code>SchedulerSignal</code> expose no iteration counter.
+Keep this exact evidence requirement unverified pending a scheduler poll observer/counter; do not infer it from a timer or a zero-instruction trace.</li>
+</ul>
+<p>Additional clause distinctions from the remaining table review:</p>
+<ul>
+<li><code>INTRINSIC-005(1)</code> is the historical no-reuse requirement, like <code>CONTRACT-DISCIPLINE-004(1)</code>: current numeric parity and retired-ID rejection are tested, but cannot establish all prior published identities without a release baseline.</li>
+<li><code>INTRINSIC-006(1)</code> permits a dedicated opcode when the contract specifies one; it imposes no additional operation or input/output case.
+The concrete required example is tested under <code>INTRINSIC-006(2)</code>.</li>
+<li><code>VM-DIAG-001(3)</code> additionally says that an absent observer performs no tracing work.
+The observable equivalence and isolated snapshots are tested.
+Proving the absence of all instrumentation work is a code/performance inspection claim; counting callbacks only proves that no callback ran.</li>
+</ul>
+<p>The eight behavior disagreements this log previously recorded as retained failures have since been fixed in the implementation, and the native gate is green.
+They are kept here as a record of what the conformance tests caught:</p>
+<ul>
+<li><code>VM-FIBER-009(2)</code> named a direct monotonic clock intrinsic whose numeric identity the VM had retired; clock reads are now dispatched inline.</li>
+<li><code>STD-CORE-009(6)</code> accepted two identical malformed string-reference cells in builtin equality, and <code>STD-CORE-010(3)</code> accepted a malformed reference cell in <code>to_object</code>; generic reference operands are now validated.</li>
+<li><code>VM-LOAD-009(5)</code> accepted an explicit empty dispatch contribution followed by a populated one while rejecting the reverse order; conflicting contributions are now detected in either load order.</li>
+<li><code>VM-TRAP-004(3)</code> / <code>VM-TRAP-006(3)</code> ran a shared finally body twice for duplicate identical protected ranges.</li>
+<li><code>VM-MACH-005(2)</code> / <code>CONTRACT-SERVICE-002</code> left a parked service request live after its session was destroyed; pending service calls now end with the session.</li>
+</ul>
+<p>Fixture corrections at the time were limited to tests: address extents use the whole bounded region, mutated dispatch metadata requires regenerated fingerprints, concrete main-body patches occur only after all roots succeed, and cancellation cleanup tests must request isolate cancellation as well as mark unwinding state.</p>
+<p>This file is not a waiver for missing behavioral clauses.
+The generated conformance tables continue to show those rows until new tests cite them; test failures remain visible in the integrated <code>eng/test-windows.ps1 -ContinueOnTestFailure</code> log.</p>
+</section>
+</article>

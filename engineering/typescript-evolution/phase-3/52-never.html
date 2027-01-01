@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Lowering the bottom type</title>
+<article id="588E33C2RG" data-kind="log">
+<h1>Lowering the bottom type</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The checker can produce <code>never</code> for a reference in an exhaustive switch, a call that only throws, an awaited task, or a type argument inferred for a generic.
+These cases share the rule in <a href="03-profile.html#XET7TX9D65">the profile, section 3</a>. Evaluating an expression of type <code>never</code> can have effects.
+It cannot produce a value.</p>
+<section id="TC3F5HG995" data-kind="section">
+<h2>Representation and execution</h2>
+<p><code>CheckerTypes</code> translates the checker's bottom type to <code>TsNever</code> in expressions, declarations, signatures and type arguments.
+This preserves the distinction from both <code>void</code> and absence.
+An object union still drops an arm with a required uninhabited member, so the error arm of <code>Result&lt;never, E&gt;</code> carries its ordinary error representation.</p>
+<p>A local, parameter, field, array element or generic instantiation that needs a storage descriptor uses the runtime library's existing nominal <code>NeverParameter</code> class.
+Lowering never constructs an instance.
+A synchronous function declared to return <code>never</code> needs no return register.
+This preserves the ABI of the runtime's throwing functions and the verifier's signatures for existing closures.
+A fresh closure can take its context's result slot.
+A template returning <code>T</code> still has a result register when instantiated at <code>never</code>.
+A task representing <code>Promise&lt;never&gt;</code> retains its task handle and the placeholder result descriptor.</p>
+<p>Lowering emits the operand once, followed by an <code>IrExpression.Trap</code> with code <code>FellOffEnd</code>.
+The backend already emits this hard trap and provides a typed register for unreachable code.
+When the enclosing expression requires a different result type, only the trap's IR result changes.
+An argument's earlier siblings therefore keep their effects, a throwing operand still reaches its catch or finally, and a conditional or nullish fallback still runs only on its selected path.
+In an optional call, an absent callee skips the call.
+In a call on a union of receivers, only the implementation returning <code>never</code> ends with the trap.
+An explicit false assertion to <code>never</code> evaluates the asserted expression and reaches the trap.
+A TypeScript catch cannot intercept it.</p>
+<p>No opcode or intrinsic ID is needed.
+The VM has no dedicated unreachable code in its trap catalogue.
+<code>FellOffEnd</code> already describes the failure to produce a promised result and uses the same instructions on both VMs.</p>
+</section>
+<section id="426SWHXSE8" data-kind="section">
+<h2>Identity-preserving conversions</h2>
+<p>Owner item 74 requires an explicit forwarding arrow when a stored function's parameter would require a value conversion.
+For example, passing a number to a function that takes a boxed union requires the conversion at a call inside <code>(x) =&gt; f(x)</code>.
+A compiler-created wrapper would change closure identity.</p>
+<p>Under item 75 a readonly array view shares its source's slots and observes its writes.
+A <code>number[]</code> therefore cannot be viewed as a <code>ReadonlyArray&lt;number | string&gt;</code>.
+A spread into a fresh array at the wider type converts each element.
+Declaring the source at the wider type from the start also provides the required storage.</p>
+</section>
+<section id="QK1QHZ794T" data-kind="section">
+<h2>Corpus on this branch</h2>
+<p>The base passed 121 of 150 programs.
+This branch passes 135 of 150.
+Among the 30 additions in <a href="31-program-corpus.html#8EV4E3RQEE">the corpus triage</a>, the count rose from 3 to 17. All 14 newly passing programs ran with their original source and expected output.</p>
+<table>
+<thead>
+<tr><th>Previous first cause</th><th>Programs</th><th>Next first cause</th></tr>
+</thead>
+<tbody>
+<tr><td>Exhaustive default with a <code>never</code> local</td><td>chess-perft, lsm-store, mini-vcs, payroll-run, persistent-map, rope-text, search-index, semver-resolver, std-sky-angles, term-emulator, wire-protocol</td><td>All eleven print their expected output</td></tr>
+<tr><td>Returning a <code>never</code> call</td><td>ir-optimizer, regex-engine, symbolic-diff</td><td>All three print their expected output</td></tr>
+<tr><td>Returning a <code>never</code> call</td><td>feed-aggregator</td><td>sources.ts:70:12, viewing the readonly member <code>next: undefined</code> as <code>string | undefined</code> in an async result literal</td></tr>
+<tr><td>Readonly array with a different element representation</td><td>lazy-seq</td><td>Same conversion at main.ts:8:80, now with the permanent rule and both fixes</td></tr>
+<tr><td>Function with a result requiring a conversion</td><td>parser-combinators</td><td>Same conversion at parser.ts:118:26, now with the closure identity rule in the diagnostic</td></tr>
+</tbody>
+</table>
+<p>The record-mode test still fails immediately on a <code>TypeMismatch</code> trap.</p>
+</section>
+<section id="W1MMPYGEMJ" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td align="right">0 warnings, 0 errors</td></tr>
+<tr><td>TypeScript frontend, unfiltered</td><td align="right">1,712/1,712</td></tr>
+<tr><td>Program corpus in record mode</td><td align="right">151/151 test cases</td></tr>
+<tr><td>Caldril compiler</td><td align="right">2,334/2,334</td></tr>
+<tr><td>RMOD fragments</td><td align="right">362/362</td></tr>
+<tr><td>Index</td><td align="right">58/58</td></tr>
+<tr><td>Native VM tests</td><td align="right">8/8</td></tr>
+<tr><td>Portable tests on native and WASM</td><td align="right">180/180 on each</td></tr>
+<tr><td>Kept modules with byte-identical stdout and matching exit status on native and WASM</td><td align="right">836/836</td></tr>
+<tr><td>New source examples with Node 24.22.3 strip-only output</td><td align="right">7/7</td></tr>
+</tbody>
+</table>
+<p>The TypeScript suite gained 12 cases.
+The existing refusal test for returning a <code>void</code> call now uses a function with a genuine <code>void</code> result.
+Closure conversion tests expect the permanent diagnostic.
+The final corpus and full compiler suites used the Release native runner.</p>
+</section>
+</article>

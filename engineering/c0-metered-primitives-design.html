@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>C0 metered primitives</title>
+<article id="0YBR6DNZ18" data-kind="log">
+<h1>C0 metered primitives</h1>
+<p>Design for the 2026-12-02 change to C0 intrinsic metering: charge as the work happens.
+The change settles when execution pays and when a slice stops.
+The count changes and boundary choices below are for owner review before implementation.
+The inventory is against <code>1cf191aa</code>.
+The <a href="c0-metering-measurement.html">Release measurement</a> isolates the cost of the existing execution meter.</p>
+<section id="YPRGNF2AV3" data-kind="section">
+<h2>Primitive interface</h2>
+<p>The execution context supplies a meter to operations that can do variable work.
+The meter owns a saturating unsigned count for the slice.
+For a call that parks, the scheduler supplies the meter of the drive that resumes it.
+An uncounted drive can supply an inactive meter, and a preparation probe supplies both an execution meter and its independent work guard.
+An operation can post a bulk quantity after a bounded copy or fill, or post visits as a loop advances.
+A debit never stops guest execution.</p>
+<table>
+<thead>
+<tr><th>Proposed C++ interface</th><th>Logical work and unit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>copyBytes(Meter&amp;, ByteSpan destination, ConstByteSpan source, ByteTally&amp;)</code></td><td>Move a checked span, with overlap handled by the existing copy semantics. One unit per 16 payload bytes, rounded up across the logical transfer. Use a packed extent and a fixed logical element width for arrays.</td></tr>
+<tr><td><code>fillCells(Meter&amp;, CellSpan, Cell value, ByteTally&amp;)</code></td><td>Initialize the requested range, in logical cells or raw local-memory bytes. One unit per 16 bytes. The widths are 1, 4 or 8 as specified for the storage. A byte span has width 1.</td></tr>
+<tr><td><code>validateText(Meter&amp;, StringView, ByteTally&amp;) -&gt; TextFacts</code></td><td>Inspect UTF-8 in the shared VM algorithm. One unit per 16 bytes inspected, with the same rate for the checked text walks. A combined checked ingress can share a byte tally under the creating-copy policy below.</td></tr>
+<tr><td><code>scanElements(Meter&amp;, Range, Visitor, ScanTally&amp;)</code></td><td>Charge for elements or byte positions actually examined, including the terminating probe. Supply a fixed rate at the primitive instantiation. Use one unit per 16 positions for text bytes, interface entries, type-chain entries, explicit-GC items and array-append reference checks. Use one per element for mailbox actions and native reference/result validation.</td></tr>
+<tr><td><code>visitGraphNode(Meter&amp;, VisitTally&amp;)</code></td><td>One unit for each logical visit designated by the traversal, including a repeated probe when it does work. Use this for record fields, promotion and relocation edges, ancestry copied at spawn and return-buffer reuse probes. An explicit collection uses the one-per-16 scan rate.</td></tr>
+</tbody>
+</table>
+<p>The signatures are sketches.
+A byte or scan tally carries the element remainder for a single logical operation.
+As the cumulative count passes from <code>n</code> to <code>n+d</code>, it adds <code>ceil((n+d)/16) − ceil(n/16)</code> units, so splitting a span into chunks does not add units.
+A span or scalar-copy loop can post its extent once.
+A short-circuiting scan posts the prefix it examined; a fault or early return keeps the units already posted.
+Keep separate tallies where the current rule rounds distinct transfers (a child entry frame and its first initializer, for example).
+For paired comparisons one position is charged for the pair, as today's shorter-span formula implies.</p>
+<p>Keep <code>A = 8</code> at the operation that creates a logical allocation or first publishes the equivalent resource (a fiber, port or isolate).
+This is a fixed debit at the allocator or publication helper, alongside the copy and fill work.
+Use an explicit path for currently covered allocations, then account for newly covered ones as count changes.
+Charge one bounded event for each successful allocation, including one for each string and the backing array of a native string-array result.
+Reserving or releasing a quota is a separate operation.
+Small field stores, ordinary scalar operations and bounded formatting can use the flat instruction unit, with the existing fixed formatting surcharges retained during the first migration.
+No handler takes a predicted extent from the instruction operands solely for metering.</p>
+<p>Use logical operations to define a transfer.
+For example, copying a byte-array span to a host request should have one tally independent of any host-side staging.
+The choice to count two genuine VM passes (such as resizing with a zeroed backing allocation followed by a copy) must be explicit.
+Units from a hardware instruction, STL capacity expansion or internal byte alignment have no place in the contract.</p>
+</section>
+<section id="ZZ8DTF389Z" data-kind="section">
+<h2>Current charges and their destinations</h2>
+<p><code>caldril-contracts/intrinsics.json</code> declares 16 <code>opcodeCosts</code> entries and the costs of all 143 live intrinsics, including 97, whose cost comes from the opcode.
+<a href="../components/caldril-vm/src/runtime/vm/intrinsic_cost.generated.h">intrinsic_cost.generated.h</a> provides <code>kA</code>, <code>kB</code>, <code>bytes</code>, <code>intrinsicCharge</code>, <code>intrinsicAfterCharge</code>, <code>opcodeHasCost</code>, <code>opcodeCharge</code> and <code>opcodeAfterCharge</code>.
+The generator also updates the opcode spec table.
+A live intrinsic with the literal cost <code>1</code> pays the base only.
+Unlisted opcodes have the same base.
+The tables below enumerate all other formulas and include <code>THROW</code> and intrinsic 97 where they are explicitly named.
+In the tables <code>B(n) = ceil(n/16)</code>, <code>A = 8</code> and <code>1</code> is the base.
+The last column identifies count changes to review even when the instruction succeeds.
+The common slice and trap-time changes are in the next section.</p>
+<section id="51JQ5X85QE" data-kind="section">
+<h3>Opcodes</h3>
+<table>
+<thead>
+<tr><th>Instruction</th><th>Today</th><th>Where the primitive pays and where counts can move</th></tr>
+</thead>
+<tbody>
+<tr><td><code>STRING_CONST</code></td><td><code>1 + A + B(constant)</code></td><td>String heap copy and allocation. Creation can cover text validation under the same logical byte tally. Refused allocations lose the forecast debit.</td></tr>
+<tr><td><code>STR_EQ</code></td><td><code>1 + B(min(len(b), len(c)))</code></td><td>Byte comparison scan. Equal handles, unequal lengths and a first mismatch can consume fewer units.</td></tr>
+<tr><td><code>NEW_OBJ</code>, <code>NEW_OBJ_TID</code></td><td><code>1 + A + B(4·slots)</code></td><td>Successful object-slot allocation and zero fill, in four-byte cells. Refusals, invalid layouts, and default-field writes beyond the initial fill need explicit counts.</td></tr>
+<tr><td><code>MAKE_IFACE</code></td><td><code>1 + ceil(scan/16)</code></td><td>Visit actual interface entries in <code>tryFindInterfaceDispatch</code>. Earlier match, fast paths and invalid targets can lower the count. An actual interface-box allocation adds <code>A</code> if covered.</td></tr>
+<tr><td><code>CALL</code>, <code>CALL_IMPORT</code>, <code>CALL_CLOSURE</code>, <code>CALL_VIRT</code></td><td><code>1 + B(frameBytes)</code></td><td>Resolve inside dispatch. Use <code>initializeFrameStorage</code> for the callee's local-memory fill. Frame refusal can erase the forecast. The capped register/local fills stay covered by the base initially. Aggregate argument copies and argument/reference scans currently lack a variable debit.</td></tr>
+<tr><td><code>CALL_IFACE</code></td><td><code>1 + B(frameBytes) + ceil(scan/16)</code></td><td>Same frame rule and in-dispatch interface scan. An early match can cost less. A boxed receiver indexes the table directly. Drop the raw-receiver lower-bound lookahead and any repeated resolution.</td></tr>
+<tr><td><code>BOX_STRUCT</code>, <code>UNBOX_STRUCT</code>, <code>CPY_MEM</code></td><td><code>1 + A + B(copySize)</code> for boxing, <code>1 + B(copySize)</code> for the other two</td><td>Charge actual checked span copies, with the boxing allocation. Invalid address/layout and pre-copy refusals cost less. Decide whether to meter separate reference walks, zeroing and aggregate staging.</td></tr>
+<tr><td><code>RET</code></td><td><code>1 + B(returnSize) + B(nextInitializerFrameBytes) + visited</code></td><td>Copy the delivered aggregate and fill the next initializer frame where created. Preserve the one-per-candidate-buffer, frame and inspected register/local cell search, including visits before a trap. A discarded/scalar/bottom-frame return has no aggregate transfer. A failed copy or frame creation loses the forecast. Counting both existing staging and delivery copies, reference-offset scans or transient-buffer clearing would add units.</td></tr>
+<tr><td><code>THROW</code></td><td><code>1</code></td><td>Moves the pending message. It was paid at <code>TrapSetMessage</code>. Keep the base in the first migration. Charging growing unwind/handler searches or exception-root work would add units for <code>THROW</code> and other raise paths.</td></tr>
+<tr><td><code>ISOLATE_SPAWN</code> (intrinsic 97 lowers here)</td><td><code>1 + A + B(frameBytes) + B(firstInitializerFrameBytes) + B(bytes)</code></td><td>Parent charges bootstrap serialization and publication. The child entry and first initializer fill debit when they run, with the handoff policy below. Replaying readiness is a completion. Actual graph/manifest scans, decode copies and allocations, and failed or partially built bootstraps can change counts.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="GY41M0P2EY" data-kind="section">
+<h3>Intrinsics</h3>
+<table>
+<thead>
+<tr><th>IDs and handlers</th><th>Today</th><th>Where the primitive pays and where counts can move</th></tr>
+</thead>
+<tbody>
+<tr><td>1 <code>PrintI32</code>, 4 <code>PrintBool</code>, 5 <code>PrintString</code></td><td><code>1 + A + B(12)</code>, <code>1 + A + B(6)</code>, <code>1 + A + B(len(value))</code> respectively</td><td>Charge the console request's outgoing byte copy and logical allocation. Formatted integers and Booleans, including their newline, still round to one byte unit. Including the four framing bytes or separately charging staging would change some counts. A failed enqueue, grant or validation may do less work.</td></tr>
+<tr><td>7 <code>StringConcat</code>, 8 <code>Substring</code>, 179 <code>StringCut</code></td><td><code>1 + A + B(len(a)+len(b))</code>, <code>1 + A + B(min(length,len(s)−offset))</code>, <code>1 + A + B(min(toByte,len(s))−fromByte)</code></td><td>Copy the checked output span or joined spans with one tally. Rejected ranges and failed allocations can drop the estimate. Repeated staging or a separate UTF-8 pass can add units.</td></tr>
+<tr><td>9 <code>StringCompare</code>, 41 <code>StringStartsWith</code>, 47 <code>StringStartsWithAt</code></td><td><code>1 + B(min(len(a),len(b)))</code> or <code>1 + B(len(value))</code> for prefixes</td><td>Logical byte scan through the mismatch or successful prefix. Length/offset rejection and short-circuits cost less where the prefix shrinks by a unit.</td></tr>
+<tr><td>10 <code>ArrayNewLegacy</code>, 23 <code>ArrayNew</code></td><td><code>1 + A + B(4·operand0)</code> or <code>1 + A + B(witnessWidth·length)</code></td><td>Allocate and zero-fill at actual 1/4/8-byte width (legacy 4). Shape/length/budget failures pay for completed work.</td></tr>
+<tr><td>14 <code>GcCollect</code></td><td><code>1 + ceil(live/16) + ceil(visited/16)</code></td><td>Explicit GC uses the scan meter on actual roots, references, heap slots and stores. Preserve the live-count term initially as one unit per 16 live slots processed with a separate tally. Removing that term, or covering visits missed by the current aggregate counter, changes counts. Opportunistic GC keeps its execution meter inactive.</td></tr>
+<tr><td>20 <code>FiberSpawn</code>, 51 <code>FiberSpawnWithCancel</code></td><td><code>1 + A + frames + B(spawnFrameBytes(f))</code></td><td>Fiber publication, actual ancestry copy with one visit per ancestor/frame and actual entry local-memory fill. Failure during limits, closure resolution or setup may remove forecast charges. Covering previously unmetered argument/storage work adds units.</td></tr>
+<tr><td>36 <code>StringToUtf8</code>, 37 <code>StringFromUtf8</code></td><td><code>1 + A + B(len(s))</code> or <code>1 + A + B(len(b))</code></td><td>Copy the actual string or packed byte span and use shared text validation at ingress where required. Counting validation and copy separately, or failure after one but before the other, changes counts.</td></tr>
+<tr><td>39 <code>I32ToString</code>, 101–103 <code>F32ToString</code>/<code>I64ToString</code>/<code>F64ToString</code>, 145 <code>SourceNumberToString</code>; 40 <code>BoolToString</code></td><td><code>1 + A + 2</code> for numerics, <code>1 + A</code> for Bool</td><td>Pay allocation and bounded formatting/copy. Keep the existing fixed two-unit numeric charge and zero Boolean byte surcharge initially. Moving to length-based text alone lowers many numeric charges, raises Bool, and changes failure counts.</td></tr>
+<tr><td>52/54/109/111/113/115 <code>BoxI32</code>/<code>BoxBool</code>/<code>BoxU8</code>/<code>BoxF32</code>/<code>BoxI64</code>/<code>BoxF64</code>; 61 <code>Fail</code>, 69 <code>OkTyped</code>, 75 <code>OkWithToken</code>, 131 <code>ToObject</code></td><td><code>1 + A</code></td><td>Preserve one event per logical box/carrier allocation. Fast paths returning an existing object, refused allocation and paths creating more than one object can differ.</td></tr>
+<tr><td>56 <code>ArraySlice</code>, 57 <code>ArrayResize</code>, 58 <code>ArrayPush</code></td><td><code>1 + A + B(width(a)·n)</code>, where <code>n</code> is respectively the bounded slice, new length, or old length plus one</td><td>Fill or copy the destination's logical extent. Keep the destination-byte tally once initially. Paying both an initial zero-fill and subsequent copies, or scans of reference elements, increases counts. Rejected ranges can cost less.</td></tr>
+<tr><td>74 <code>TokenGetName</code>, 139 <code>TrapMessage</code>, 163 <code>InstanceTypeIdentity</code></td><td><code>1 + A + B(bytes)</code></td><td>The string allocation and copy already supply the observed byte count. Paths with no message or invalid token/type/refused allocation can lose a forecast.</td></tr>
+<tr><td>83 <code>IsolateJoin</code></td><td><code>1 + A·made + B(bytes)</code></td><td>The actual result allocation and copy use the completing drive's meter. A failed/empty completion only pays for work it did.</td></tr>
+<tr><td>85 <code>Cast</code>, 86 <code>TypeTest</code>, 130 <code>InterfaceOf</code></td><td><code>1 + ceil(depth(value)/16) + A·made</code></td><td>Type ancestry and interface lookup use actual probes. Preserve one combined tally, and pay for an interface box only where allocated. Null, exact and other fast matches, early hits, and template/type failures can all move counts.</td></tr>
+<tr><td>87 <code>Promote</code>, 142 <code>ModuleConstantPublish</code>, 172 <code>ModuleStatePublish</code>, 168 <code>TrapSetPayload</code></td><td><code>1 + A·copied + B(bytes) + visited</code> for the first three, 142 also <code>B(len(key))</code>. 168 is <code>1 + visited</code>.</td><td>Move accounting into promotion, relocation and the constant-key helper. Pay successful unique copies and packed payload, or relocation visits. Today's array promotion reports four bytes per element, including packed and wide arrays. Using the actual width, covering edge scans on the copying path or retagging on the relocating path, and retaining work on failed promotion/relocation all change counts. A conventional-store trap payload stays base-only absent added walks.</td></tr>
+<tr><td>89 <code>MailboxCreate</code>, 90 <code>MailboxSend</code>, 93 <code>MailboxClose</code>, 95 <code>MailboxSendWith</code></td><td><code>1 + A</code>, <code>1 + B(len(bytes))</code>, <code>1 + queued(mailbox)</code>, <code>1 + B(len(bytes)) + len(caps)</code></td><td>Port publication, copying the actual request, visiting queued messages dropped and capabilities inspected. Full/closed queue, validation, or partial attachment scanning changes paid work. New accounting for released attachments on close adds units.</td></tr>
+<tr><td>91 <code>MailboxTryReceive</code>, 92 <code>MailboxReceive</code>, 96 <code>MailboxTakeCaps</code></td><td><code>1 + A·made + B(bytes) + caps</code> for receive, <code>1 + A + B(4·caps)</code> for take</td><td>Pay actual delivery and mint work, at the accepting drive, and copying four-byte capability bindings into the result array. Empty receives have no delivery. Partial mints and failed copies currently can lose the entire after-charge.</td></tr>
+<tr><td>100 <code>ServiceRequest</code></td><td><code>1 + B(len(request)) + 2·A·made + B(bytes)</code></td><td>Copy the sent request and delivered response with separate tallies. The success path makes a result and byte array. The error path sets <code>made</code> too, but makes only the result, so charging actual allocations removes eight units there. Work paid on a partially failing request/response can change.</td></tr>
+<tr><td>104–108 <code>StringParseI32</code>/<code>U8</code>/<code>I64</code>/<code>F32</code>/<code>F64</code>, 195 <code>StringParseF64OrNan</code></td><td><code>1 + A + B(len(s))</code>, without <code>A</code> for 195</td><td>Scan deterministic parser input and charge the actual carrier allocation. Early invalid input, prefix/trailing work, repeated passes and rejected carriers can change counts.</td></tr>
+<tr><td>128 <code>EqualsBuiltin</code>, 129 <code>HashBuiltin</code>, 132 <code>FormatBuiltin</code></td><td><code>1 + B(min(len(a),len(b))) + visited + B(bytes)</code>, <code>1 + B(len(value)) + visited + B(bytes)</code>, <code>1 + A + B(bytes) + visited</code></td><td>Move field/box visits and text compare/hash scans into their shared loops. Use one nested-text tally per graph. Identity/size/early mismatch paths can reduce charges. The current generic length reader also treats a live array as having a length, so a path that compares or hashes its identity can lose that forecast. Formatting can return the same string, so paying allocations when they occur can remove <code>A</code>. Charging both directions of graph probes, or retaining visits before failed work, can add units.</td></tr>
+<tr><td>138 <code>TrapSetMessage</code>; 141 <code>ModuleConstantAcquire</code>, 143 <code>ModuleConstantAbort</code></td><td><code>1 + B(len(message))</code>; <code>1 + B(len(key))</code></td><td>Pay the message copy, and key scanning/hash/owned-key copy, also shared with 142. Map lookup must have a canonical work definition, including key equality and any wake scan, before extra probes are charged. A parked acquire pays lookup work on its actual attempt/completion.</td></tr>
+<tr><td>144 <code>ArrayAppend</code></td><td><code>1 + A + B(width(values)·len(values)) + ceil(len(values)/16)·isRef(values)</code></td><td>Charge payload copy and the write-barrier scan, one per 16 reference elements. The append can reuse backing storage, move the old prefix or self-append. Paying actual growth and relocation rather than the fixed <code>A</code> and source span changes those counts. Avoid host allocator capacity determining the bill.</td></tr>
+<tr><td>165 <code>StringCodePoints</code>, 166 <code>StringAdvance</code></td><td><code>1 + B(bytes)</code></td><td>Preserve actual UTF-8 walk bytes under the shared scan/validation primitive, including zero-byte ASCII and cached whole-range cases. Currently an invalid/trapping call can discard reported work. Creation-time fact validation and charging for failure prefixes can move counts.</td></tr>
+<tr><td>167 <code>StringIndexOf</code></td><td><code>1 + B(len(s)−fromByte+len(needle))</code></td><td>Count the shared two-way search's deterministic text/needle probes. Early match, empty or too-long needle and invalid offset can reduce work. Repeated needle/haystack probes make a different count from one presumed linear span.</td></tr>
+</tbody>
+</table>
+<p>The other live intrinsic rows have literal cost <code>1</code> (including all fixed-work fdlibm rows).
+Initial coverage of a primitive can expose work absent from these rows.
+Examples are a relocating-store write barrier reached through <code>ArraySet</code> or ordinary field/indirect stores, an array truncate that actually clears cells, wait-list work on cancel/join and store cleanup.
+The initial compatibility migration must explicitly choose which work remains covered by the base or the resource limits and audit the rest when enabling additional sites.</p>
+</section>
+<section id="AM80R7WJ3X" data-kind="section">
+<h3>Hand-written paths and accounting</h3>
+<table>
+<thead>
+<tr><th>Source path under <code>components/caldril-vm/src/</code></th><th>Current accounting and migration</th></tr>
+</thead>
+<tbody>
+<tr><td><code>runtime/vm/metering.cpp</code> and <code>metering.h</code></td><td>The readers fetch intrinsic arguments from r1 onward and opcode registers/immediates. They check handle tags/liveness for <code>len</code>, <code>width</code> and <code>isRef</code>, compute witness width, walk class depth (unwrapping interface boxes and adding interface count), inspect mailbox occupancy and allocation counts, and obtain native ancestor count and resolved closure frame sizes. Opcode reads also obtain constant lengths, class slots, interface counts, copy and return sizes, and first/next initializer sizes. Missing data generally contributes zero, a negative operand contributes zero, and invalid array witnesses use the four-byte fallback. Remove these readers. The operation uses the resolved span, width, loop and checked allocation it already needs.</td></tr>
+<tr><td><code>runtime/vm/vm_interpreter.cpp</code>, <code>vm_fibers.cpp</code>, <code>meter_report.h</code></td><td>A counted dispatch charges the generated before terms and the flat unit, or rewinds the PC when the charge exceeds a partly spent share. <code>CALL_IFACE</code> can check a lower bound before resolving. A call resolution can fail before dispatch but holds the trap for the dispatch boundary. The interpreter translates <code>visited/copied/bytes/made/caps</code> using the generated after switch, resets the report and checks the new balance. A caught hard trap discards the report except for <code>RET</code> reuse visits. <code>chargedBlockedFrame</code> and <code>blockedPc</code> identify charged service, port, isolate join/readiness and module-constant resumes. Fiber joins and timers can resume after the opcode. Replace the report with direct charges and separate first dispatch from continuation dispatch.</td></tr>
+<tr><td><code>runtime/vm/intrinsics/intrinsic_handler.h</code>, <code>protocol_intrinsics.h</code>, <code>string_intrinsics.h</code>, <code>utf8_text.h</code>, <code>box_intrinsics.h</code>, <code>token_intrinsics.h</code>, <code>trap_intrinsics.h</code>, <code>module_constant_intrinsics.h</code>, <code>module_state_intrinsics.h</code>, <code>promotion_intrinsics.h</code></td><td><code>visit</code> and <code>meterBytes</code> record graph fields, nested compare/hash bytes, text produced and boxes followed. String UTF-8 handlers return walk bytes. Interface boxing reports one allocation. Promotion reports copied nodes and payload bytes, and relocating promotion and trap payload report traversed references. Replace with shared primitives at the loop, allocator or copy. <code>memory/promotion.cpp</code> accumulates <code>PromotionStats</code> and <code>memory/relocation.cpp</code> accumulates <code>RelocationStats</code>; the compatibility/fixup work and attempts at nodes already seen need explicit visit rules. Constant waiter wakeups and inserted key copies need auditable scan/copy coverage.</td></tr>
+<tr><td><code>runtime/vm/intrinsics/isolate_intrinsics.h</code>, <code>service_intrinsics.h</code>, <code>fiber_intrinsics.h</code>, <code>memory/gc_heap.cpp</code>, <code>memory/store.cpp</code></td><td>Receive, join and service completion record allocation/byte/capability reports. Taking caps reports the moved capability count. Fiber spawn charges ancestry/frame forecasts; <code>GcCollect</code> adds <code>lastCollectionWork</code>. The GC counter advances in root-cell accounting, <code>noteHandle</code>, <code>markValue</code> and sweep/store slot accounting. Charge delivery, cap loops, frame fill and explicit GC directly. Automatic GC remains execution-free, including when a host-native result triggers it. Decide whether to include GC bookkeeping that is guarded for preparation but missing from the C0 counter (for example typed root offset scans and store maintenance) before switching.</td></tr>
+<tr><td><code>runtime/vm/opcodes/native_ops.h</code>, <code>host_abi/caldril_native.cpp</code>, <code>runtime/vm/natives/natives.cpp</code>, <code>runtime/vm/memory/gc_heap.cpp</code></td><td><code>CALL_NATIVE</code> increments the independent native-call quota, passes a pointer to the counted slice balance on the native call state, and the hot loop checks a possible native overdraft after return. <code>newString</code> checks single/batch heap first, then subtracts <code>A+B(text bytes)</code> before UTF-8 validation and copy. <code>rill_native_return_string_array</code> passes the same pointer to <code>allocStringArrayInStore</code>. There the array extent, batch heap and handle ceiling are checked before deducting <code>8·(count+1)+B(text bytes+4·count)</code>. Per-element length, single-allocation and UTF-8 validation then run while staging. The batch publishes together. The result validator debits one per array element, class field, struct reference offset and eligible boxed reference slot before its scan. The packed builder already cached its UTF-8 facts and skips the result-graph walk. Replace the raw pointer with the current meter and put charges in ingress/graph primitives. Invalid UTF-8 or lengths, partial validation, an early invalid result edge and allocation failure move the counts. Metering present native array/object/map builders, reserves or host result-graph nodes beyond the slot scans would add units. User callback computation and host copies outside the VM stay outside C0.</td></tr>
+<tr><td><code>runtime/vm/opcodes/control_flow_ops.h</code>, <code>module_initialization.cpp</code>, <code>vm_exec_internal.h</code>, <code>vm_exec.cpp</code></td><td><code>RET</code> counts attempted reuse probes during the search and charges the declared aggregate and next initializer frame before dispatch. <code>pushNextModuleInitializer</code> and <code>initializeFrameStorage</code> supply the actual frame fill boundary. Root entry and first initializer setup at begin are allocation-accounted host work. The prepared snapshot is captured from the private probe and its saved units are debited once by <code>restoreInitialization</code>; checks, heap peaks and part of the setup frame reservation carry forward. Use the same fill/copy operations for fresh dispatch. Preserve the setup exemption and the snapshot's synthetic prefix debit as described below.</td></tr>
+<tr><td><code>runtime/vm/opcodes/call_ops.h</code>, <code>isolate/spawn_manifest.cpp</code>, <code>isolate/bootstrap_transfer.cpp</code>, <code>isolate/isolate.cpp</code></td><td>Parent <code>ISOLATE_SPAWN</code> reports the successfully encoded blob size after <code>encodeIsolateBootstrap</code>. <code>StagingCharge</code> and argument/port buffers reserve logical quota bytes, including 64 bytes per staged node and 32 per staged slot. Manifest/capability scans and encoder graph traversal, child decode/allocation, initial arguments and child result serialization have no separate execution debit today. The precharge for child frames is made entirely in the parent. Meter actual serialization via copy/fill and graph primitives. Keep memory reservations. Child startup charging and additional coverage need the explicit handoff decision below.</td></tr>
+<tr><td><code>runtime/vm/preparation_work.h</code>, <code>vm_exec.cpp</code>, <code>vm_interpreter.cpp</code></td><td>The private initializer probe has a 1,048,576-unit guard in addition to the ordinary counted prefix. It uses <code>PreparationWork::check</code> for the raw interface-call lower bound and <code>debit</code> for the precharge and helper work. The second ledger can stop inside an operation of the disposable probe; refusal discards the probe and falls back to fresh initialization. Captured C0 units come from the execution count, not the private work counter. Preserve both ledgers, the eligibility filter and the private hard-stop property.</td></tr>
+<tr><td>Private preparation hooks in <code>runtime/vm/</code></td><td><code>intrinsic_handler.h</code> and <code>protocol_intrinsics.h</code> debit graph visits, text lengths and formatting lookups. <code>utf8_text.h</code> debits its walked bytes and <code>gc_heap.cpp</code> debits lazy text classification, root/live handle and slot visits, frame cells, reference offsets, transient roots and store roots. <code>control_flow_ops.h</code> debits local/storage layout and reference-offset scans and buffer-reuse probes. <code>exception_roots.h</code>, <code>memory/root_set.h</code> and <code>isolate/isolate.h</code> debit exception/frame/store/module roots. <code>memory/promotion.cpp</code> debits compatibility walks, copies and exception roots, <code>memory/relocation.cpp</code> debits pending nodes, array/class/value offsets and exit checks, and <code>memory/store.cpp</code> debits exited/store/free-ID scans. Preserve the current raw-work checks at a pre-loop or bounded-chunk guard, even where C0 debits after a copy. Replacing a raw byte with a sixteenth of a work unit or removing the old conservative component could admit a probe previously refused. An extra check could cause the opposite. Both affect <code>rill_program_initialization</code> and snapshot eligibility.</td></tr>
+<tr><td><code>runtime/vm/memory/allocation_budget.h</code>, <code>isolate/budget.cpp</code>, <code>isolate/isolate.cpp</code></td><td><code>checkSingle</code>, <code>checkHeap</code>, <code>checkBatch</code>, <code>charge</code>, <code>chargeBatch</code> and reservation/commit/release protect memory, including live allocations and ancestor/subtree quotas. Preparation records checked high-water values even for operations that do not commit. <code>MemoryCharge</code>, <code>HeapReservation</code>, <code>LiveAllocationReservation</code> and the frame storage helper preserve before-work checks for allocations and call depth. Port, queue, fiber, native and inflight counters constrain separate resources. Keep these checks, ordering, and logical byte/slot definitions. Use the meter only when an allocation/copy/visit actually occurs. Move any child snapshot replacement reservation ahead of cloning if necessary to ensure the clone itself satisfies the pre-work memory rule, and review eligibility and failure ordering if that check changes.</td></tr>
+<tr><td><code>host_abi/caldril_host.cpp</code>, <code>tools/host/cli_host.cpp</code>, <code>tools/browser/browser_host.cpp</code>, <code>tools/browser/caldril-runtime.js</code>, <code>components/caldril-vm/hosting/dotnet/Caldril.Hosting/RillMachine.cs</code></td><td>ABI step and poll accumulate <code>steps_used</code>; <code>caldril-run</code> requests up to 50,000 units or the total remaining. Browser <code>advance</code> drains page work, forwards step/poll, and sums the units. Browser JS limits the slice, polls owed work after the total, and returns decimal counts and the same exhaustion line as <code>caldril-run</code>. .NET applies its total, deadline and cancellation at drive boundaries and does one poll at the total. Browser output/file extraction, JS host requests and wall-clock waits add no C0 charge. Keep host totals in the host drivers and align the terminal/owed-poll policy explicitly. Different slice boundaries can move output callbacks, progress notifications, deadlines or cancellation points.</td></tr>
+</tbody>
+</table>
+<p>Loader and verifier work have their own allowance, including <code>chargeLoaderWork</code> in <code>module_image.cpp</code> and <code>register_moves.cpp</code>.
+Their validation and other host setup are outside the execution meter.
+The new primitive API must allow those users to keep their own checks.</p>
+</section>
+</section>
+<section id="EERB01YDTG" data-kind="section">
+<h2>Step, total and parked work</h2>
+<ol>
+<li>A positive step (and a public step of zero normalized to one unit) enters at a boundary.
+The scheduler supplies a positive remaining share to admit a new dispatch.
+Charge one unit when it enters dispatch, including an instruction that returns, traps or parks.
+If the share or overall step is already spent, admit owed completions only.
+When allocating an isolate's slice, cap it by the VM step's actual remainder so a later isolate cannot start extra work against a share that another isolate has already spent.</li>
+<li>As an instruction calls primitives, units accumulate.
+Unsigned checked/saturating arithmetic handles large sums and no narrowing into a signed balance is needed.
+The runtime yields or returns only at the instruction boundary, a natural suspension, or an ordinary guest trap.
+An exhausted execution meter never interrupts a copy, allocation, validation or graph walk.
+A budget stop keeps the fiber at the head of its ready queue.
+Preserve the ordinary failure and commit rules of the underlying operation.</li>
+<li>An instruction that parks publishes a typed pending operation carrying its continuation and the source location needed for a completion fault.
+A ready continuation consumes that operation directly, using the current drive's meter, with zero flat dispatch charge.
+It may park again.
+A poll admits continuations and scheduler/fault delivery only.
+The design removes charge-only replay state (<code>chargedBlockedFrame</code>, matching frame ID and PC, <code>mayOverdraft</code>, pre-dispatch PC rewind for cost, and the <code>MeterReport</code>/after-charge switch).
+Keep PCs and frame identities still needed for traps, joins, root lifetimes and debugger observation.
+Define how completion events appear in traces before changing the current replay traces.</li>
+<li>At the next boundary report all consumption, including the overdraft.
+For example, with three units left, an instruction charges one plus five during its work.
+It finishes and the drive reports six more units.
+Today, a six-unit <em>before</em> charge following earlier work can split the drive just before that instruction.
+It normally still runs in the next positive slice, even against the host total, but its work/result, diagnostic and stop can be observed in a different drive.</li>
+<li>The host caps a positive slice by its total remainder.
+At the first boundary with <code>total &gt;= limit</code>, it starts no new guest instruction and reports exhaustion with the count reached if the machine is still runnable.
+The crossing instruction can overdraw by its work after the limit, subject to the existing resource bounds and the work its algorithm performs.
+The amendment adds no hard cap inside an instruction.
+An owed continuation can add units in the final poll without taking a new dispatch.
+Preserve an ordinary exit/trap already reached by the crossing instruction or owed completion, and review this precedence explicitly for an overshooting terminal instruction.
+Today <code>caldril-run</code> and browser can stay in an owed poll loop where .NET makes a single poll and reports a stopped run if it is still live.
+Align or specify that difference before changing it.
+Only <code>caldril-run</code>/browser present the instruction exhaustion line; .NET has its StepLimit result.
+Total limits and published accounting use the same units.</li>
+</ol>
+<p>On the first step that can install a prepared initializer snapshot, require the full captured initializer charge to fit the share before installing it.
+Debit the saved logical prefix before running entry.
+If it cannot fit, run the original prefix with the new boundary rule and meter its actual work.
+Restore still checks recorded heap/quota/depth peaks, GC settings and entry compatibility, and falls back to fresh initialization to preserve a refusal's location and reason.
+Keep physical cloning outside execution charging to give prepared and fresh runs the same total, even though which drive stops at a prefix boundary can change.
+Bump or bind any snapshot/accounting caches to the charging version.
+Review the synthetic prefix exception explicitly if the owner wants every physical copy metered.</p>
+<p>For child startup, recommend metering encode/manifest work in the parent and actual startup work in the child where a machine-driven scheduler can collect a separate startup debit before the first child instruction.
+A poll may service already owed startup once but may not start new bytecode.
+Startup can trap independently under pre-work memory limits.
+Whole-launch accounting must include the startup debit exactly once even if the child fails.
+For a worker-backed child, avoid sharing a mutable slice balance or billing based on when its OS thread happens to run.
+Keep uncounted native runs uncounted.
+If a counted profile can use workers, specify how to hand their startup units to the machine at a deterministic boundary, or instead retain the two child frame charges on the parent as a logical prelaunch operation performed there.
+Moving that debit changes whose share overdraws and what a host limit can prevent.</p>
+</section>
+<section id="P74M1ZAVCE" data-kind="section">
+<h2>Portable counts</h2>
+<p>Use one implementation per primitive in the shared runtime.
+Charge logical spans and cells, canonical interface/type table order, the VM's UTF-8 decoding rules, and the VM's graph order with explicitly defined early exits.
+Use common byte comparison/search and numeric parsing semantics for measured prefixes, or an explicitly defined logical scan independent of libc++/libstdc++ behaviour.
+Never count library comparisons, hash bucket order, allocator capacity, physical object size or elapsed time.
+Check graph memoization, compact cell widths and batching round-off against native and WebAssembly on the supported feature intersection.
+Isolate-only paths must follow the same logical definitions when supported.
+Use identical input and service completions and compare stdout, trap details, total units and stop boundaries at several slice widths.
+Keep interpreter-driven collection unaffected by metering and ensure cached and uncached text representations use the same logical rule through the creating-copy policy.
+Host-dependent input/cancellation timing remains governed by <code>VM-DIAG-003</code>.</p>
+</section>
+<section id="VFHC6RBMTK" data-kind="section">
+<h2>Owner review before implementation</h2>
+<p>The last column of both inventory tables identifies changed charge shapes.
+The following decisions settle the policy behind them.</p>
+<ol>
+<li><strong>Work extent and trap counts.</strong>
+Approve paying the deterministic prefix actually seen, retaining it on guest traps and billing allocation on successful creation.
+This removes forecasts on cheap paths and early failures, preserves debits made before a later failure, and can let a fixed total reach a different instruction.
+Decide where a single logical byte stream covers ingress/text classification, two buffers in a return, and fill plus copy in resizes.
+Keep the present one-tally conventions and fixed scalar-formatting surcharge initially.
+Retain current validation timing and byte-text semantics, including ill-formed ordinary byte strings.
+If validation is moved to creation, cache facts for all ingress without adding a new guest refusal, and account for queries seeing a cached fact.</li>
+<li><strong>Coverage and width.</strong>
+Decide whether the first cut also charges register/local initialization (currently capped at 2,048), aggregate argument copies and reference validation, native builders, capacity-independent array growth, bootstrap and manifest graph scans, write barriers in relocating stores, extra explicit-GC work, waiter scans, and exception unwinding.
+Approve any addition explicitly.
+Keep opportunistic GC, host work and load/setup outside execution C0.
+Keep the explicit-GC live surcharge as a separate observed tally and decide how to charge logical allocation for mailbox/fiber/isolate publication and packed/wide promotion copies.
+Existing allocation cap and scope rules stay ahead of resource consumption.</li>
+<li><strong>Boundary and outcome.</strong>
+Confirm ordinary exit/trap precedence on an overshoot and the final owed-poll policy across hosts.
+Confirm that an instruction reached late in a slice can now run before the host can observe progress or act on a deadline/cancellation.
+Inspect traces of a parked call and first entry boundary.
+Compare exhausted PC, output, counters, steps and diagnostic for a rejected allocation, a late expensive instruction, a failing completion, and an exit at/over the total.</li>
+<li><strong>Prepared startup and isolate transfer.</strong>
+Keep the saved logical initializer bill on a fitting positive step and the private preparation guard.
+Ratify any changed preparation eligibility and preservation of historical checked peaks.
+Choose child startup attribution before billing child frame fills or decode work, including child failure and parent readiness replay.
+This controls which isolate crosses the limit and when child effects become visible.</li>
+</ol>
+</section>
+<section id="2RP153QZY5" data-kind="section">
+<h2>Migration milestones and spec edits</h2>
+<ol>
+<li>Land the measurement and agree on the count and trap deltas.
+Take metered native/WASM traces and freeze a few witnesses for successful, short-circuiting and failing work.
+Specify the logical tally boundaries and the memory prechecks at each caller.</li>
+<li>Introduce copy, fill and text primitives at existing checked memory and ingress boundaries.
+Add scan/visit adapters for type/array/GC/record/promotion/transfer work and thread the private preparation guard through those paths.
+Compare primitive tallies in diagnostics or tests while continuing to bill the current model.
+Instrument the legacy paths that have no matching primitive so that a coverage omission is visible.</li>
+<li>Move park/replay cases to continuations and wire execution debit and overdraw handling through the scheduler.
+Keep one charge for initial dispatch and direct charges on delivery during step or poll.
+Validate normal scheduling, poll-only delivery, diagnostics and debugger frames.
+Keep the old behaviour until the accounting switch as a whole can land.</li>
+<li>Switch all counted drives, prepared prefix handling and host total policies together with the spec and recorded-count updates.
+Remove generated cost expressions and the readers only after the mapped paths exercise their common primitives.
+Keep intrinsic identity, signature/grant and ABI generation.
+Refresh conformance, the recorded corpus and the prepared-program counts, document the change for consumers, and rerun the Release A/B plus a native/WASM cross-check.</li>
+</ol>
+<table>
+<thead>
+<tr><th>Rule</th><th>Amendment needed at the switch</th></tr>
+</thead>
+<tbody>
+<tr id="YMKRYKC5AH" data-kind="table-row"><td><code>OPCODE-006</code></td><td>Replace the forecast table and generated formulas with the flat unit plus specified primitive work and units. Specify call/aggregate/initializer/child fills, actual lookup probes, setup as an exemption and where copies count.</td></tr>
+<tr id="9596GBWC6B" data-kind="table-row"><td><code>INTRINSIC-004(5)</code></td><td>Replace the declared per-operand cost language and after reports with common primitive coverage and canonical logical work. Keep the constant-times-charge bound on handlers and specify work done before a failure. Intrinsic identity, binding and grant clauses stay in force.</td></tr>
+<tr id="ZRJTFYJ4Z4" data-kind="table-row"><td><code>HOST-STEP-002</code></td><td>Admit while there is positive credit and stop at the first spent boundary. Define an overdraft, natural suspension, once-only flat dispatch, poll-only continuations, actual debit on a fault, aggregate use across isolate shares and native ingress.</td></tr>
+<tr id="TWD36J6BRJ" data-kind="table-row"><td><code>VM-DIAG-014</code></td><td>Describe counts and exhaustion at the completed crossing boundary, including the count reached, host total and owed-poll/terminal precedence.</td></tr>
+<tr id="ZYBKPXZ5GE" data-kind="table-row"><td><code>OPCODE-007</code></td><td>Record the measured primitive units of fresh initialization. State snapshot fit, prefix debit, fallback under the new slice rule, and exemption of the physical clone. Retain independent allocation/eligibility checks.</td></tr>
+</tbody>
+</table>
+<p>Review the dependent wording in <code>CONTRACT-HOST-009/010/011/012</code> (reporting, .NET limit and snapshot), <code>CONTRACT-NATIVES-004/008</code> (native validation/copy currently described as charged ahead), <code>INTRINSIC-007</code> (string scan bounds), and <code>VM-DIAG-001</code> (continuation observation) when the specific choices are settled.
+Memory limits in <code>VM-STORE-002</code> and <code>VM-LOAD-019</code> still apply before work.</p>
+</section>
+</article>

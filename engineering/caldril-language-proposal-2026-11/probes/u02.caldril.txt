@@ -1,0 +1,6 @@
+fn main() -> i32 {
+  let mut total = 0;
+  let add = fn(n: i32) -> i32 { total = total + n; return total; };
+  add(2);
+  return add(3) * 10 + total;
+}

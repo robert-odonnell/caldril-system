@@ -1,0 +1,21 @@
+record Circle(r: f64);
+record Rect(w: f64, h: f64);
+type Shape = Circle | Rect;
+enum Color { Red, Green }
+fn area(s: Shape) -> f64 {
+  switch (s) {
+    case is Circle: return s.r * s.r;
+    case is Rect: return s.w * s.h;
+  }
+}
+fn code(c: Color) -> i32 {
+  switch (c) { case Color.Red: return 1; case Color.Green: return 2; }
+}
+fn main() -> i32 {
+  let xs = [1, 2];
+  let ys = [0, ...xs, 3, ...xs,];
+  let mut s: string? = null;
+  s ??= "a";
+  let v = x is Circle ? 1 : 2;
+  return ys.length();
+}

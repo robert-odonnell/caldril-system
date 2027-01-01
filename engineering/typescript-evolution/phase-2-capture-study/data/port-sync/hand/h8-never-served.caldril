@@ -1,0 +1,16 @@
+// H8: a writer waits for an owner that is alive, has a mailbox, and never serves: the owner parks
+// in a plain Fib.join of the writer. Nothing else can end that wait, so the request gives up after
+// Bindings.patience() turns and the write fails with ServiceFailed (deadline exceeded).
+using Std;
+fn main() -> i32 {
+  let s = capture<string>("a");
+  Bindings.open();
+  let w = Fib.spawn(fn() -> i32 {
+    try { s.set("w"); Console.println("writer resumed"); }
+    catch (ServiceFailed) { Console.println("writer: ServiceFailed"); }
+    return 0;
+  });
+  Fib.join(w);                // parks in the join; never drains
+  Console.println(s.get());   // a
+  return 0;
+}

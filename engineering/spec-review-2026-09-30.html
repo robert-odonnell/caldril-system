@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Specification review, 30 September 2026: Caldril findings and triage</title>
+<article id="4P7NA51G1Q" data-kind="log">
+<h1>Specification review, 30 September 2026: Caldril findings and triage</h1>
+<p>This is an external review of the Caldril specification at <code>e4afa64</code> (still <code>main</code> at 10:20 UTC on 2026-09-30).
+It was given to the owner on 2026-10-01.
+</p>
+<p><strong>How the review was done.</strong>
+All 80 indexed technical chapters were read, along with governance and the indexes.
+Selected implementation paths were inspected statically.
+Nothing was executed; the program fragments are reasoning witnesses, not reproductions.</p>
+<p><strong>What severity means.</strong>
+Severity describes the written contract; it does not count bugs.</p>
+<p><strong>One suspicion was disconfirmed.</strong>
+The review suspected that a concrete <code>await</code> could hang.
+It does not: the implementation already joins the worker before reading its result (<code>MirCompiler.cs</code> 1524–1544, 2257–2274, 3238–3274).
+L2 below is therefore a specification gap only.</p>
+<p><strong>Deliberate choices are not findings.</strong>
+The review did not count these as defects:</p>
+<ul>
+<li>persistent array <code>push</code>, and <code>pop</code> that does not remove;</li>
+<li>raw-byte strings;</li>
+<li>no catch-all exceptions;</li>
+<li>hard traps that bypass <code>finally</code>;</li>
+<li>flat dependency injection;</li>
+<li>no general RAII;</li>
+<li>the restricted generic envelope.</li>
+</ul>
+<section id="HBPZSM95X2" data-kind="section">
+<h2>Findings</h2>
+<p><strong>Kind</strong> says what the repair needs:</p>
+<ul>
+<li><strong>decision</strong>: the owner chooses between semantics.</li>
+<li><strong>amend+code</strong>: the specification and the code both change.</li>
+<li><strong>amend</strong>: the specification text changes.</li>
+<li><strong>editorial</strong>: the wording contradicts itself.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Id</th><th>Sev</th><th>Rules</th><th>Finding</th><th>Witness</th><th>Proposed repair</th><th>Kind</th></tr>
+</thead>
+<tbody>
+<tr><td>F1</td><td>High</td><td>VM-CAP-002(2), VM-PORT-001(3), VM-VAL-006(3), VM-VER-005(1)/-011(2)</td><td>A Transport slot is only a storage annotation, so scalar bits can reach capability storage. That breaks per-binding unforgeability within an isolate. It is not a cross-isolate escape.</td><td><code>I32_CONST r2,4096; MOV r3(Handle,Transport),r2; MOV r1(Cap),r3; CALL_INTRINSIC MailboxClose</code>. The index is shifted left 12 bits, so this names authority entry 1 at generation 0. Code: <code>Verifier.cpp</code> 144–155, 207–233, 239–262, 453–472; <code>Module_image.cpp</code> 3761–3778; <code>Authority_table.cpp</code> 15–49.</td><td>Define capability provenance across every producer and transport: MOV, calls, returns, intrinsics, indirect memory and GenericAbi. A Transport slot keeps a proven class and never mints one. Point VM-PORT-001 at that rule. Add negative tests (scalar → Transport → Cap, and scalar produced straight into a transport slot) and a positive test (Cap → Transport → Cap). <strong>Recommend:</strong> repair; do not narrow the guarantee.</td><td>amend+code</td></tr>
+<tr><td>L1</td><td>High</td><td>LANG-TYPE-009(4), LANG-FUNC-010(2), CMP-MIR-LOWER-007</td><td>Function-type parameters are contravariant even for <code>ref mut</code>, so a Base writer can pass for a <code>ref mut Derived</code> signature.</td><td><code>fn replace(ref mut x: Base) { x = new Base(); }</code>, <code>let f: fn(ref mut Derived) -&gt; void = replace; f(d); d.marker</code>. Code: <code>TypeCheckingServices.cs</code> 169–186 has no invariant branch.</td><td>Make by-reference parameters invariant in the exact canonical type, including nullability. By-value parameters stay contravariant. Add negative tests in both directions at the source and TypeRelations levels.</td><td>amend+code</td></tr>
+<tr><td>F2</td><td>Med</td><td>VM-GC-002(2)/-007(1), VM-LAYOUT-001(3)/-002(3), VM-STORE-006</td><td>A dead store's object is swept and its slot reused with no generation number, so a stale handle held in a live local aliases the next object in that slot. The ABA reuse is documented, but VM-GC-002 promises the stronger guarantee without qualification.</td><td>Hold a handle in a typed local, exit the store, collect, allocate the same kind in the root, then read the old local. Code: <code>Gc_heap.cpp</code> 160–183, 230–254, 531–543.</td><td>Either add allocation identity to handle resolution, or qualify the guarantee and state what a program can observe. Qualifying weakens a NORMATIVE guarantee. Add a test of the whole sequence: exit, collect, reuse, stale read.</td><td>decision</td></tr>
+<tr><td>F3</td><td>Med</td><td>CONTRACT-SERVICE-004(4),(8)–(13)</td><td>Append-only evolution is unsound. Nested records are inlined with no length, and there is no rule for missing request fields.</td><td>(1) A v1 request <code>{x}</code> sent to a v2 decoder that also expects <code>{x,y}</code>. (2) <code>list&lt;R&gt;</code> where R gains a field: an old decoder reads the new field <code>b</code> as the next element's <code>a</code>. <code>Service_intrinsics.h</code> 49–87 records no negotiated version.</td><td><strong>Recommend</strong> the smallest rule: under one identity, freeze request shapes and every embedded record shape; allow new operations and delimited top-level response suffixes. Add cross-version golden tests in both directions.</td><td>decision</td></tr>
+<tr><td>F4</td><td>Med</td><td>VM-NATIVE-001(1), CONTRACT-NATIVES-002(3), CMP-NATIVE-001(2)</td><td>Native binding reuse is keyed on (library, interface, symbol, flags) and ignores the signature. The second import silently takes the first one's arity and witnesses.</td><td>Two imports of one symbol, with 1 and 2 arguments: the second traps <code>InvalidCallArgs</code>. With two record witnesses of the same arity, the first is reported for both. Code: <code>Natives.cpp</code> 763–773.</td><td>Refuse, at load, imports of one symbol with structurally different signatures, or keep one typed binding per signature. Test both module orders.</td><td>amend+code</td></tr>
+<tr><td>F5</td><td>Med</td><td>VM-STORE-002/-007(1)</td><td><code>ENTER_STORE</code> has no failure path. Store ids are never recycled, so a loop exhausts all 65,534 and the sentinel is then installed as the current store.</td><td>Enter and exit one scope 65,535 times. Code: <code>Store.cpp</code> 23–45, <code>Store_ops.h</code> 8–19.</td><td>Specify a trap, leaving the current store and the store stack unchanged. Do the same for store allocation at spawn. Whether to recycle ids is a separate decision.</td><td>amend+code</td></tr>
+<tr><td>F6</td><td>Med</td><td>HOST-NATIVE-004(3)–(4) vs VM-ISO-007(3), VM-TRAP-011(3), VM-FIBER-003(3)</td><td>A shutdown returns <code>SHUTDOWN</code> unconditionally, even when cleanup traps, although the VM rules say that trap takes precedence.</td><td>Shutdown, then a <code>finally</code> divides by zero.</td><td>Make the shutdown exit conditional on successful cleanup, and point to the shared precedence rule. The host's status conversion is not yet traced.</td><td>amend</td></tr>
+<tr><td>L2</td><td>Med</td><td>LANG-ASYNC-008, STD-CONC-009, VM-FIBER-004/005</td><td>A concrete <code>await</code> has no specified outcome when the worker fails. The code is correct.</td><td>An async child that throws <code>AssertFail</code>.</td><td>Specify success, exceptional completion and the hard-trap boundary: join, then read. Add paired tests: concrete against protocol task, throw against return.</td><td>amend</td></tr>
+<tr><td>L3</td><td>Med</td><td>STD-DI-005(1)/-006</td><td>"Once per entry" fails when a factory overlaps or re-enters, because <code>resolved</code> is set only after the factory returns.</td><td>Fiber A's factory yields and fiber B resolves the same token: the factory runs twice. Code: <code>components/caldril-compiler/std/di.caldril</code> 37–47.</td><td><strong>Recommend:</strong> mark an entry in progress; another fiber waits, and a cycle in the same fiber traps with a stated error. Add an interleaving fixture.</td><td>decision</td></tr>
+<tr><td>L4</td><td>Med</td><td>LANG-TYPE-008(6) vs STD-CORE-005(1), LANG-EXPR-006(2)/-018(4)</td><td>Scalar <code>is</code> and <code>as</code> on a union are required by the language chapter and forbidden by the core library chapter.</td><td><code>x: string | f64; x is f64</code>.</td><td>Make the language rule the one owner; apply STD-CORE-005 only after the identity, numeric and union-narrowing cases.</td><td>editorial</td></tr>
+<tr><td>L5</td><td>Med</td><td>LANG-TYPE-001(3) → CMP-TS-007(3–4) (DRAFT)</td><td>A normative rule depends on a DRAFT chapter for the tuple and union shape.</td><td></td><td>Extract the shared type semantics into a normative chapter, and check references from normative to draft chapters.</td><td>amend</td></tr>
+<tr><td>L6</td><td>Med</td><td>LANG-FUNC-001(3) vs LANG-EXPR-010(1),(4)</td><td>Lambda return annotations are both forbidden and permitted.</td><td><code>fn(x: f64) -&gt; f64 =&gt; x * x</code></td><td>Replace the prohibition with a link; add positive and negative fixtures.</td><td>editorial</td></tr>
+<tr><td>L7</td><td>Low</td><td>LANG-LEX-003/-004, LANG-GRAM-003 vs CMP-LEX-003(2)/-013(4)</td><td>The lexer's token kind and the kind the parser accepts are conflated.</td><td><code>fn new()</code></td><td>Separate the three terms; the parser does not change.</td><td>editorial</td></tr>
+<tr><td>C1</td><td>Med</td><td>LANG-STMT-004/-005/-007, CMP-BIND-003(1) vs CMP-MIR-LOWER-003(2)</td><td>A <code>defer</code> has two lifetimes across switch fallthrough.</td><td><code>case 0: defer log("A"); log("B"); case 1: log("C");</code> The scope rule prints B C A; the lowering prints B A C.</td><td>Decide the semantics in the language chapter; if it is per section, define a cleanup scope per section. <strong>Recommend:</strong> per-section, which is what the implementation does (<code>MirCompiler.cs</code> ~5056: <code>CompleteCleanupScopes(sectionCleanupDepth)</code> before the fallthrough <code>Goto</code>, printing B A C); amend the Language chapter to define a cleanup scope per section, distinct from the name scope. Add a test of the order through to the VM.</td><td>decision</td></tr>
+<tr><td>C2</td><td>Med</td><td>CMP-TYPE-CHECK-005(2) vs LANG-FUNC-005(2)</td><td>Compiler lookup climbs the base chain for static members too.</td><td><code>Derived.m()</code> resolving Base's static <code>m</code>.</td><td>Climb for instance lookup only; add a rejection test.</td><td>amend (+code?)</td></tr>
+<tr><td>C3</td><td>Med</td><td>CMP-SEM-PASS-006(2)/-007(2)</td><td>Planning equality helpers has no legal order for recursive records.</td><td><code>Node { next: Node? }</code></td><td>Reserve helper identities for the component first, then build the bodies.</td><td>amend</td></tr>
+<tr><td>C4</td><td>Med</td><td>CMP-TYPE-CHECK-001(2)/-006(1) vs -010(6)</td><td>"Every layout precedes every body" conflicts with records inferred inside a body.</td><td><code>const p = { x: compute() }</code></td><td>Lay out declared types up front, and synthesised closed types on demand while existing layouts stay fixed; all layouts final before MIR.</td><td>amend</td></tr>
+<tr><td>C5</td><td>Med</td><td>CMP-DRIVER-001/-002(1)</td><td>"Atomic publication" renames <code>Prelude.rmod</code> first and the image second, so the pair is not atomic.</td><td>A failure on the second rename leaves the new Prelude beside the old image.</td><td>State per-file atomicity plus rollback, or use versioned sidecars behind a single switch.</td><td>decision</td></tr>
+<tr><td>C6</td><td>Low</td><td>CMP-NATIVE-003(3) vs -004(1), RMOD-NATIVE-002(4)</td><td>The section-omission rule drops interface bases.</td><td>A module with a derived native interface and no calls.</td><td>Defer to RMOD-NATIVE-002(4).</td><td>editorial</td></tr>
+<tr><td>C7</td><td>Low</td><td>CMP-GENERICS-017 vs CMP-EMIT-007(2)</td><td>The emission chapter still refuses generic records.</td><td></td><td>Remove generic records from the refusal example.</td><td>editorial</td></tr>
+<tr><td>P1</td><td>Med</td><td>RDPG-ANALYSIS-008(1)/(2)</td><td>Guard liveness contradicts itself for a grammar with no Pratt operators.</td><td>A guarded LL rule and no <code>@op</code>.</td><td>The condition becomes "no live rule guards and no live suffix guards".</td><td>editorial</td></tr>
+<tr><td>P2</td><td>Med</td><td>RDPG-GRAMMAR-008, -RECOVERY-013, -ANALYSIS-016</td><td>Guard evaluation is unspecified: the cursor under <code>&amp;&amp;</code> and <code>||</code>, multi-argument <code>@try</code>, and the default <code>@limit</code>.</td><td><code>@sequence($A) &amp;&amp; @sequence($B)</code> over <code>A B</code>.</td><td>Define guard evaluation as a function of (expression, cursor, limit), recording the current behaviour.</td><td>amend</td></tr>
+<tr><td>P3</td><td>Med</td><td>RDPG-GRAMMAR-007, -ANALYSIS-006</td><td>Pratt binding power is unspecified for equal precedence with mixed fixities.</td><td><code>-a^b</code></td><td>State the comparison, the thresholds and the candidate order.</td><td>amend</td></tr>
+<tr><td>L8</td><td>Low</td><td>DOC-CONFORMANCE-002</td><td>Executable evidence is labelled structural, for example in the DI tests.</td><td></td><td>Correct the evidence-level generation.</td><td>editorial</td></tr>
+<tr><td>A–E</td><td>Low</td><td>VM-VAL-004(1); Host ABI scope; CONTRACT-HOST-008 vs VM-DIAG-003(5)–(6); VM-CAP-001 vs CONTRACT-SERVICE-005(2); VM-MACH-008(1)</td><td>A: address fields are in the positive magnitude, not in the negated token. B: WASM step is APPROVED, not a draft. C: debugger equivalence needs a time and scheduling qualifier. D: ambient grants differ from delegated capabilities. E: "the only world seam" needs a native exception.</td><td></td><td>Correct the wording.</td><td>editorial</td></tr>
+</tbody>
+</table>
+</section>
+<section id="47PFGSCKXY" data-kind="section">
+<h2>Suggested order</h2>
+<ol>
+<li>F1 and L1 (safety).</li>
+<li>F3 and F4, with cross-version and module-order tests.</li>
+<li>F2, F5, F6, L2 and L3.</li>
+<li>C1–C5.</li>
+<li>L4–L7, C6, C7 and P1–P3.</li>
+<li>L8, then A–E.</li>
+</ol>
+</section>
+<section id="N2767FR71X" data-kind="section">
+<h2>Owner decisions, 2026-10-01</h2>
+<ul>
+<li><strong>C1:</strong> cleanup is per section, which is what the implementation does.
+Amend the Language chapter so that each case section is a cleanup scope, distinct from the switch's name scope.
+No code change.</li>
+<li><strong>C5, the owner's direction (2026-10-01): pin imports by hash, not atomic publication.</strong>
+Every RMOD records, for each module it imports, the SHA-256 of that module's bytes.
+The loader refuses a mismatch at verification with a distinct error naming the import and both hashes.
+Each module checks its own imports, so a stale or torn module anywhere in the chain is refused, never mixed.
+Publication then needs only per-file atomic replacement, and CMP-DRIVER-001's pair-atomicity claim is withdrawn.
+Today VM-LOAD-008 authenticates only a Type import's structural fingerprint (its shape); a body change behind the same shape goes undetected.
+Open points, with a recommendation for each:
+<ul>
+<li>(a) Hash the module's content, not its export contract.
+A change to a Prelude or Std body then forces a rebuild, which bit-identity wants.</li>
+<li>(b) If import cycles between modules are allowed, hash each module without its own dependency-hash table.</li>
+<li>(c) The native import keeps its library <code>version</code> (u32); it is a host library, not an RMOD.</li>
+<li>(d) Whether the per-output <code>Prelude.rmod</code> copy should exist at all is a separate question.</li>
+</ul>
+</li>
+<li><strong>C5, earlier note:</strong> held.
+The owner questions whether <code>Prelude.rmod</code> should be written beside each output at all.
+A compile writes it only when the module imports a Prelude nominal type (<code>CompilerPipeline.RequiresRuntimePrelude</code>).
+The Caldril harness loads it as a module beside <code>Std</code>.
+The one sidecar sampled was byte-identical to the toolchain copy (<code>3f0f262f…</code>).
+If the sidecar is always the toolchain's Prelude, dropping it removes C5 entirely.</li>
+<li><strong>F2, F3, L3:</strong> not yet decided.</li>
+</ul>
+</section>
+<section id="HZJAAAR5AQ" data-kind="section">
+<h2>Witness results (<code>8a62e48</code>)</h2>
+<p>The tests are skipped with "&lt;id&gt; witness: fails until repaired"; run un-skipped, each fails as the review describes:</p>
+<ul>
+<li><strong>F1: confirmed.</strong>
+Both scalar forgery paths print <code>loaded=true verified=true</code>.
+The genuine Cap → Transport → Cap round trip is accepted, and that test stays enabled.</li>
+<li><strong>L1: confirmed.</strong>
+The Base writer assigned to <code>fn(ref mut Derived)</code> gives no diagnostics, and the type relation returns true.
+The reverse direction is rejected (enabled).</li>
+<li><strong>F4: confirmed in both module orders.</strong>
+The second import takes the first binding's arity and traps <code>InvalidCallArgs</code>.</li>
+<li><strong>F5: confirmed.</strong>
+The run prints <code>trapped=false currentStore=65535 storeStack.size=1</code>.</li>
+</ul>
+</section>
+<section id="J90JN37PGQ" data-kind="section">
+<h2>L1 amendment (2026-10-01)</h2>
+<p>The type-system and functions-and-callables chapters advance from 0.1 to 0.2.
+LANG-TYPE-009(4) requires identical canonical referent types, including nullability, for both <code>ref</code> and <code>ref mut</code> function-type parameters.
+By-value parameters remain contravariant and results remain covariant.
+LANG-FUNC-010(2) clarifies the same canonical identity at calls and links to the function-type rule.
+This closes the Base-writer-to-Derived-place witness without a separate readonly-reference variance rule.
+The compiler rejects the conversion before MIR lowering; no lowering or VM change is needed.
+Conformance is linked from the source and TypeRelations tests.</p>
+<p>Verification: 277 filtered type-checking/function-type tests passed, including both repaired witnesses; 58 targeted legacy frontend, lexing, readonly metadata, representation and numeric-typing tests passed.
+A broader legacy frontend run printed 208 passes and no failures before its 60-second timeout; it did not complete.
+The combined build/test attempt also reached its 180-second timeout.</p>
+</section>
+<section id="VHHBX134QR" data-kind="section">
+<h2>F1 decision, 2026-10-01: narrow the guarantee to the isolate boundary</h2>
+<p>The owner's decision, after asking whether capabilities per binding or per method are needed at all: no.</p>
+<p><strong>Why.</strong>
+The isolate is the trust boundary.
+Grants are per isolate, native rights are per library, and code that must not hold an isolate's authority gets its own isolate.</p>
+<p><strong>The amendment:</strong></p>
+<ul>
+<li>VM-CAP-002(2) states unforgeability across isolates: re-minting at delivery, and resolution only against the executing table.</li>
+<li>A new VM-CAP-002(4) states that bytecode admitted to an isolate is trusted with that isolate's whole table, and that slot kinds are not a provenance proof.</li>
+<li>VM-PORT-001(3) and VM-VAL-006(3) now cite VM-CAP-002(4).</li>
+<li>The glossary term "capability" is qualified to match.</li>
+</ul>
+<p><strong>What was dropped.</strong>
+Enforcing provenance needed either typed call windows or a flow-sensitive verifier, because the compiler's call ABI reuses r0..rN for capabilities and scalars.
+A first Codex attempt showed that, and the verifier work was cancelled.</p>
+<p><strong>The witnesses.</strong>
+The two forgery witnesses now assert that the program verifies, as documented behaviour inside the trust boundary.
+The source-level rule, LANG-TYPE-010, which admits no conversion to a capability, is unchanged.</p>
+<p><strong>A side finding.</strong>
+<code>eng/generate-conformance.ps1</code> cites skipped (<code>doctest::skip</code>) witness tests as evidence: it picked up the F4 and F5 witnesses for VM-STORE and host natives.
+Those regenerated tables were not committed.
+The generator should ignore skipped tests.</p>
+</section>
+<section id="3N1H8CFD9H" data-kind="section">
+<h2>C5 implementation (2026-10-01)</h2>
+<p>The <code>import-hash</code> branch implements the owner's direction in RMOD, the compiler emitter/driver and both codecs, with the content gate in the VM's shared linker.</p>
+<ol>
+<li>No language, compiler or VM rule forbade module import cycles; the linker accepts a complete module set rather than imposing a topological order.
+RMOD-DEPENDENCY-001(3) now explicitly permits cycles.
+SHA-256 covers the exact file bytes with only its dependency digest fields zeroed.
+The table's schema, count and reference ordinals, the directory and all other content remain covered.
+A zero-placeholder pass followed by filling the pins settles cycles; the native test loads both orders.
+Import-free files are hashed whole.</li>
+<li>DEPENDENCY_DIGESTS is section 23, schema 1, required for direct imports in the extended v6 profile (chapter 6.1; maximum 16 sections).
+Records are a reference ordinal and 32 raw digest bytes, in strictly increasing ordinal order.
+Native IMPORTS kind 3 is unchanged.
+Importers without pins are refused.
+Old artefacts are rebuilt in-house; no pre-change importer compatibility is provided.</li>
+<li>The reference reader retains the digest of the same bytes it decoded, so neither reconstruction from exports nor a second file read can hash different inputs.
+The emitter receives those digests and the digest of the runtime Prelude serialized in its compilation session.
+Publication uses the same serializer and image; load hashes the buffers actually decoded, before any linking/stamping mutation.</li>
+</ol>
+<p><strong>Prelude sidecar finding.</strong>
+The current shipped Prelude has no executable function or template bodies: its runtime image is the closed identities and interface templates behind the compiler's intrinsic declarations.
+Its emitted bytes are independent of user source names and types, as the two-session driver regression verifies.
+Compiling Std and a separate Awaitable-using program with this checkout's <code>components/caldril-compiler/std/prelude.caldril</code> produced byte-identical 2,316-byte copies, SHA-256 <code>3f0f262fe55eeb2821d3931f1de045e96922022113ffc2aa235c55820aae039a</code>.
+That is the same hash recorded in the earlier owner's note.
+There is no universal identity guarantee for an overridden Prelude source, a stale toolchain copy, or future Prelude bodies that serialize source locations: differing content is now refused.
+The sidecar is redundant when a consumer always supplies the matching current toolchain Prelude.
+It remains useful for output-local loading and is retained because packaging, compile results, saved parts libraries and the harness already use it.
+Removing it would require coordinating those consumers.</p>
+<p><strong>Specification.</strong>
+CONTRACT-RMOD advances 6.0 → 6.1 with RMOD-DEPENDENCY-001; VM-LOADING 0.1 → 0.2 adds VM-LOAD-012, qualifies VM-LOAD-002(2), and links VM-LOAD-008(3) to content validation.
+CMP-DRIVER 0.3 → 0.4 amends -001(1–3) to per-file atomic replacement and adds -002(3) for emission inputs.
+A mismatch reports ImportDigestMismatch with importer, provider, expected hash and actual hash; a missing pin reports ImportDigestMissing with both module identities.
+Only the three amended chapters' generated tables are retained.
+The generator's skipped-witness problem and unrelated tables/ledger are left unchanged.</p>
+<p><strong>Targeted verification.</strong>
+Compiler builds printed <code>Build succeeded</code>, zero warnings and errors.
+CMake built rill_vm_native_tests, caldril-disassemble and caldril-run.
+The filtered C# codec/catalogue/envelope/import-execution run printed 56 passed, 0 failed; the filtered driver/Prelude/stale-contract run printed 26 passed, 0 failed, followed by 1 passed for the Std body-only change regression.
+Native module-format/module-loader filters printed 85 passed, 0 failed, 1,305 assertions; skipped witnesses stayed skipped in the passing run.
+This includes matching chains, cycles in both orders, direct and transitive stale Prelude/Std/user content, a missing table, wire round trips and malformed schemas/bounds.
+The Std body-only regression changes an integer immediate without changing exports; the user body regression recompiles 42 to 43 behind the same contract.
+The two end-to-end programs printed <code>hash-pinned Std</code> (exit 0) and returned 42 with a Prelude type import.
+Several bounded incremental builds reached their deadlines and were terminated, then completed incrementally.
+No full suite or repo.verify ran.</p>
+<p>Rebuild the compiler and runtime together and regenerate the Std and Prelude artifacts before updating the import pins.</p>
+</section>
+<section id="R2FFGQT7XW" data-kind="section">
+<h2>Owner decisions, 2026-10-01 (second batch)</h2>
+<ul>
+<li><strong>F2:</strong> add allocation identity.
+Heap handle resolution carries a generation, as addresses already do, so a stale handle traps forever.
+VM-GC-002's guarantee stands.
+This concerns memory safety within the isolate, which is separate from F1's decision about authority.</li>
+<li><strong>F3:</strong> freeze shapes.
+Under one service identity, request shapes and every embedded record shape are frozen.
+Only new operations and delimited top-level response suffixes may be added, and a change of shape needs a new identity.
+Add cross-version tests.
+The wire format does not change.</li>
+<li><strong>L3:</strong> add an in-progress state.
+While an entry's factory runs, the entry is marked in progress.
+Another fibre that resolves it waits for the result; a cycle within the same fibre traps with a stated error.
+The once-per-entry guarantee holds.</li>
+</ul>
+</section>
+<section id="JNFPY6GB5V" data-kind="section">
+<h2>F4 implementation (2026-10-01)</h2>
+<p>VM-NATIVE-001(5) and CONTRACT-NATIVES-002(3) now refuse conflicting native import signatures with <code>NativeSignatureMismatch</code>, the symbol and both signatures.
+Both chapters advance to 0.2 and their conformance tables cite the enabled witness.
+Arity, result and ordered argument witnesses are compared recursively, including nullability, record names/fields and nested shape.
+Equal signatures share a binding.
+Declarations are remembered even if host slot validation rejected the first one, so fixed host signatures cannot hide the distinct conflict diagnostic.</p>
+<p>Kept the cancelled run's recursive witness comparison and signature formatting; fixed the witness's mismatched call arity, supplied actual record layouts, and extended it with scalar, nullable and nested arguments, identical nested signatures, and fixed host slot declarations, all in both module orders.</p>
+<p>Verification: Debug compiler solution build printed <code>Build succeeded</code>, 0 warnings, 0 errors.
+Debug VM native-test, host-native-test and caldril-run targets built successfully.
+Filtered loader/scheduler tests printed 106 passed, 0 failed (329446 assertions); filtered <code>natives:*</code> host tests printed 17 passed, 0 failed (258 assertions).
+The checked-in native RMOD fixtures initially failed load with <code>ImportDigestMissing</code> after rebasing onto current main; rebuilding their native and Std sources made all 17 tests pass.
+Those temporary binary changes were restored, not committed.
+Only amended chapters' generated conformance tables are retained; unrelated legacy frontend and ledger output from the generator is restored.</p>
+</section>
+<section id="HJY8WCM3EK" data-kind="section">
+<h2>F5 implementation (2026-10-01)</h2>
+<p>VM-STORE-002(2), VM-STORE-007(1)/(2), VM-STORE-008(1), and the trap taxonomy VM-TRAP-001(1)/(7) specify hard <code>InvalidStore</code> (30) on store allocation failure.
+The stores and traps chapters advance to 0.2 with regenerated evidence tables.
+<code>ENTER_STORE</code> validates allocation before mutating currentStore or storeStack.
+Both fibre spawn paths use the same trap, refund their budget charge, and publish no child, cancellation ownership or runnable queue entry.
+Store ids remain unrecycled.</p>
+<p>Kept the partial run's pre-mutation check, wide exhaustion check in createStore, spawn trap normalization and MIR/assembler/VM trap identities.
+Fixed its doctest CAPTURE invocation and stale taxonomy assertion, and added a budget refund check.
+The enabled exhaustion witness and the allocation matrix cover exhaustion, an invalid parent and a dead parent at enter and both spawn operations.</p>
+<p>Verification: Debug VM native-test target built.
+The filtered loader/scheduler run printed 106 passed, 0 failed; the <code>*store*,*closed trap taxonomy*</code> run printed 26 passed, 0 failed, 327976 assertions passed.
+Debug compiler solution build printed 0 warnings and 0 errors.
+No GC or heap handle implementation changed.</p>
+</section>
+<section id="W4FVKAPA7Z" data-kind="section">
+<h2>L3 implementation (2026-10-01)</h2>
+<p>STD-DI-005(1)/(2)/(3) and STD-DI-006(2) now specify in-progress ownership, cooperative waiting, once-only caching, failure and same-fibre cycles.
+The DI chapter advances to 0.2 with an updated state diagram and conformance table.
+The owner receives the factory's original catchable exception; waiting and later resolves receive catchable <code>AssertFail</code> / <code>dependency factory failed</code>, with no retry.
+Direct or indirect same-fibre re-entry receives catchable <code>AssertFail</code> / <code>dependency resolution cycle</code>.
+Hard VM traps retain normal termination behavior.</p>
+<p>Kept the partial run's entry state and finally cleanup, and its fibre-identity intrinsic.
+Waiting uses existing Fib.yield; only identity observation is new.
+Spawn/join/cancellation expose no executing-fibre identity, while module-constant synchronization is keyed by compiler-owned ids, not a container's runtime entries.
+Added the missing authoritative lifecycle entry, updated range/count/arity tests, and amended INTRINSIC-001(1)/(3) and INTRINSIC-002(1), advancing that chapter to 0.2.
+Intrinsic 162 is a zero-argument isolate-local identity read; its native test checks identity before/after yielding and distinct fibre ids.</p>
+<p>Extended the overlap fixture to run with either the parent or spawned fibre as factory owner.
+A child-created result cannot be cached in a parent-owned entry under existing store rules, so the fixture explicitly uses existing @promote.
+DI does not implicitly copy or promote factory results.
+No GC/handle changes or legacy frontend/caldril-browser changes were made.</p>
+<p>Verification: Debug compiler solution and VM test targets built successfully.
+Filtered DI/lifecycle tests printed 12 passed, 0 failed: both overlap owner orders, direct/indirect cycles, owner/waiter failure and no retry, sequential per-container caching, missing token and incompatible result, plus lifecycle/prelude consistency.
+Filtered std frontend/wrapper/concurrency tests printed 23 passed, 0 failed.
+Filtered assembler intrinsic catalogue tests printed 30 passed, 0 failed.
+Filtered loader/scheduler tests printed 106 passed, 0 failed, including the native identity check.
+Every build/test command had a timeout of at most 240 seconds; no full suite or repo.verify was run.
+An overly broad consumer filesystem scan was interrupted promptly and replaced with a targeted rg file list.</p>
+</section>
+<section id="CM1KW9CN7K" data-kind="section">
+<h2>Remaining amendments (2026-10-01, review-amendments)</h2>
+<p>F2 and editorial A are excluded.
+The four VM-GC, VM-LAYOUT, VM-STORE and VM-VAL chapters, including their generated tables, are unchanged from this branch's base.
+No GC or heap-handle code is changed.
+No production semantic fix was necessary: the compiler and native host already implement the reviewed decisions.
+Production changes are confined to the conformance generator and a service-codec documentation correction.
+Existing chapters amended by prose or generated evidence advance their versions and record amendment notes; the new shared-type chapter starts at 0.1.</p>
+<table>
+<thead>
+<tr><th>Finding</th><th>Clauses</th><th>Implementation and evidence</th></tr>
+</thead>
+<tbody>
+<tr><td>F3</td><td>CONTRACT-SERVICE-004(4)</td><td>Frozen requests and embedded shapes; only new operations and top-level response suffixes. Wire format unchanged. ServiceWireVectorTests: 2 passed, including cross-version request round trips and old response-prefix decoding for every shared vector. Existing BindingRefusesAContractTheServiceDoesNotAnswer (2 cases) and AnOlderClientBindsToANewerService passed.</td></tr>
+<tr><td>F6</td><td>HOST-NATIVE-004(3–4)</td><td>fillExitRecord in components/caldril-vm/src/host_abi/caldril_host.cpp tests trapped before cancelled; both run and debug use it. No status fix needed. ShutdownCleanupTrapOverridesCancellation passed against the rebuilt C ABI client, checking RILL_EXIT_TRAPPED and DivByZero during shutdown.</td></tr>
+<tr><td>L2</td><td>LANG-ASYNC-008(1), STD-CONC-009(2)</td><td>No lowering change. ConcreteAndProtocolAwaitJoinBeforeReading: all 4 return/throw cases passed. AwaitDoesNotCatchAProducerHardTrap: both concrete/protocol cases passed. An already-faulted producer joins as hard InvalidIntrinsic naming AssertFail; a parked join follows VM-FIBER-005(2). Neither path reads the failed value or catches the producer exception at await.</td></tr>
+<tr><td>C1</td><td>LANG-STMT-004(1), -005(2), -007(2); CMP-MIR-LOWER-003(2)</td><td>No lowering change. SwitchSectionCleanupRunsBeforeFallthroughOrBreak: 3 passed, exact stdout BAC, C, BA (fallthrough, direct second section, break).</td></tr>
+<tr><td>C2</td><td>CMP-TYPE-CHECK-005(2)</td><td>FindMethods already returns when isStatic; no fix needed. InheritedStaticIsNotANameOnTheDerivedType: 2 passed, Base.m accepted and Derived.m rejected using the actual base syntax.</td></tr>
+<tr><td>C3</td><td>CMP-SEM-PASS-006(2), -007(2)</td><td>PrepareRecordEqualityHelpers reserves the complete function/signature map before RecordEqualityLowerer builds bodies. RecursiveRecordComponentsReserveHelpersBeforeBodies passed for finite self-recursive and mutually recursive values, equal and unequal. No compiler fix needed.</td></tr>
+<tr><td>C4</td><td>CMP-TYPE-CHECK-001(2), -006(1) and explanatory phase text</td><td>No compiler change. ExternalStructConstructionPreservesFieldIndicesAndMaterializesLateLayouts passed in the filtered TypeCheckingBodyTests run; it checks late materialization and exact field offsets.</td></tr>
+<tr><td>C5 follow-up</td><td>CMP-DRIVER-001/-002 reviewed, prose unchanged</td><td>Wording already matches import hashing: per-file replacement, torn pairs refused by VM-LOAD-012, exact reference/Prelude bytes hashed. ImportHashTests and RmodV6ArtifactWriterTests passed in the 116-test consistency run. Evidence labels were regenerated for L8.</td></tr>
+<tr><td>L4</td><td>LANG-TYPE-008(2),(6), STD-CORE-005(1)</td><td>No compiler change. RillUnionScalarTests: all 6 passed, including string-or-f64 is/as, wrong-alternative trapping, unrelated scalar is/as rejection and non-alternative rejection.</td></tr>
+<tr><td>L5</td><td>LANG-TYPE-001(3), new LANG-SHARED-001/-002, CMP-TS-007(3–4)</td><td>Shared tuple/union semantics now have a normative language owner, indexed by LANG-INDEX. Frontend flow narrowing remains in its draft chapter. Tuple tests (6), union template tests (4), and new unsupported tuple fixtures (3) passed; evidence links name the new clauses.</td></tr>
+<tr><td>L6</td><td>LANG-FUNC-001(3)</td><td>LambdaReturnAnnotationsCheckTheBody: both positive f64 and negative string result fixtures passed. No parser/compiler change.</td></tr>
+<tr><td>L7</td><td>LANG-LEX-003(1), -004(1), LANG-GRAM-003(2)</td><td>Naming eligibility, physical token kind and parser acceptance are separate. No parser change. Existing LexicalClauseConformanceTests and GrammarClauseConformanceTests passed in the 116-test consistency run.</td></tr>
+<tr><td>L8</td><td>DOC-CONFORMANCE-002; eng/generate-conformance.ps1</td><td>Retains raw-source call prefixes, follows shared VM helpers and same-file callers, distinguishes expression-bodied methods from following methods, labels mixed observations, and excludes xunit Skip and doctest skip decorators. conformance.test: 14 checks passed.</td></tr>
+<tr><td>C6</td><td>CMP-NATIVE-003(3)</td><td>No emitter change. DerivedNativeInterfaceWithoutCallsStillEmitsItsBases passed: no native imports or field witnesses, but interface-base metadata survives write/read.</td></tr>
+<tr><td>C7</td><td>CMP-EMIT-007(2), CMP-GENERICS-016(2)</td><td>No emitter change. GenericInterfacesAndFunctionsAreGenericRecordsAndFunctions and AClosedGenericRecordLiteralRequiresNoGenericFunctionCall: 2 passed. Generic struct emission and generic record equality remain outside their respective envelopes.</td></tr>
+<tr><td>P1</td><td>RDPG-ANALYSIS-008(2)</td><td>Existing LL-only ALiveRuleGuardRetainsItsPlanForEmission passed; its citation now includes clause 2.</td></tr>
+<tr><td>P2</td><td>RDPG-GRAMMAR-008(4), RDPG-ANALYSIS-016(1), new RDPG-RECOVERY-018(1–3)</td><td>No parser-generator change. GuardsUseOneStartCursorAndOnlyAtomsAdvance: 7 runtime cases passed, distinguishing conjunction, disjunction, consecutive sequence/try arguments, negation and explicit/default limits.</td></tr>
+<tr><td>P3</td><td>RDPG-GRAMMAR-007(1), new RDPG-ANALYSIS-017(1–3)</td><td>No parser-generator change. MixedFixityTiesUseInclusiveContinuationAndFixityThresholds: 7 runtime cases passed. TrialPrattClassifiesBeforeThresholdAndKeepsVirtualDeclarationOrder passed, recording the trial's existing difference from ordinary virtual-suffix selection.</td></tr>
+<tr><td>B</td><td>Host ABI scope</td><td>WASM step profile is APPROVED. Documentation gate passed.</td></tr>
+<tr><td>C</td><td>CONTRACT-HOST-008(2),(9)</td><td>Both stepping and exit equivalence cite the VM-DIAG-003 time/scheduling qualifications. Documentation gate passed.</td></tr>
+<tr><td>D</td><td>VM-CAP-001(1–2)</td><td>Ambient grants are distinct from delegated capabilities, including an empty ambient grant set. Documentation gate passed.</td></tr>
+<tr><td>E</td><td>VM-MACH-008(1) and title</td><td>World-service seam has a host-native exception. Documentation gate passed.</td></tr>
+</tbody>
+</table>
+<p><strong>L8 counts.</strong>
+Comparing the old and repaired generators against the same amended sources: 543 existing evidence rows change level in 47 retained chapters — 417 structural → executable, 112 structural → structural and executable, and 14 executable → structural and executable.
+Zero cited skipped tests remain in this checkout, so no existing skipped-evidence citation is removed; synthetic tests cover that exclusion.
+Final global totals are 765 of 777 rules cited and 2,203 of 2,274 implementation-binding clauses cited, with 46 marked non-implementation clauses excluded.
+The additional trial-Pratt clause contributes one clause after the comparison baseline.
+The F2 tables are retained byte-for-byte rather than updated to the new evidence levels.</p>
+<p><strong>Verification.</strong>
+Debug VM caldril-run, caldril-disassemble and rill_host_conformance targets built successfully from this worktree.
+Final filtered compiler runs printed 205 passed, 22 passed, 116 passed and 2 passed, all with zero failures/skips; these runs overlap and are not summed as unique tests.
+Hosting wire vectors printed 2 passed.
+Rdpg runtime review fixtures printed 14 passed; core/freshness printed 7 passed, then trial-Pratt printed 1 passed.
+The one-time new parser-fixture generation test printed 1 passed. conformance.test printed 14 checks passed. check-docs.ps1 printed “Documentation structure, metadata, links, and authority checks passed (95 chapters).”
+Every build/test command was bounded by at most 240 seconds.
+No full suite or repo.verify ran.</p>
+<p><strong>Conservative choices.</strong>
+Kept existing await fault semantics and native status precedence; tested finite recursive record values without introducing runtime cycle detection; retained Prelude publication and verified C5 only; retained the trial Pratt candidate-order difference and stated it explicitly rather than changing parser behavior; used top-level message boundaries to delimit response suffixes without changing the service wire format.
+F2 and editorial A remain for the other job/owner.
+No downstream repository files were edited.</p>
+</section>
+</article>

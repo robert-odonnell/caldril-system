@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 2, section 3.2: shared closure capture — viability study</title>
+<article id="DMF05R95B8" data-kind="log">
+<h1>Phase 2, section 3.2: shared closure capture — viability study</h1>
+<p>Caldril closures capture values.
+TypeScript closures capture bindings.
+The Phase 2 brief requires a study, before any platform contract changes, of whether the TypeScript frontend can be given binding capture safely and without the Phase 3 semantic subsystem, and of which mechanism should hold a shared binding: compiler-generated cells, or a dedicated capture reference in the execution platform.
+This is that study.
+It ends in a recommendation; the decision is the owner's.</p>
+<p>Baseline: <code>0b5fa33</code> on <code>ts-grammar-phase1</code> (the Phase 1 handoff, code revision <code>43f1d11</code>).
+Both prototypes are disposable local branches, not for merge; their patches, results and probes are in <a href="data/"><code>data/</code></a>.
+Nothing here changes production code, the VM contract, RMOD or a specification.</p>
+<section id="NN68XT0GVN" data-kind="section">
+<h2>Outcome</h2>
+<p>The owner took the decisions of section 8 on 2026-11-25 and 2026-11-26.
+This study is kept as the record of how they were reached; it is not updated to match what was built.</p>
+<ul>
+<li><strong>Mechanism:</strong> generated cells.
+The capture reference was not built.</li>
+<li><strong>Stores (section 5):</strong> a new store policy, relocating stores, that moves an escaping object into the older store instead of trapping or copying, keeps a store alive while stores beneath it are alive, and refuses to move a cell to another isolate.
+A TypeScript module asks for it with an RMOD header flag.</li>
+<li><strong>Generic and struct bindings:</strong> both get cells.
+A struct with a 64-bit field is refused for now, together with the same existing limit on closures.</li>
+<li><strong>Specification:</strong> drafts <code>CMP-SHARED-BINDINGS</code> (<code>spec/40-compiler/22-shared-bindings.html</code>), <code>VM-RELOCATING-STORES</code> (<code>spec/50-virtual-machine/18-relocating-stores.html</code>) and <code>CMP-TS-028</code>.</li>
+<li><strong>Implementation:</strong> branch <code>ts-phase2-impl</code>.
+With it, 79 of 94 probes agree with Node natively and under WebAssembly (<code>data/results-relocation.jsonl</code> holds the run before generic cells, 78 of 94).</li>
+</ul>
+<p>Three records in <code>data/</code> describe designs that were tried and then dropped.
+They remain as evidence and describe nothing in the implementation:</p>
+<table>
+<thead>
+<tr><th>Record</th><th>Design</th><th>Why it was dropped</th></tr>
+</thead>
+<tbody>
+<tr><td><code>data/capture-reference-prototype.html</code></td><td>Built-in capture reference with three opcodes</td><td>Cells do the same without a platform contract change</td></tr>
+<tr><td><code>data/boundary/copy-in-copy-out-prototype.html</code></td><td>The VM copies cells into a task and writes them back at join</td><td>Silent copies break reference identity; replaced by relocation</td></tr>
+<tr><td><code>data/port-sync/README.html</code></td><td><code>Std.Capture&lt;T&gt;</code> class synchronising a binding over Port request/response</td><td>Within an isolate tasks are cooperative, so no messaging is needed; cross-isolate sharing is deferred and cell transfer refused</td></tr>
+</tbody>
+</table>
+</section>
+<section id="P7BCVVW8RV" data-kind="section">
+<h2>1. What is being added</h2>
+<p>Reference capture beside value capture, as a declared binding mode.
+In Caldril's terms (the owner's way of putting it; no Caldril syntax is added and native Caldril is unchanged):</p>
+<table>
+<thead>
+<tr><th>Binding</th><th>Mutability</th><th>Capture</th></tr>
+</thead>
+<tbody>
+<tr><td><code>let x</code></td><td>immutable</td><td>by value</td></tr>
+<tr><td><code>let mut x</code></td><td>mutable</td><td>by value, as today</td></tr>
+<tr><td><code>let ref mut x</code> (internal mode only)</td><td>mutable</td><td>by reference: the owner and every closure share one location</td></tr>
+</tbody>
+</table>
+<p>The TypeScript frontend declares every <code>let</code> and <code>var</code> in the third mode and every <code>const</code> in the first.
+Semantics follow from the declaration.
+Whether a given binding needs shared storage is then an optimisation: only a binding that a closure captures <em>and</em> that is assigned after its declaration can be told apart from a value capture.</p>
+</section>
+<section id="C32P330213" data-kind="section">
+<h2>2. Findings</h2>
+<ol>
+<li><strong>A closure can silently read a stale binding.</strong> At baseline, 17 of the 33 capture probes compile and print a different result from Node without a diagnostic.</li>
+<li><strong>The existing frontend identifies binding instances reliably.</strong>
+The shared binder already resolves every name; capture sets come from <code>CaptureAnalyzer</code>.
+Adding "is assigned after declaration" is 100 lines over the HIR.
+It needs no second resolver and nothing from Phase 3. On the probes it marks the responsible variable in every divergent probe.</li>
+<li><strong>Generated cells work, with no platform change.</strong>
+The compiler-only prototype makes 37 of 47 probes agree with Node natively and in the browser VM (9 of the original 33 at the baseline; all 17 investigation probes now agree).
+No probe that agreed regressed.
+The compiler tests fail the same 16 names as the baseline.
+Native Caldril <code>let mut</code> keeps value capture, with a test.
+</li>
+<li><strong>A dedicated capture reference also works, at the VM level, and is slightly cheaper per operation.</strong>
+Three opcodes and a built-in heap shape: 239 lines of VM source, all VM tests passing natively and under WebAssembly.
+Scalar access is about 10% faster than a class field and allocation about 13 to 20% faster; a cell is 4 logical bytes smaller.
+An interpreted instruction costs 16 to 21 ns natively whatever it does, so the choice of mechanism moves a shared-variable access by about a tenth.</li>
+<li><strong>The verifier gives the capture reference no static typing a cell lacks.</strong>
+It checks register kinds, not exact types, so a capture-reference register is an <code>Object</code> like any other.
+What the reference adds is at run time: an access at the wrong kind traps where <code>LD_FIELD</code> on the wrong class would succeed, and the platform can recognise a cell, which a generated class does not let it do.</li>
+<li><strong>The store rules are the open semantic question, and they are the same for both.</strong>
+Section 5.</li>
+</ol>
+</section>
+<section id="JA3375E51X" data-kind="section">
+<h2>3. The two mechanisms compared</h2>
+<p>The compiler work is common to both: the binding mode on the declaration, the analysis, and lowering every read and write of a shared binding through "the binding's location". They differ only in what that location is.</p>
+<table>
+<thead>
+<tr><th></th><th>Generated cell (control)</th><th>Capture reference</th></tr>
+</thead>
+<tbody>
+<tr><td>What it is</td><td>A compiler-generated class with one field per shared binding type; <code>NEW_OBJ_TID</code>, <code>LD_FIELD</code>/<code>ST_FIELD</code></td><td>A built-in heap shape with its kind in its type id; <code>CAPREF_NEW</code>, <code>CAPREF_LD</code>, <code>CAPREF_ST</code></td></tr>
+<tr><td>Prototype</td><td>Compiler: +317 −18 lines in 14 files, TypeScript probes run end to end</td><td>VM: 239 lines in 8 files, plus tests and a benchmark; the compiler does not emit it, so no TypeScript probe ran through it</td></tr>
+<tr><td>Platform contract</td><td>Unchanged: no opcode, RMOD, loader, verifier, GC, promotion or transfer change</td><td>3 opcodes (ordinals 127 to 129), 3 built-in type ids, GC mark, promotion, a transfer rule; RMOD extended in place under version 6</td></tr>
+<tr><td>Charged bytes per cell</td><td>40 (32-bit or reference), 44 (64-bit)</td><td>36, 40</td></tr>
+<tr><td>Allocations per cell</td><td>1</td><td>1</td></tr>
+<tr><td>Access, native, ns per load+add+store iteration</td><td>103.9 (32-bit), 105.2 (64-bit)</td><td>92.7, 93.2</td></tr>
+<tr><td>Access, WebAssembly</td><td>198.1, 205.7</td><td>177.7, 186.4</td></tr>
+<tr><td>Allocate and initialise, native / WebAssembly</td><td>138.1 to 151.8 / 211.1 to 249.6</td><td>120.0 / 180.0</td></tr>
+<tr><td>GC tracing</td><td>By class layout, generic</td><td>A new case in <code>markObject</code></td></tr>
+<tr><td>Typing</td><td>Field type exact in the class layout; run-time layout checks</td><td>Kind only (32-bit, 64-bit, reference); run-time kind check; no exact field type, so the write barrier treats every value as a reference and promotion copies dynamically</td></tr>
+<tr><td>Generic <code>T</code> bindings</td><td>Needs a cell class template; not done in the prototype (compile error)</td><td>Needs a wide kind with a run-time witness; not done</td></tr>
+<tr><td>Native Caldril emits it</td><td>Never: the mode is not expressible in Caldril source</td><td>Never by convention; the VM verifies bytes, not provenance</td></tr>
+<tr><td>Old modules</td><td>Unaffected</td><td>Unaffected; new modules need a new VM</td></tr>
+<tr><td>Production work beyond the prototype</td><td>Generic and struct bindings, the optimisations of section 6, specification of the mode, tests</td><td>All of the cell column's compiler work, plus: the hand-kept opcode tables on both sides (<code>OpCode.cs</code>, <code>RmodV6Catalog.cs</code>, <code>BytecodeAssembler.cs</code>, <code>BytecodeVerifier.cs</code>, MIR model, verifier, formatter, emitter), the pinned-count tests, the opcode contract and VM chapters, host and debugger value readers, a decision record</td></tr>
+</tbody>
+</table>
+<p>Timings are medians of 7 interleaved runs of 10 million iterations, Release, one pinned core on a shared machine; a second native run agreed within 5%.
+For reference-valued cells the native ranges overlap.
+The synthetic benchmark module has no runtime class metadata, which flatters the class-field figures slightly.
+Method and spread: <code>data/capture-reference-prototype.html</code>.</p>
+</section>
+<section id="P0AHKYRN1A" data-kind="section">
+<h2>4. Acceptance witnesses</h2>
+<p>Against the brief's list.
+"Agrees" means the output equals Node's natively and under WebAssembly, with the generated-cells prototype.</p>
+<table>
+<thead>
+<tr><th>Witness</th><th>Probe</th><th>Baseline</th><th>With cells</th></tr>
+</thead>
+<tbody>
+<tr><td>Two siblings and the outer function share one value</td><td>c11, c29, w01</td><td>diverges</td><td>agrees</td></tr>
+<tr><td>A read-only capture sees a later reassignment</td><td>c30, c35</td><td>diverges</td><td>agrees</td></tr>
+<tr><td>Closure writes escape</td><td>c31, c26, a42, a32, a40</td><td>diverges</td><td>agrees</td></tr>
+<tr><td>Distinct per activation, recursion included</td><td>c01, w02</td><td>agrees, diverges</td><td>agrees</td></tr>
+<tr><td>Per-iteration <code>let</code>, mutated in the body, with <code>continue</code></td><td>c32, c33, w03, w04</td><td>2 agree, 2 diverge</td><td>agrees</td></tr>
+<tr><td><code>var</code> is one binding for the function</td><td>c34, w05</td><td>diverges</td><td>agrees</td></tr>
+<tr><td>Nested closures</td><td>c18, w06</td><td>agrees, diverges</td><td>agrees</td></tr>
+<tr><td>Captured parameter, mutated</td><td>w07</td><td>refused</td><td>refused: a TypeScript parameter is immutable here; not a capture matter</td></tr>
+<tr><td>Reference reassignment differs from mutation</td><td>w08, c40, i14</td><td>diverges, agree</td><td>agrees</td></tr>
+<tr><td>Reference-valued cells (array, string, closure)</td><td>w09 refused (<code>concat</code>); variants v01, v05, v14</td><td>diverge with cells off</td><td>agree</td></tr>
+<tr><td>Generic cells</td><td>w10 refused (open tuple); v02</td><td></td><td><strong>refused by the prototype</strong>: a binding typed by a type parameter. A closed-type binding inside a generic function agrees (v03)</td></tr>
+<tr><td>Forced GC</td><td>w13</td><td>diverges</td><td>agrees</td></tr>
+<tr><td>Async</td><td>w11, w12 refused (async lambdas, <code>then</code>); manual a1, a3, a4</td><td></td><td>agree; manual a2 traps, section 5</td></tr>
+<tr><td>Negative bytecode and loader tests, store exit, cross-store write</td><td>VM tests of the capture-reference prototype</td><td></td><td>pass, native and WebAssembly</td></tr>
+<tr><td>Native Caldril value capture, independently</td><td><code>CaptureStudyCellTests</code></td><td></td><td>passes with cells on and off</td></tr>
+</tbody>
+</table>
+<p>One witness still diverges, <code>w14</code>: its values are right and the difference is number formatting (<code>8e+09</code> for <code>8000000000</code>), which is section 3.3's family, not capture.
+No case was found that is silently wrong with cells on.</p>
+</section>
+<section id="Y1QVHT8M7G" data-kind="section">
+<h2>5. What neither mechanism settles: stores</h2>
+<p>A shared binding is a heap object in the store that was current at its declaration.
+Three consequences follow from the store rules, identically for a cell and for a capture reference.</p>
+<ol>
+<li><strong>A write of a deeper store's reference into a captured variable traps <code>CrossStoreRef</code>.</strong>
+The case that reaches TypeScript today: a callback run inside an async callee assigns a string it built to the caller's variable (manual <code>a2</code>, the shape of <code>w12</code>).
+It traps with cells on.
+It also traps at the baseline, where the write goes to the closure's own environment, so this is an existing hazard that binding capture does not remove.
+Scalars are exempt.</li>
+<li><strong>Promotion splits a binding.</strong>
+<code>@promote</code> of a closure from a non-root store copies its cells to the root; the declaring frame keeps the originals.
+An async function that returns a closure over one of its own mutable locals is the reachable case, and there the frame is gone, so nothing observes the split.
+A closure promoted while its owner still runs would diverge silently.
+No probe constructs that from TypeScript today.</li>
+<li><strong>Isolate spawn copies the captured graph</strong>, as it does every object.
+Binding semantics do not cross isolates.
+That is the platform's rule for all state.</li>
+</ol>
+<p>The capture reference is the mechanism that could let the platform act on these, because it can recognise a cell: refuse to promote or transfer one, or promote a value written into one.
+The cell cannot, without a layout flag that is itself a platform change.
+Whether any such rule is wanted is a platform decision of its own (the brief: "No automatic bypass of store ownership or transfer rules").</p>
+</section>
+<section id="HFM149HKY9" data-kind="section">
+<h2>6. Limits of the prototype, and what production needs</h2>
+<ul>
+<li>A shared binding whose type is a type parameter, and one of struct type, are compile errors in the prototype.
+The first needs a cell template through the machinery closure environments already use; the second cannot be written in TypeScript today.</li>
+<li>Parameters, <code>for…of</code> items and <code>catch</code> bindings do not carry the mode.
+TypeScript cannot assign them in the admitted subset.</li>
+<li>A <code>let</code> with no initializer gets a zeroed cell.</li>
+<li>Nothing was optimised: the cell handle is reloaded on every access and a dead frame write remains at the declaration.</li>
+<li>The mode's two flags fill the last bits of <code>DeclarationFlags</code>.</li>
+<li>Runtime cost for applications that repeatedly update a captured variable was not measured.</li>
+<li>Not run: the capture reference from the compiler.
+Its C# tables, the parity tests that pin 127 opcodes and the specifications were listed, not changed.</li>
+</ul>
+</section>
+<section id="J7QSGMRDRG" data-kind="section">
+<h2>7. Recommendation</h2>
+<p><strong>Implement binding capture in Phase 2, on generated cells, with the lowering written against "the binding's location" so that the storage can be replaced.</strong>
+The evidence for the decision gate:</p>
+<ul>
+<li>Semantics, safety, compatibility and integration are achievable without the Phase 3 semantic subsystem: the prototype does it with the existing binder and passes every witness that the admitted subset can express.</li>
+<li>Cells are the smallest mechanism that preserves shared bindings and lifetime safety: no platform contract changes, old modules and native Caldril are untouched, and GC, promotion, transfer, verification and budgets apply unchanged.</li>
+</ul>
+<p><strong>Keep the capture reference as a separate platform decision, taken on the store question and not on speed.</strong>
+Its measured advantage is about a tenth of an access and 4 bytes a cell; its cost is a platform contract change with every hand-kept table, test pin and specification that follows.
+What it uniquely offers is that the platform can recognise a shared binding.
+If the owner wants the platform to enforce a rule for shared bindings at promotion, transfer or cross-store writes, that is the reason to build it, and the compiler work done for cells carries over unchanged.</p>
+<p>If neither is approved for Phase 2, the analysis alone is the refusal the brief requires: "this variable is captured by a closure and assigned after it is declared" is exact, costs 100 lines, and would stop the 17 silent divergences.
+</p>
+</section>
+<section id="9EB4QBW492" data-kind="section">
+<h2>8. Decisions for the owner</h2>
+<ol>
+<li>Mechanism: generated cells now (recommended), the capture reference now, or defer with the refusal.
+The brief requires explicit approval for cells in place of the capture reference.</li>
+<li>The store question of section 5: accept the platform's existing rules for shared bindings, or commission a design for a rule the platform enforces.</li>
+<li>Generic-typed shared bindings: in the first implementation, or refused with a diagnostic until needed.</li>
+</ol>
+</section>
+<section id="6NBRGB5VD3" data-kind="section">
+<h2>9. Evidence</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>data/generated-cells-prototype.html</code></td><td>Compiler prototype design, probe results and MIR comparison</td></tr>
+<tr><td><code>data/capture-reference-prototype.html</code>, <code>.patch</code></td><td>The VM prototype: representation, encoding, traps, tests, benchmark method and tables, the full production touch list. Branch <code>capture-study-proto-b</code>, <code>005e157</code></td></tr>
+<tr><td><code>data/results-baseline.jsonl</code>, <code>results-cells.jsonl</code>, <code>results-variants-cells-off.jsonl</code></td><td>One row per probe: tsc, Node, compiler stage, native and WebAssembly output, verdict</td></tr>
+<tr><td><code>data/probes/</code></td><td>17 investigation probes, 16 witnesses, 14 variants</td></tr>
+<tr><td><code>data/run.mjs</code>, <code>wasm-run.mjs</code>, <code>env.d.ts</code></td><td>The harness (the investigation's, with the toolchain path taken from <code>RILL_BIN</code>)</td></tr>
+<tr><td><code>data/captureref-bench-*.txt</code></td><td>Raw benchmark output</td></tr>
+</tbody>
+</table>
+<p>Reference for behaviour: Node v24 running the probe; <code>tsc</code> 7.1.0-dev for validity.
+The manual cases named above are in <code>data/manual/</code> and are described in <code>data/generated-cells-prototype.html</code>; they are outside the harness because they are Caldril sources or are not <code>tsc</code>-clean.</p>
+</section>
+</article>

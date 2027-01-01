@@ -1,0 +1,23 @@
+// H9: the owner task finishes while another task still holds a closure over its binding.
+// The closure's Capture lived in the owner's store, which died with the task, so the holder
+// traps InvalidHandle at its first touch (VM-STORE-006). When the Capture itself is still
+// reachable (it was promoted with the owner's result), a write finds the owner stopped and
+// fails with ServiceFailed (cancelled); a read returns the last value the copy holds.
+using Std;
+class Handle { mut bump: fn() -> i32; mut peek: fn() -> i32; }
+async fn make() -> Handle {
+  let n = capture<i32>(5);
+  let h = new Handle();
+  h.bump = fn() -> i32 { return n.set(n.get() + 1); };
+  h.peek = fn() -> i32 { return n.get(); };
+  let bump = h.bump; bump();
+  return h;                    // the result is promoted: the handle, its closures and the Capture are copied to the root store
+}
+fn main() -> i32 {
+  let h = make().get();
+  let peek = h.peek; @print_i32(peek());     // 6
+  let bump = h.bump;
+  try { bump(); } catch (ServiceFailed) { Console.println("bump: ServiceFailed (owner finished)"); }
+  @print_i32(peek());                         // 6
+  return 0;
+}

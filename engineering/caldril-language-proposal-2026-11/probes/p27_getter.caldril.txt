@@ -1,0 +1,2 @@
+class A { mut n: i32 = 0; get size: i32 { return this.n; } }
+fn main() -> i32 { return 0; }

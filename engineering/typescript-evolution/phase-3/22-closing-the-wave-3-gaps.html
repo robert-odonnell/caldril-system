@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: closing the wave-3 gaps</title>
+<article id="9JV3RRE77M" data-kind="log">
+<h1>Phase 3: closing the wave-3 gaps</h1>
+<p>History: the design note of wave 4. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The wave-3 merges left three known gaps in the new TypeScript compiler, each refused with a diagnostic: a conditional whose branches have different representations, printing a nullable or union value, and optional chaining on arrays.
+This note records how they are closed, and the small refusals lifted with them.
+Branch <code>ts-phase3-w4-ts-gaps</code>, on <code>ts-phase3</code> at <code>5a28aec</code>.
+Date: 2026-11-27.</p>
+<section id="GPENY5GYDS" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowering/ITypeSeam.Joins.cs</code>, <code>CheckerTypes.Joins.cs</code> (new)</td><td>The seam's join target: the type a conditional or <code>??</code> is made at (section 2)</td></tr>
+<tr><td><code>Lowering/Lowerer.Joins.cs</code> (new)</td><td>Joins in lowering; a conditional whose value is unused as an <code>if</code>; the array a context offers a literal</td></tr>
+<tr><td><code>Lowering/Lowerer.Printing.cs</code> (new)</td><td>What <code>console.log</code> prints, and the text of a union of primitives (sections 4 and 5)</td></tr>
+<tr><td><code>Lowering/Lowerer.OptionalChains.cs</code> (new)</td><td>Chain links through arrays, strings and elements (section 6)</td></tr>
+<tr><td><code>CheckerTypes.Unions.cs</code>, <code>Lowerer.Unions.cs</code>, <code>Caldril.Backend/Emission/*Unions.cs</code></td><td>Arrays as union members (section 3)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/ClosingTheGapsTests.cs</code> (new)</td><td>12 tests from TypeScript source, 26 cases</td></tr>
+</tbody>
+</table>
+</section>
+<section id="ZC16S99NYV" data-kind="section">
+<h2>2. Joins</h2>
+<p>A <em>join</em> is a conditional expression <code>c ? a : b</code> or a <code>??</code>.
+When its operands have different representations, it is made at its <strong>join target</strong>, and each operand is converted to that type's carrier.
+The target is the first of these candidates that every operand converts to:</p>
+<ol>
+<li>the contextual type, when it is a structural type (<code>TsShape</code>);</li>
+<li>the expression's own type, the union of its operands' types;</li>
+<li>the contextual type, whatever it is.</li>
+</ol>
+<p>The structural case comes first because a union of a class and a literal type (<code>Dog | { name: string }</code>) has no carrier, and a union of unrelated classes is carried as Object, which a view is not converted from.
+Converting each operand to the view the context expects needs neither.
+When no candidate takes every operand, the checks refuse the conditional, saying whether its type has no carrier or a branch does not convert to it.</p>
+<table>
+<thead>
+<tr><th>Piece</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td>The question, <code>ITypeSeam.GetJoinTarget</code>; the default answers the stub's way, the own type</td><td><code>ITypeSeam.Joins.cs</code></td></tr>
+<tr><td>The answer, cached per node; <code>BranchesEnter</code> and <code>ValueType</code> use it, so a join's value is checked at its target where it is stored</td><td><code>CheckerTypes.Joins.cs</code>, <code>CheckerTypes.Unions.cs</code>, <code>CheckerTypes.Expressions.cs</code></td></tr>
+<tr><td>The structural rules (R1, R3, R4, R5) check each branch, and each side of <code>??</code>, where it flows</td><td><code>CheckerTypes.Shapes.cs</code> (<code>Flow</code>)</td></tr>
+<tr><td>Each operand into the target's carrier: <code>Coerce</code> (<code>Inject</code>, or a checked <code>Narrow</code>), or <code>ToShape</code> into a view, which the conversion pass makes a demand on the closure</td><td><code>Lowerer.Joins.cs</code> (<code>Join</code>), used by <code>Branches</code> and <code>Coalesce</code></td></tr>
+</tbody>
+</table>
+<p>An object literal in a branch is built as its contextual type, which is the join's (<code>GetLiteralTarget</code>).
+Identity holds through the view (P-1).</p>
+<p><strong><code>&amp;&amp;</code> and <code>||</code> join nothing.</strong>
+The profile admits only boolean operands, so their value is a boolean (03-profile.html section 5).</p>
+<p><strong>A conditional whose value is unused is an <code>if</code>.</strong>
+That applies to an expression statement, a comma's left operand, and a <code>for</code> loop's initializer or step, through parentheses (<code>JoinEffects.IsUnused</code>, which matches where lowering calls <code>LowerEffect</code>).
+Its branches are then lowered as statements, so <code>c ? f() : g();</code> with void functions, <code>c ? a = 1 : b = 2;</code> and <code>c ? i++ : i += 2</code> compile.
+Used as a value, a conditional of type void stays refused.</p>
+</section>
+<section id="4KHAZTJNAP" data-kind="section">
+<h2>3. Arrays as union members</h2>
+<p><code>number | number[]</code>, <code>string[] | undefined</code> and <code>Dog | number[]</code> are now in the vocabulary.</p>
+<ul>
+<li><strong>Translation.</strong>
+<code>TranslateUnion</code> admits <code>TsArray</code> members.</li>
+<li><strong>Carriers.</strong>
+A union with an array member is carried as Object, and <code>T[] | undefined</code> as <code>T[]</code>'s nullable form.</li>
+<li><strong>Runtime tests.</strong>
+The VM tests and casts an array only against exactly its element type: an array's element type id is fixed at allocation (VM-LAYOUT-009(1)), and <code>CAST</code> and <code>TYPE_TEST</code> compare it exactly (STD-CORE-003(2)).
+So <code>MemberWitness</code> names the array type, and its element must be closed.
+An array member whose element is a type parameter (<code>T | T[]</code>) is refused, since a template has no exact element type.</li>
+<li><strong>Exact membership.</strong>
+An array enters a union only as exactly one of its array members.
+<code>Dog[]</code> into <code>number | Animal[]</code> is refused: a later narrowing to <code>Animal[]</code> would test the array's element type and fail.
+A fresh array literal whose context is a union with one array member is built as that member.
+So <code>[new Dog()]</code> where <code>number | Animal[]</code> is expected holds Animals, the profile's fresh-literal covariance (14, item 22).</li>
+<li><strong>Backend hardening.</strong>
+The emitter's <code>Widens</code> and <code>NarrowingCast</code> compared a type's kind and index only, and every array type has index -1.
+A <code>number[]</code> would have passed as a <code>string[]</code> there.
+They now compare the whole type.
+The frontend never asked for such a conversion, but arrays in unions bring the case closer.</li>
+<li><strong>Conditions.</strong>
+<code>if (xs)</code> and <code>!xs</code> on a nullable array mean "present" and "absent". An array is an object and never falsy, so the profile's exception for nullable objects covers it (<code>TsUnions.IsNullableObject</code>).</li>
+</ul>
+</section>
+<section id="RZP0SYAW51" data-kind="section">
+<h2>4. Printing</h2>
+<p><code>console.log(...)</code> prints one line: the arguments' texts joined by a space, as Node joins them.</p>
+<table>
+<thead>
+<tr><th>Value</th><th>Prints</th><th>Node</th></tr>
+</thead>
+<tbody>
+<tr><td>number, boolean, string</td><td>ToString's text (numbers in ECMAScript notation); a string unquoted</td><td>same</td></tr>
+<tr><td>the absent value, <code>null</code> or <code>undefined</code></td><td><code>undefined</code> (14, item 14)</td><td><code>null</code> for null: <strong>profile difference</strong>, one absent value</td></tr>
+<tr><td><code>T | undefined</code>, <code>number | string | boolean</code>, and the like</td><td>its member's text, chosen by the member's runtime test (<code>HasType</code>); the value evaluated once; the last member's narrowing checked</td><td>same, except null as above</td></tr>
+<tr><td>no argument</td><td>an empty line</td><td>same</td></tr>
+<tr><td>a class instance, object, array, function, promise, Error</td><td><strong>refused</strong>, naming the member and what Node prints: <code>Dog { name: 'rex' }</code>, <code>{ name: 'x' }</code>, <code>[ 1, 2 ]</code>, <code>[Function: f]</code>, <code>Promise { &lt;pending&gt; }</code>, the stack</td><td><code>util.inspect</code></td></tr>
+<tr><td>several arguments whose first may be a string (its carrier is a string, or Object with a string member or a member not known, a type parameter's included) other than a literal without <code>%</code></td><td><strong>refused</strong>: Node formats <code>%</code> directives in a first string argument (<code>util.format</code>; <code>console.log("%d items", 3)</code> prints <code>3 items</code>)</td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="KMGKD5HD3E" data-kind="section">
+<h2>5. Unions of primitives in <code>+</code> and template literals</h2>
+<p><code>"#" + id</code> and <code>`${id}`</code> with <code>id: number | string</code> join the union by its member's ToString (<code>UnionText</code>, shared with printing).
+The profile check's rule for <code>+</code> admits a union of numbers, booleans and strings, since none has a JavaScript-quirk conversion.
+<code>+=</code> keeps the narrower rule for now.</p>
+<p><strong>The absent value has no text here.</strong>
+Node writes <code>undefined</code> or <code>null</code>, which the profile's one absent value cannot tell apart.
+<code>console.log</code>'s <code>undefined</code> (14, item 14) is the only rule so far.
+So <code>"v=" + m()</code> with <code>m(): number | null</code> stays refused by the profile check, and a template substitution of <code>string | undefined</code> is now refused at compile time.
+Before, it compiled and trapped <code>NullDeref</code> at run time: <code>Text</code> took a nullable string's carrier as text.
+<code>Text</code> now refuses a nullable carrier.</p>
+</section>
+<section id="0KTRBEAJCP" data-kind="section">
+<h2>6. Optional chains through arrays, strings and elements</h2>
+<p>The unions slice's chain (<code>ChainStep</code>, 16 section 1) gains three kinds of link:</p>
+<table>
+<thead>
+<tr><th>Link</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>a?.[i]</code>, <code>s?.[i]</code>, <code>m?.[0][1]</code>, and a plain <code>[i]</code> later in a chain</td><td><code>ArrayGet</code>, or the runtime library's code point at an index; outside it a trap (profile Q2), as <code>a[i]</code> traps</td></tr>
+<tr><td><code>xs?.length</code>, <code>s?.length</code></td><td><code>ArrayLength</code>, or the library's string length</td></tr>
+<tr><td><code>xs?.map(...)</code>, <code>xs?.push(1)</code>, <code>s?.toUpperCase()</code></td><td>the library method, bound as an ordinary call binds it (<code>StringCall</code>, <code>ArrayCall</code>)</td></tr>
+<tr><td><code>xs?.[0].name</code> on an array of a structural type</td><td>the view's member read (<code>ShapeRead</code>), which the chain did not reach before</td></tr>
+</tbody>
+</table>
+<p>Each <code>?.</code> tests its operand once and short-circuits the rest of the chain to the absent value.
+A chain used as a statement (<code>log?.push(2);</code>) lowers to nested <code>if</code>s.</p>
+</section>
+<section id="J8T235SJNM" data-kind="section">
+<h2>7. Small refusals lifted</h2>
+<p>Each of these was refused, and its lowering is the obvious one:</p>
+<ol>
+<li>An array literal of class instances at a structural element type (<code>const all: Named[] = [rex]</code>).
+The element is a <code>ToShape</code>, as any flow into a view is.</li>
+<li>A class field with an initializer and no annotation (<code>count = 0;</code>), at the type the checker infers.
+Without an initializer it is still refused (implicitly <code>any</code>).</li>
+<li>A conditional used as a statement, as an <code>if</code> (section 2).</li>
+<li><code>if (xs)</code> and <code>!xs</code> on a nullable array (section 3).</li>
+<li>A union of primitives joined by <code>+</code> or in a template literal (section 5).</li>
+<li><code>console.log</code> with several arguments, or none (section 4).</li>
+<li>A chain's member read on a structural-type element (section 6).</li>
+</ol>
+<p>One latent defect was fixed with them: a template substitution of a nullable string compiled and trapped at run time (section 5).</p>
+</section>
+<section id="S1V378ZKKD" data-kind="section">
+<h2>8. Still refused, and deferred</h2>
+<table>
+<thead>
+<tr><th>Construct</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>A union with an object-type member: <code>Named | undefined</code>, <code>Dog | { age: number }</code> without a structural context</td><td>Shapes are not union members yet (20 section 5, "a member of a value that may be absent")</td></tr>
+<tr><td><code>u.length</code> and methods on a union of strings and arrays</td><td>A member access on a union reaches classes only; a per-member library dispatch is the follow-on</td></tr>
+<tr><td><code>Array.isArray</code></td><td>Not declared in the profile's library; it would be a <code>HasType</code> over the union's array members</td></tr>
+<tr><td>The absent value in a template literal or <code>+</code></td><td>Section 5; a decision for the owner (section 9)</td></tr>
+<tr><td><code>+=</code> with a union of primitives</td><td>The compound assignment's <code>Combine</code> has no operand node to type the union from</td></tr>
+<tr><td>Printing objects, arrays and functions</td><td><code>util.inspect</code>'s format is not in the profile</td></tr>
+<tr><td>A union member array whose element is a type parameter</td><td>Section 3</td></tr>
+<tr><td>A module-level variable used inside a function (<code>let count = 0; function next() { count++; }</code>)</td><td>Met while writing the tests; P-5's module state, not a gap of this work</td></tr>
+</tbody>
+</table>
+</section>
+<section id="W75JTR9G9A" data-kind="section">
+<h2>9. Decisions for the owner</h2>
+<ol>
+<li><strong><code>console.log(-0)</code> prints <code>0</code>; Node prints <code>-0</code>.</strong>
+Node's console formats a number with <code>util.inspect</code>, which writes negative zero as <code>-0</code>.
+The compiler prints ToString's text, which is right for <code>String(-0)</code>, <code>"" + -0</code> and templates.
+<code>SliceOneTests.NumbersPrintInEcmaScriptNotation</code> pins <code>0</code>. Printing <code>-0</code> there would match Node at no cost (one test, <code>x === 0 &amp;&amp; 1 / x &lt; 0</code>).
+Is <code>console.log</code> to follow ToString, as today, or Node?</li>
+<li><strong>The absent value's text outside <code>console.log</code>.</strong>
+A template literal or <code>+</code> with a value that may be absent is refused (section 5).
+One choice is <code>undefined</code> there too, consistent with item 14 and <code>typeof</code> (item 5).
+It differs from Node only for null.
+The other is to keep the refusal.</li>
+</ol>
+</section>
+<section id="S6GFHRMMGN" data-kind="section">
+<h2>10. Edits to files this stream does not own</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Edit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Backend/Emission/ModuleEmitter.Unions.cs</code></td><td><code>MemberWitness</code> admits a closed array type; <code>Describe</code> has an arm for arrays</td></tr>
+<tr><td><code>Caldril.Backend/Emission/FunctionEmitter.Unions.cs</code></td><td><code>Widens</code> and <code>NarrowingCast</code> compare whole types</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Unions.cs</code></td><td><code>TranslateUnion</code> admits <code>TsArray</code>; <code>BranchesEnter</code> asks the join target</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Expressions.cs</code></td><td><code>ValueType</code>: a join's value is its join target; <code>CheckConditional</code>: an unused conditional is not joined, and the refusal's wording (<code>JoinRefusal</code>)</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Shapes.cs</code></td><td><code>Flow</code> checks a join's operands one by one</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Arrays.cs</code></td><td><code>ArrayLiteralValueType</code> takes a union context's one array member</td></tr>
+<tr><td><code>Lowering/Lowerer.Arrays.cs</code></td><td><code>ArrayLiteralType</code> the same</td></tr>
+<tr><td><code>Lowering/Lowerer.Unions.cs</code></td><td><code>CarrierNarrows</code> to an array; <code>UnionCarrier</code> refuses an open array member (two arms); <code>Branches</code> and <code>Coalesce</code> use <code>JoinCarrier</code> and <code>Join</code>; <code>ChainStep</code>: arms for library links, element links and a view's member read</td></tr>
+<tr><td><code>Lowering/Lowerer.Expressions.cs</code></td><td><code>Expression</code>: an arm for an optional element access; <code>Text</code> refuses a nullable carrier; <code>Binary</code>: a union operand of <code>+</code> beside a string by <code>UnionText</code>; <code>ConsoleLog</code> uses <code>PrintedLine</code> and returns a <code>Call</code></td></tr>
+<tr><td><code>Lowering/Lowerer.Statements.cs</code></td><td><code>LowerEffect</code>: arms for parentheses and a conditional; the optional-chain arm includes element access</td></tr>
+<tr><td><code>Lowering/Lowerer.Templates.cs</code></td><td>A substitution falls back to <code>UnionText</code></td></tr>
+<tr><td><code>Lowering/Lowerer.Library.cs</code></td><td><code>Convert</code>: a class instance or view into a view by <code>ToShape</code></td></tr>
+<tr><td><code>Lowering/Lowerer.Classes.cs</code></td><td><code>DeclareField</code> admits an initialized field without an annotation</td></tr>
+<tr><td><code>Lowering/ProfileCheck.cs</code></td><td><code>IsJoinable</code> admits a union of primitives for <code>+</code></td></tr>
+<tr><td><code>Lowering/TsType.Unions.cs</code></td><td><code>IsNullableObject</code> admits arrays</td></tr>
+<tr><td><code>UnionsAndNarrowingTests.cs</code></td><td>Three refusal cases that now compile replaced by cases still refused</td></tr>
+<tr><td><code>CheckerSeamTests.cs</code></td><td>Two cases: a union with an object-type member; a void conditional used as a value</td></tr>
+<tr><td><code>LoweringOverTheAstTests.cs</code></td><td><code>a?.["x"]</code> on a class now gives the index's refusal; the refused-declaration count uses <code>var</code> instead of printing <code>null</code></td></tr>
+<tr><td><code>WalkingSkeletonTests.cs</code></td><td><code>console.log("%s", "b")</code> replaces <code>console.log("a", "b")</code> as a refused statement</td></tr>
+<tr><td><code>RuntimeLibraryTests.cs</code></td><td>The <code>xs?.length</code> refusal case removed (it compiles; <code>ClosingTheGapsTests</code> covers it)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="S0ZGYW5JYZ" data-kind="section">
+<h2>11. Measurements</h2>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>645 passed</td><td>670 passed (26 new cases; one removed and eight others changed in other streams' tests, section 10)</td></tr>
+<tr><td><code>TypeBaselineTests</code>, <code>ErrorBaselineTests</code></td><td>pass</td><td>pass</td></tr>
+<tr><td>WASM parity of every module the tests run, against the WASM bundle's Std</td><td>229 of 229 identical</td><td>239 of 239 identical</td></tr>
+<tr><td>On the stub seam (<code>RILL_TS_SEAM=stub</code>)</td><td>238 of 645 failing</td><td>261 of 670 failing: the 22 new cases that need the checker, and the five replaced cases, against the four they replace. Nothing that passed on the stub before fails, except <code>a?.["x"]</code>, whose message differs there</td></tr>
+</tbody>
+</table>
+<p>Every run test's expected output is Node 24's (<code>node --experimental-strip-types</code>).
+The exceptions are the profile's documented differences: the absent value prints as <code>undefined</code>, and a wrong cast to an array member traps <code>TypeMismatch</code> where Node goes on.</p>
+</section>
+</article>

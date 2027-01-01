@@ -1,0 +1,82 @@
+--- Caldril.proposed.ebnf	2026-11-29 02:33:25.610134919 +0000
++++ Caldril.later.ebnf	2026-11-29 02:37:02.449846086 +0000
+@@ -90,6 +90,7 @@
+   ContextualBase @soft($Identifier)
+   {
+     "base": BaseKw;
++    "abstract": AbstractKw;
+   }
+ 
+   // Active contextual cast/alias markers, each a keyword only before a
+@@ -237,7 +238,7 @@
+   TopLevelDecl @recover(
+       ";", "}",
+       "export", "intrinsic", "async", "fn", "token", "error", "type", "const", "let",
+-      "class", "struct", "record", "interface", "enum")
++      "class", "struct", "record", "interface", "enum", "abstract")
+     = [ "export" ], Declaration
+     ;
+ 
+@@ -250,6 +251,7 @@
+         )
+       )
+     | "class", ClassBody
++    | "abstract", "class", ClassBody
+     | "interface", InterfaceBody
+     | NativeContract, "interface", NativeInterfaceBody
+     | "struct", StructBody
+@@ -358,6 +360,7 @@
+   ClassBehaviorDecl
+     = [ "public" ],
+       ( "static", ( "const", ClassStaticConstantRest | MutModifier, ClassStaticVariableRest | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest )
++      | AbstractModifier, [ "async" ], "fn", IfaceMethodRest
+       | [ MethodDispatchModifier ], [ "async" ], "fn", MethodRest
+       | "constructor", ConstructorRest
+       )
+@@ -367,6 +370,7 @@
+   ClassStaticVariableRest = $Identifier, ":", Type, "=", Expr, ";" ;
+ 
+   MethodDispatchModifier = "virtual" | "override" ;
++  AbstractModifier @guard { @sequence("abstract", "fn") || @sequence("abstract", "async") } = "abstract" ;
+ 
+   MethodRest
+     = $Identifier, [ GenericParams ], "(", [ DeclaredParamList ], ")", "->", Type, Block
+@@ -458,7 +462,7 @@
+   Type @recover(",", ")", ";", "]", "}")
+     = TypeTerm, { "|", TypeTerm }@loop
+     ;
+-  TypeTerm = TypePrimary, { TypeSuffix }@loop ;
++  TypeTerm = [ "const" ], TypePrimary, { TypeSuffix }@loop ;
+ 
+   TypePrimary
+     = NamedType
+@@ -494,8 +498,8 @@
+   SimpleStmt
+     = LocalDecl, ";"
+     | "return", [ Expr ], ";"
+-    | "break", ";"
+-    | "continue", ";"
++    | "break", [ $Identifier ], ";"
++    | "continue", [ $Identifier ], ";"
+     | IfStmt
+     | "while", "(", Expr, ")", Body
+     | "foreach", "(", Pattern, "in", Expr, ")", Body
+@@ -506,9 +510,18 @@
+     | DeferStmt
+     | WithStmt
+     | LocalFuncDecl
++    | LabeledStmt
+     | ExprStmt
+     ;
+ 
++  LabeledStmt @guard { @sequence($Identifier, ":") }
++    = $Identifier, ":",
++      ( "while", "(", Expr, ")", Body
++      | "foreach", "(", Pattern, "in", Expr, ")", Body
++      | ForStmt
++      )
++    ;
++
+   // PROPOSED: a function declared in a block; `fn (` is still a lambda.
+   LocalFuncDecl @guard { @sequence("fn", $Identifier) } = "fn", FuncBody ;
+ 

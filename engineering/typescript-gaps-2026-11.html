@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>TypeScript compiler gaps and proposed work, 29 November 2026</title>
+<article id="MNXK18PNNX" data-kind="log">
+<h1>TypeScript compiler gaps and proposed work, 29 November 2026</h1>
+<p><strong>Decision requested.</strong>
+Start with the small expression and binding fixes and the missing library static-field access.
+Investigate each of the two corpus failures separately.
+Design a contract for published generic types before relying on schema-derived argument objects.</p>
+<p><strong>Baseline.</strong>
+This is an inventory of <code>86067f2c</code>.
+P means the <a href="typescript-evolution/phase-3/03-profile.html">language profile</a>, and decision numbers refer to the <a href="typescript-evolution/phase-3/14-owner-decisions-2026-11-26.html">owner’s standing rule and decisions 1–84</a>.
+The <a href="../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">corpus ledger</a> lists two compile failures among 186 programs (184 recorded passing programs, plus one ledger check for 187 checks in all).
+The historical waves in the <a href="typescript-evolution/phase-3/31-program-corpus.html">corpus design</a> describe earlier snapshots.
+Later failures in either program can surface only after its first cause is fixed.</p>
+<p><strong>Boundary.</strong>
+P§§1–11 deliberately exclude dynamic property bags and prototypes, reflection, evaluation, decorators, ambient values, arbitrary string indexing of fixed objects, dynamic <code>this</code>, coercing equality/truthiness, <code>any</code>, holes, mutable covariance, method bivariance, unchecked casts, unbounded specialization, weak references, BigInt, regex, two kinds of absence, object enumeration by reflection, enum reverse maps, runtime enum initializers, host clock/locale/entropy, npm/Node/host paths, implicit extensions, dynamic/CommonJS loading, module augmentation and mixed-language manifests.
+They also exclude hoisted <code>var</code>, cross-clause use before declaration, abrupt exits from <code>finally</code>, arbitrary thrown payloads, swallowing VM traps, JavaScript promise scheduling and ambient host authority.
+Keep those boundaries and exact numeric, code-point, borrow, grant and isolate rules.
+A source-specific package mapping retains the provider’s nominal identity.
+Three entries in the “Out” column have narrower meanings.
+Q4 defers iteration, P§12 defers static symbol identities, and the Phase D plan defers stored-constructor tests.
+Conversely, constructing an interface or materializing a recursively infinite signature does not become sound merely because a diagnostic says “yet”.</p>
+<p>For the owner’s review, the <a href="#36CWFGGDQP">proposed sequence</a> and <a href="#47MXDBA4J5">decisions</a> follow the <a href="#GY3M7P25Q7">probe record</a> and <a href="#7HHBVB85JE">diagnostic index</a>.</p>
+<section id="SNPC6HD4M7" data-kind="section">
+<h2>Inventory</h2>
+<p>The 137 inventory rows are grouped by area.
+“Local” means frontend or Caldril.TypeScript.Runtime with today's backend, with no C2 dependency.
+“Contract” means independently compiled producer/consumer evidence is needed.
+A new RMOD section or VM opcode is a design question only where stated.
+Sizes estimate the smallest useful <strong>checked</strong> implementation, including refusal paths and native/WASM verification.
+File stems below resolve under <a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering">frontend lowering</a>, <a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Projects">projects</a>, <a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Checking">checker</a> or <a href="../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests">frontend tests</a>.
+The diagnostic index gives the emitted wording.
+Probe names identify individual compilations in the evidence below.</p>
+<table>
+<thead>
+<tr><th>Area and what a program cannot do</th><th>Evidence at this revision</th><th>Who needs it</th><th>Size and reason</th><th>Dependency</th><th>Recommendation</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Bindings</strong> · Return a void call directly</td><td>P§12, CheckerTypes.Check:220 / Async:72, <code>return-void</code></td><td>Common forwarding wrappers</td><td>Small, evaluate then return</td><td>Local</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Infer an evolving local declared with neither type nor initializer</td><td>P§12, <code>no-init</code>, Lowerer.Statements</td><td>Ported imperative code</td><td>Medium, join all reaching writes before allocating</td><td>Definite assignment</td><td><strong>Build</strong> for one provable carrier</td></tr>
+<tr><td>Capture a later local in a closure guaranteed to run after initialization</td><td>P§§2.1, 3.1, 12, Lowerer.Bindings:225. Ledger: parser-combinators, config.ts:105:51, using 'number' in a function created before its declaration</td><td>Corpus, recursive parser definitions</td><td>Medium, allocate binding early and prove or guard first read, including indirect calls</td><td>Capture cells and creation order</td><td><strong>Closed</strong> in <code>5c5d0242</code> under the proven-delayed-use rule (profile §3.1). The parser now compiles. Its next first cause is a VM load failure as <code>Parser&lt;string&gt;</code> expands through successively nested array types to the instantiation depth limit of 256. The load failure is <strong>closed</strong> in <code>9a867815</code>: Parser&lt;T&gt;'s template listed <code>sepBy&lt;S&gt;(): Parser&lt;T[]&gt;</code>, whose signature the loader stamps with the class. A local method with its own type parameters is now requested by its calls, and both finite-closure checks see a listed signature (profile §11). parser-combinators prints its expected output; the ledger is the integrator's.</td></tr>
+<tr><td>Pass an open initializer’s capturing closure through another function before assignment</td><td>P§3.1:214, same creation rule</td><td>Callback builders</td><td>Large, interprocedural escape/effect proof</td><td>Previous row</td><td><strong>Owner decision</strong>: retain refusal when evaluation order cannot be proved</td></tr>
+<tr><td>Destructure an object into existing targets</td><td>P§12, Lowerer.Statements:292, <code>destruct</code></td><td>Common updates</td><td>Medium, interleave reads/defaults/stores once</td><td>Local pattern lowering</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Use the assigned RHS as a destructuring expression result</td><td>Lowerer.AssignmentValues:53, <code>destruct-value</code>, P§12</td><td>General, less common</td><td>Small, retain RHS temporary</td><td>Assignment patterns</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Assign an array pattern to interface/type-literal fields</td><td>P§12, Lowerer.Arrays assignment-target path</td><td>Typed model updates</td><td>Medium, checked shape setters</td><td>Local patterns</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Narrow an absent array element after selecting its assignment default</td><td>Lowerer.Arrays:971, P§12</td><td>Optional input arrays</td><td>Small, convert on present/default branches</td><td>Local flow</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Use an object assignment pattern in a for-of head</td><td>Lowerer.ForOfTargets:22, P§12</td><td>Ported loops</td><td>Small, reuse object assignments</td><td>Object assignment</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Use a non-declaration target in a Map/Set loop head</td><td>Lowerer.ForOfTargets:29, <code>assigned-set</code></td><td>Collection loops</td><td>Small, route entry to target binder</td><td>Local</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Default a whole nested pattern</td><td>Lowerer.Shapes.Destructuring:125, <code>object-default</code></td><td>Nested options</td><td>Small, evaluate selected default once</td><td>Local</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Destructure a string by code point</td><td>P§4, <code>string-bind</code>, Lowerer.Arrays</td><td>Text processing</td><td>Small, reuse string iteration</td><td>Local</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Bind a Map entry with an object pattern, default or rest</td><td>Lowerer.Collections:524–534, P§12</td><td>Pair-processing loops</td><td>Medium, materialize fixed pair or selected positions</td><td>Pattern binder</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Bind object rest on a union with different remaining fields</td><td>Lowerer.Shapes.Destructuring:59, <code>union-rest</code></td><td>Tagged models</td><td>Medium, select actual arm and construct its remaining shape</td><td>Union dispatch</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Bind empty object rest</td><td>Lowerer.Shapes.Destructuring:137, P§12, <code>rest-empty</code></td><td>Generic omission</td><td>Small after empty-shape decision</td><td>Empty shapes</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td><strong>Expressions</strong> · Append absence or a printable union with string +=</td><td>P§5, ProfileCheck:169–171, <code>object-union</code></td><td>Common formatters</td><td>Small, reuse binary concatenation with single target evaluation</td><td>Local</td><td><strong>Closed</strong> in <code>480329aa</code>.</td></tr>
+<tr><td>Use optional chaining at a number method or where the present/result carrier has no representation</td><td>P§12, Lowerer.OptionalChains:47–82, <code>opt-number</code></td><td>Common optional data</td><td>Small for number methods, common null guard</td><td>Other carriers individually</td><td><strong>Numeric calls closed</strong> in <code>480329aa</code>. Other receivers and results still require a representable carrier.</td></tr>
+<tr><td>Write a proved common field on an unnarrowed object union</td><td>P§§2, 11, 12 (closed keyed writes differ from the dot-write path), Lowerer.Unions:120, <code>union-write</code></td><td>Tagged data models</td><td>Medium, require every candidate writable at stored type</td><td>Shape slots</td><td><strong>Build</strong> <strong>Closed</strong> in <code>3b651b2e</code> for <code>u.x = v</code> when every member declares a writable data member that the value fits (profile §11, "Writes through a union"). Compound assignments and accessors through a union remain.</td></tr>
+<tr><td>Read a method as a value from a union with a method arm</td><td>P§12, Lowerer.Unions:689–703</td><td>Handlers over alternatives</td><td>Medium, bind actual receiver</td><td>Bound methods</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Call union methods through interface arms or nonidentical signatures</td><td>P§12, Lowerer.Unions:806–814</td><td>Polymorphic APIs</td><td>Medium, check call valid in every arm and join results</td><td>Union dispatch</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Use in on a union containing a non-shape arm, e.g. array</td><td>Lowerer.Representations:208, P§12</td><td>Type guards</td><td>Medium, define closed membership per arm</td><td>Shape/array membership</td><td><strong>Owner decision</strong>: admit statically enumerable names only</td></tr>
+<tr><td>Join conditional/coalescing branches whose storage differs without explicit common annotation</td><td>P§12, Lowerer.Joins:28, CheckerTypes.Joins:164</td><td>Common nullable expressions</td><td>Medium, choose target then convert each selected branch</td><td>Carrier work</td><td><strong>Build</strong> for representable joins Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Widen or narrow a value when flow, as, typeof or instanceof lacks an exact conversion/test</td><td>P§§3, 11–12, CheckerTypes.Expressions:122,773, Lowerer.GenericsCompleteness:199</td><td>Generic predicates</td><td>Large, preserve exact tags and type arguments</td><td>VM witnesses if erased</td><td><strong>Build</strong> only exact tests, preserve refusal for an unprovable predicate Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Invoke a union of different function signatures outside the fixed matching-parameter/primitive-result case</td><td>P§10 “Calling a union of functions”</td><td>Functional libraries</td><td>Medium, discriminate actual signature with checked result</td><td>Callable witnesses</td><td><strong>Build</strong> after union dispatch Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td><strong>Functions</strong> · Store a function or bound method with optional/default parameters, or select an overloaded function as a value</td><td>P§2.1, Lowerer.Expressions:197–209, MethodValues:179, <code>arrow-default</code></td><td>Common event/callback APIs</td><td>Medium, preserve identity and omitted-argument behavior</td><td>Callable contract</td><td><strong>Build</strong> optional first, then contextual overload selection</td></tr>
+<tr><td>Bind a base implementation by reading super.m</td><td>P§12, Lowerer.ProfileRules:29, super-bound</td><td>Derived class callbacks</td><td>Small, capture current receiver with base dispatch target</td><td>Local</td><td><strong>Build</strong></td></tr>
+<tr><td>Bind a method of a generic class with no binders of its own</td><td>P§2.1, Lowerer.MethodValues:171, generic-bound</td><td>Collection and container APIs</td><td>Medium, carry receiver instantiation into closure</td><td>Bound function storage</td><td><strong>Build</strong></td></tr>
+<tr><td>Bind a library method as a callback</td><td>P§§2.1,6,10, string-method-value distinguishes method reads from the three conversion functions</td><td>General functional code</td><td>Medium, checked receiver and callable ABI for intrinsic-backed methods</td><td>Library dispatch</td><td><strong>Build</strong> methods with a fixed checked signature first</td></tr>
+<tr><td>Call overloads with different binder counts needing rest, dependent arguments or result conversion</td><td>P§2.1, CheckerTypes.Generics:931–962</td><td>Generic overload authors</td><td>Medium, infer and verify implementation arguments and return adapter</td><td>Carrier inference</td><td><strong>Build</strong> after generic signatures Dependent union carriers are <strong>closed</strong> in <code>a81df97e</code> for an implementation that runs each overload as its own row (pipe, profile §2.1). Rest parameters and result conversion remain.</td></tr>
+<tr><td>Store a generic callable needing an application sequence outside the fixed one-to-four-binder protocol</td><td>P§3.1, Lowerer.Generics.Values:54, runtime Library/generic-functions.ts</td><td>Higher-order libraries</td><td>Large, fixed application helpers and call ABI</td><td>Runtime and checked generic signature</td><td><strong>Build</strong> required cases first</td></tr>
+<tr><td>Pass projected keys, mapped or additional compound carriers through a stored generic function</td><td>P§§3–3.1, CheckerTypes.Generics:775, Lowerer.Generics.Values:325</td><td>Schema and callback authors</td><td>Large, derive private arguments at each application</td><td>Generic contract</td><td><strong>Build</strong> after published recipes</td></tr>
+<tr><td>Distinguish a union of stored generic signatures beyond nullable</td><td>P§3.1 final paragraph, Lowerer.Generics.Values</td><td>Higher-order generic APIs</td><td>Large, erased binder lists lack evidence</td><td>Callable witness and verifier</td><td><strong>Build</strong> only when witnesses distinguish the signatures</td></tr>
+<tr><td>Store a recursively defined constructor signature</td><td>P§12 “Types with no representation”</td><td>Recursive factories, rare</td><td>Large, recursive signature graph in closure type metadata</td><td>VM recursive signature representation</td><td><strong>Make it a permanent refusal</strong> where the signature has no finite verifiable representation</td></tr>
+<tr><td><strong>Types</strong> · Use an intersection of independently stamped parameters in a value slot</td><td>P§3, CheckerTypes.Generics:111–113. Ledger: fp-toolkit, functions.ts:35:4, intersection 'T2 &amp; T3 &amp; T4', including a returned callable</td><td>Corpus, functional composition</td><td>Large, prove a single slot meets every instantiation</td><td>Shared type/verification design, assess RMOD before extending</td><td><strong>Build</strong> finite provable case <strong>Closed</strong> in <code>a81df97e</code> for an overloaded function's implementation: each overload runs as its own row, holding the intersection as the member its result pairs it with (profile §2.1). fp-toolkit prints its expected output; the ledger is the integrator's. An intersection outside such an implementation stays refused.</td></tr>
+<tr><td>Store a nested generic value when substitution changes the representation of its containing slot</td><td>Lowerer.Generics:291–307 checks stamped against required storage, P§3</td><td>Generic containers</td><td>Large, propagate an additional carrier without copying aliases</td><td>Carrier inference and contract for exports</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Use other intersection narrowings as T after a branch</td><td>P§11 “A type parameter narrowed”, CheckerTypes.Expressions:122</td><td>Generic guards</td><td>Medium, retain evidence across back-conversion</td><td>Intersection witnesses</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Pass a class array as a readonly array of its base or listed interface</td><td>P§3:198–202, CheckerTypes.Expressions:811, <code>readonly-base</code></td><td>Common polymorphic APIs</td><td>Large, array retains exact VM element identity</td><td>VM typed read view, item 75 still forbids reboxing</td><td><strong>Build</strong> identity-preserving reference case Not built: it needs a VM and verifier view type, proposed as <code>ArrayView(E)</code> in <code>typescript-carriers-design.html</code> ("Proposal: a readonly reference-array view type"). The existing array agreement of VM-VER-014(4) is not a sound basis, because <code>ArraySlice</code> keeps the backing element type and <code>ArrSet</code> does not check the stored class. <strong>Owner decision</strong>.</td></tr>
+<tr><td>Construct an array literal where element-to-destination storage conversion is missing</td><td>CheckerTypes.Expressions:785, P§4. Fresh tuple-to-interface positions already work</td><td>Generic builders</td><td>Medium, choose destination before element stores</td><td>Carrier inference</td><td><strong>Build</strong> only with checked element conversion Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Hold object or {} as a general value type</td><td>P§12, <code>object-type</code>, <code>empty-type</code></td><td>Common utility constraints</td><td>Medium, distinguish nonprimitive from any nonabsent value</td><td>Unknown carrier, exact category tests</td><td><strong>Owner decision</strong>: admit checked category carriers, specify empty literal separately</td></tr>
+<tr><td>Use optional, rest or empty tuple values, including Parameters of such a signature</td><td>P§§4, 6, 12, CheckerTypes.Collections:30, <code>tuple-optional</code>, <code>tuple-empty</code></td><td>Generic libraries, callbacks</td><td>Medium, enforce positional bounds, defaults and invariance</td><td>Array/tuple carrier</td><td><strong>Build</strong> empty and trailing optional before rest The empty tuple is <strong>closed</strong> in <code>c0cb9630</code> (profile §4). Trailing optional and rest positions remain: their length checks at projections, spreads and defaults were not reached in wave 2.</td></tr>
+<tr><td>Store a promise in a structural object member</td><td>P§11 “Object types’ members”, P§12, <code>promise-field</code></td><td>Async APIs</td><td>Medium, prove task-handle lifetime and checked read/write through aliases</td><td>Task storage and shape slot verification</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Declare a string index signature in an interface or literal</td><td>P§12, <code>index-signature</code>. Class index signatures are permanently refused in §10</td><td>General dictionary APIs</td><td>Medium, dictionary missing reads must include absence</td><td>Record storage, checker</td><td><strong>Build</strong> pure dictionary shapes, refuse unsafe mixed layouts</td></tr>
+<tr><td>Use an unparenthesized infer constraint that is itself conditional</td><td>P§12, AstBuilder:1906, grammar ConstrainedInferType/InferConditionalTail</td><td>Rare type utilities</td><td>Small, resolve association without changing accepted parenthesized form</td><td>Grammar/adapter</td><td><strong>Build</strong> with grammar examples</td></tr>
+<tr><td>Read a readonly shape member via an unimplemented conversion, or view a method through a different representable signature</td><td>P§§4, 10–12, ShapeRules:98, Lowerer.Shapes:162</td><td>Structural interfaces</td><td>Medium, verify adapters without identity changes or mutable widening</td><td>Shape bridges</td><td><strong>Build</strong> safe subset Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Supply a string/array for a generic structural constraint used through slots such as length</td><td>P§11 “Structural constraints used by a generic body”</td><td>Generic library code</td><td>Medium, constraint dispatch must support primitive/array receiver</td><td>Generic slots</td><td><strong>Build</strong> for immutable reads</td></tr>
+<tr><td>Use a stored or exported template needing a closed mapped shape, projected keyof/indexed type, tuple carrier or compound type recipe</td><td>P§3:122–175, §4 fixed tuples</td><td>Schema-derived argument objects</td><td>Large, separately compiled caller needs verifiable recipes</td><td>RMOD template contract, independently versioned, independent of C2</td><td><strong>Build</strong> as one contract design</td></tr>
+<tr><td>Materialize a closed mapped shape that renames keys through a template-literal as clause</td><td>key-remap RILL0350 on R&lt;{a:number}&gt;, grammar MappedType:1059 and TemplateLiteralType:1022. The simpler mapped probe works</td><td>Schema and event API types</td><td>Medium, evaluate finite keys and reject ambiguous collisions</td><td>Local shape translation, published recipes later</td><td><strong>Build</strong> finite local remaps</td></tr>
+<tr><td>Select differently represented containers through an open union of keys</td><td>P§3 keyed mapped field rules, Lowerer.KeyedAccess:94</td><td>Schema libraries</td><td>Medium, retain correlation between selected name and type</td><td>Key/carrier recipe</td><td><strong>Build</strong> reads with a representable join, keep writes valid for every key</td></tr>
+<tr><td>Have the checker validate an explicit variance annotation against how its parameter is used</td><td>Grammar TypeParameterModifier, Checker.Declarations:75–90 explicitly omits marker-type check. <code>bad-variance</code> accepts an out parameter consumed by a function property</td><td>Authors publishing generic interfaces</td><td>Medium, port validity check into strict relation</td><td>Checker only</td><td><strong>Closed</strong> in <code>532bd7b7</code>. TS2636 rejects an annotation whose required direction fails, including through writable members.</td></tr>
+<tr><td>Suppress inference from a particular argument with NoInfer</td><td>noinfer TS2304, lib.profile.d.ts, AstBuilder:1469</td><td>Library API authors</td><td>Small if intrinsic reaches the checker</td><td>Checker and declarations</td><td><strong>Closed</strong> in <code>e62ef06e</code>. The library declares the intrinsic; the type layer carries a NoInfer site as its T while inference skips it (P§6).</td></tr>
+<tr><td>Compute literal string cases with Uppercase/Lowercase/Capitalize/Uncapitalize</td><td>intrinsic-type TS2304, lib.profile.d.ts lacks string mapping declarations</td><td>Typed naming conventions</td><td>Medium, verify Unicode semantics and inference</td><td>Pinned casing rules</td><td><strong>Closed</strong> in <code>532bd7b7</code> under the ASCII casing rule P-9.</td></tr>
+<tr><td>Compute Awaited for a known task type</td><td>instantiate-key TS2304, lib.profile.d.ts Promise and utility list</td><td>Async result helpers</td><td>Small, unwrap known Promise types without arbitrary thenables</td><td>Checker declarations</td><td><strong>Closed</strong> in <code>532bd7b7</code> for profile tasks. An open task result retains its declared type in a generic body.</td></tr>
+<tr><td>Use constructor utility types such as ConstructorParameters</td><td><code>missing-utilities</code>, lib.profile.d.ts utility list, P§6</td><td>Factory API authors</td><td>Small, closed signatures can reuse conditional inference</td><td>Constructor witness for harder forms</td><td><strong>Closed</strong> in <code>532bd7b7</code> for closed signatures. The computed tuple still needs a section 4 carrier to be stored.</td></tr>
+<tr><td>Use an interface containing only a call signature as an ordinary callback type</td><td>call-signature RILL0350 at the annotation, grammar CallSignature/TypeMember, P§§2.1,12</td><td>Common callable interface APIs</td><td>Small for a single fixed signature, leave property bags outside the profile</td><td>Existing function carrier</td><td><strong>Build</strong> the single-signature form</td></tr>
+<tr><td>Annotate a structural method with its already-bound this parameter</td><td>explicit-this RILL0350 at the literal method, P§4 receiver rule</td><td>Library method contracts</td><td>Medium, verify receiver compatibility without allocating a parameter slot</td><td>Shape method lowering</td><td><strong>Build</strong> for exact bound receivers</td></tr>
+<tr><td>Specialize a generic function as a value with an instantiation expression</td><td><code>instantiation</code>, Lowerer.Expressions:164, ExpressionWithTypeArguments</td><td>General typed callbacks</td><td>Medium, retain reusable checked closure and type arguments</td><td>Generic values</td><td><strong>Build</strong></td></tr>
+<tr><td><strong>Class declarations</strong> · Declare a class inside a block/function or evaluate a class expression</td><td>P§12, Lowerer.Statements:99, Expressions:160, nested-class, class-expression</td><td>Factories</td><td>Large, per-evaluation identity and lexical captures</td><td>Closure/class construction</td><td><strong>Not closed: needs the owner's decision</strong> (wave 2, callables). §12 lists it as not built yet, but building it chooses run-time identity: JavaScript makes a new class per evaluation (its own <code>instanceof</code> test, static state and captured bindings), and RMOD classes are static. Recommendation: one class per declaration, with captures held per instance, <code>instanceof</code> and static state per declaration stated as a profile rule, or a refusal of capturing local classes; module-level forms first (next row)</td></tr>
+<tr><td>Export an anonymous default class or function</td><td>P§§8.7,12, ProjectDeclarations:288,317</td><td>Common default-export APIs</td><td>Small, stable synthetic name and default binding</td><td>TS declaration writer</td><td><strong>Not closed</strong> (wave 2, callables): it shares the class-expression lowering of the row above. A top-level <code>const C = class { }</code> and <code>export default class { }</code> need no new semantics (one class per isolate, initialized where declared, named by the binding or <code>default</code>); recommended as the first slice once the owner settles the row above</td></tr>
+<tr><td>Use lexical private names, including in type queries</td><td>P§12, Lowerer.ClassMembers:53, AstBuilder:2067, <code>private</code></td><td>Common library encapsulation</td><td>Medium, lexical identity across inheritance, emitted layout</td><td>Local, private identity in exports</td><td><strong>Closed</strong> in <code>cd020151</code> (§10 "Private names"): fields, methods, accessors and statics, <code>#x in o</code> as the declaring class's instance test, <code>typeof this.#x</code>, <code>#private;</code> in library declarations</td></tr>
+<tr><td>Declare literal or computed class member names</td><td>Lowerer.ClassMembers:55, <code>literal-member</code>, P§12</td><td>Schema keys, ported APIs</td><td>Small for constant keys, enforce accessibility/collisions</td><td>Static key evaluation, symbols separately</td><td><strong>Closed</strong> for literal names in <code>0f917d08</code> (§§2, 10 "Literal member names"): string and numeric literals, instance and static, numeric literal keys. Computed keys stay not built (§12), and so do literals spelled as lowering's own keys (<code>#…</code>, <code>&lt;…</code>, <code>…:…</code>)</td></tr>
+<tr><td>Declare an optional method on a class</td><td>Lowerer.ClassMembers:68, <code>optional-method</code>. Optional interface methods work (P§4)</td><td>Plugin and handler classes</td><td>Medium, presence-aware slot and overrides</td><td>Slot layout</td><td><strong>Closed</strong> in <code>0dc2529b</code> (§10 "Optional methods"): presence slots, reads, <code>?.</code> calls, narrowing and views. Generic classes' optional methods stay not built (§12)</td></tr>
+<tr><td>Declare an auto-accessor</td><td>P§12, <code>auto-accessor</code>, Lowerer.Accessors/Classes</td><td>General classes, modest</td><td>Small, synthesize backing field and checked pair</td><td>Existing accessors</td><td><strong>Closed</strong> for instance auto-accessors in <code>b924c965</code> (§10 "Auto-accessors"). <code>static accessor</code>, <code>abstract accessor</code> and generic classes' stay not built (§12)</td></tr>
+<tr><td>Refine an inherited field with declare</td><td>P§12, Lowerer.Classes modifier check, has-boolean reports RILL0350 for the modifier</td><td>Derived class APIs</td><td>Medium, prove identical inherited storage</td><td>Override rules</td><td><strong>Build</strong> checked field-only refinements</td></tr>
+<tr><td>Infer a field with neither initializer nor written type</td><td>P§12, Lowerer.ClassMembers:98</td><td>Constructor-initialized classes</td><td>Medium, prove type and assignment on every path</td><td>Field flow analysis</td><td><strong>Build</strong> when initialization proves a single checked type</td></tr>
+<tr><td>Override a method when slot conversion lacks a bridge or generic binder lists differ</td><td>P§§10,12, Lowerer.Bridges:38, GenericBases:307, Generics:462–467</td><td>Class library authors</td><td>Large, preserve dispatch and checked variance</td><td>Generic ABI</td><td><strong>Build</strong> exact representable bridges</td></tr>
+<tr><td>Override a readonly field or parameter property with a different representation</td><td>P§12, Lowerer.ClassMembers:135,176, override-readonly. Error.cause has its own checked rule</td><td>Derived domain classes</td><td>Medium, share original cell and check reads</td><td>Field conversion</td><td><strong>Build</strong> compatible readonly refinements only</td></tr>
+<tr><td>Put a generic subclass above a closed subclass of a generic instantiation</td><td>Lowerer.GenericsCompleteness:159, P§12</td><td>Reusable containers</td><td>Large, recover base arguments and layout through chain</td><td>Backend template/base evidence</td><td><strong>Build</strong> with imported-base work</td></tr>
+<tr><td>Use exponentiation of constants in an enum initializer</td><td>P§9 “Values”, pow-enum RILL0350 names the different pow implementations</td><td>Numeric enum authors, uncommon</td><td>Medium, constant folder must produce the exact VM result on every platform</td><td>Shared deterministic pow, independent of C2</td><td><strong>Build</strong> only when constant folding can call the same implementation</td></tr>
+<tr><td>Declare static method overloads</td><td>P§10, <code>static-overload</code>, Lowerer.Statics / GenericStatics</td><td>Factory APIs</td><td>Medium, route static selection through ordinary overload adapters</td><td>Local first</td><td><strong>Build</strong></td></tr>
+<tr><td>Reach super in a static member whose base’s static owner cannot be recovered</td><td>P§12, Lowerer.Statics:304</td><td>Derived class libraries</td><td>Medium, resolve declaration statically</td><td>Base metadata</td><td><strong>Build</strong> when owner is provable</td></tr>
+<tr><td>Use an interface containing only a construct signature in place of the equivalent constructor type</td><td>constructor-interface RILL0350 at C, ctor control emits for new()=&gt;C, grammar ConstructorType/ConstructSignature</td><td>Factory interfaces</td><td>Small for a single representable signature</td><td>Existing closed constructor value</td><td><strong>Build</strong> before polymorphic constructors</td></tr>
+<tr><td>Pass a generic class as a constructor with its own binders</td><td>P§12, Lowerer.ConstructorValues:63, <code>generic-ctor</code></td><td>Generic factories</td><td>Large, one identity with checked per-call specialization</td><td>Constructor contract, generic application</td><td><strong>Build</strong> after ordinary exported static fields</td></tr>
+<tr><td>Pass an overloaded class as a constructor value</td><td>Lowerer.ConstructorValues:53, ConstructorValueTests:70, <code>overload-ctor</code></td><td>Factories</td><td>Medium for contextual selection, large for full set on a single identity</td><td>Checked overload adapters</td><td><strong>Closed</strong> for contextual selection in <code>f044ba4b</code> (§9 "Overloaded constructors"): one value per class and expected parameter list, passing its arguments to the implementation. A single identity for the whole overload set stays open (needs a multi-signature callable)</td></tr>
+<tr><td>Test instanceof against an evaluated constructor value</td><td>P§§2,9, Lowerer.Expressions:897, ConstructorValueTests:57, <code>ctor-test</code></td><td>Typed registries</td><td>Medium, carry unforgeable instance-test identity beside construction</td><td>Verified witness, possibly RMOD/VM for imports</td><td><strong>Closed</strong> for programs in <code>bca62581</code> (§9 "A stored constructor's instance test"): identity against every constructor value the program makes or names, a trap for one it does not name. A library refuses it: a cross-project witness needs a per-isolate registry or a VM test (owner's decision)</td></tr>
+<tr><td><strong>Modules</strong> · Use an unmerged namespace or internal module (including type grouping)</td><td>P§12, <code>namespace</code>, Lowerer.Statements:103. Ambient global augmentation conflicts with P§2</td><td>Legacy packages</td><td>Medium, map nested scopes and initialization</td><td>Existing ES modules suffice</td><td><strong>Make it a permanent refusal</strong> of runtime namespaces/ambient globals. Prefer ordinary module imports</td></tr>
+<tr><td>Store or pass an imported module namespace object</td><td>Item 54, P§8.3, RillImportRefusalTests:65</td><td>Namespace-based library APIs</td><td>Medium, live bindings, isolate-owned identity</td><td>Published module state</td><td><strong>Make it a permanent refusal</strong> of general namespace values. Export an explicit typed façade</td></tr>
+<tr><td>Read or write the declaring class’s static field across projects</td><td>P§8.7:805, <code>import-static</code>, <code>import-static-write</code>, ProjectImports:284 → RillUses:33. Closed or generic class, constant or module state</td><td>Library constants and state</td><td>Medium, export getter and permitted setter, preserve init checks and identity</td><td>Producer and importer, existing callable exports should suffice</td><td><strong>Closed</strong> in <code>764fcd34</code> (§§8.7, 9)</td></tr>
+<tr><td>Reach an inherited static accessor/method across projects when the body’s use of this is unknown</td><td>P§8.7, Lowerer.Projects:283,395</td><td>Derived library classes</td><td>Small if producer publishes receiver-use evidence</td><td>Contract and declaring-class rule</td><td><strong>Closed</strong> in <code>764fcd34</code> (§§8.7, 9)</td></tr>
+<tr><td>Export a const alias of a class as a usable binding</td><td>P§9, Lowerer.ClassAliases:25. Named re-export is supported</td><td>Library façades, API shims</td><td>Small, link to original constructor getter and static owner</td><td>Existing constructor identity</td><td><strong>Closed</strong> in <code>764fcd34</code> (§§8.7, 9)</td></tr>
+<tr><td>Use a separately compiled generic instance as an interface view</td><td>P§8.7:805 and “Another project's class as a shape”, import-shape RILL0350</td><td>Generic SDK classes</td><td>Large, import verified instantiated interface slots</td><td>Contract, provider conformance, no retroactive arbitrary views</td><td><strong>Build</strong> declared views first</td></tr>
+<tr><td>Recover the declaring generic arguments for a member inherited through a library subclass</td><td>Lowerer.Projects:316,413, P§8.7:805</td><td>Generic SDK inheritance</td><td>Medium, substitute arguments along ancestry</td><td>Generic base metadata</td><td><strong>Build</strong></td></tr>
+<tr><td>Pass, return, store or narrow a union of a primitive and another project’s class (<code>p: Point | string</code>)</td><td>Cross-project union representation in the checker and lowerer</td><td>Libraries with imported classes</td><td>Medium, hold the union in the declaring project's form, recover an imported base's Object-typed members from its declarations</td><td>Local</td><td><strong>Closed</strong> in <code>9bd5deb4</code> (P§8.7 "Unions"): parameters (rest, optional), results, fields, bindings, locals, arrays, <code>Map</code> and <code>Set</code> values and generic arguments, <code>typeof</code>/<code>instanceof</code> in the importer, and a derived class’s protected and public calls. <code>7e5a9e27</code> made a narrowing of a value declared as another project's class a checked cast, reads and calls a member of a class-only union through the common base that declares it, and keeps an optional call's primitive result unboxed. Still refused with a reason: a union of another project's classes whose common base is a runtime error class, a Caldril module's class as a member (P§8.6), and a union member the classes declare apart (narrow first). <code>47709f11</code> closed the other two: a view-typed member of an imported base (next row), and a union of classes whose bases include a generic instantiation (held as the nearest closed class above it, P§11 "A union of classes")</td></tr>
+<tr><td>Extend another project’s class with members that take or return an interface or type literal</td><td>Cross-project field layout and method dispatch</td><td>Libraries with imported classes</td><td>Small, accept a view where the contract holds Object (the same program-wide shape identity on both sides)</td><td>Local</td><td><strong>Closed</strong> in <code>47709f11</code> (P§8.7 "Imported base classes", "Interfaces"): parameters (optional ones too), results, fields, accessors and the constructor, protected and public; object literals and an identical lookalike interface passed, a method taking an interface overridden and reached from the library. An override taking another object type is refused at compile time (it trapped TypeMismatch on the library's literal). <code>3f894d05</code>: a private field of a <code>Map</code>, <code>Set</code> or <code>Record</code> that holds Object is stored in its contract's form. The review added: a private method or accessor of the base whose contract holds Object (its declaration is <code>private input;</code>) keeps its slot in the contract's form, and the override rule holds below an intermediate override in the importer (it trapped TypeMismatch on the library's literal). Still refused: a generic imported base's Object-typed members (ProjectExportRefusalTests AnImportedBaseRequiresItsCompleteLayout)</td></tr>
+<tr><td>Call another TypeScript project's async function or method, or await a task created by another project</td><td>Profile §8.7, N-1</td><td>A separately compiled library and application share <code>Caldril.TypeScript.Runtime</code> task identity</td><td>Backend and TypeScript frontend</td><td>The library and importer resolve the same pinned task definition</td><td><strong>Done</strong></td></tr>
+<tr><td>Convert a value another project built to an object type its class does not list (a library's <code>InputOptions</code> literal passed where the importer expects <code>{ min?: number }</code>)</td><td>Found in <code>47709f11</code>'s probe: compiles, then traps TypeMismatch "class <code>Core.&lt;&gt;literal0</code> does not implement interface <code>{min: object?}</code>" at the first member read. Within one program the conformance closure lists the wider shape on every class; it cannot list it on another module's class</td><td>Libraries whose callers take narrower option types</td><td>Medium, either refuse a view-to-view conversion whose value may come from another project (needs a provenance rule, or the shapes the library's classes list to be published) or keep the checked trap</td><td>Local, maybe contract</td><td><strong>Owner decision</strong>: keep the trap (safe: the VM checks the listing, P§8.7 "Interfaces" states it) or refuse such conversions at compile time; recommended: keep the trap until a consumer needs it, since a compile-time rule would refuse many conversions that succeed</td></tr>
+<tr><td>Put another project's class instances into an array of their base (<code>const qs: Quantity[] = [new Length(1)]</code>)</td><td>Found in <code>47709f11</code>'s probe: "does not support converting a value of type 'Foreign' to type 'Foreign'" from Lowerer.Library Convert, which widens only this program's classes; returning the value unchanged there makes the backend refuse "An array of Foreign cannot take an element of Foreign", and an Inject "is not a widening". A local or a parameter of the base type is accepted</td><td>Libraries with class hierarchies</td><td>Small to medium, teach the backend's Inject (or an explicit widening) another module's class chain</td><td>Caldril.Backend IR (C2 freeze)</td><td><strong>Build</strong> with the backend's next window</td></tr>
+<tr><td>Extend an imported base whose own chain contains an instantiation</td><td>ProjectExportRefusalTests:263–273, P§8.7:805</td><td>Cross-library inheritance</td><td>Large, reconstitute base layout/argument chain</td><td>Backend and RMOD ancestry</td><td><strong>Build</strong></td></tr>
+<tr><td>Extend an imported base missing an ordinary virtual slot, a named interface adapter, exact field layout or exact callable signature</td><td>import-extends RILL0350 for the generic method slot, ProjectExportRefusalTests:263–281 tests each failure including the constructor</td><td>Separate compilation</td><td>Large, publish and validate each slot/adapter before extension</td><td>Contract and verifier</td><td><strong>Build</strong> evidence at producer, require rebuild for old images</td></tr>
+<tr><td>Publish generic method dispatch beyond a closed root, including further overriding across projects</td><td>P§9 “Across projects”, RMOD-TEMPLATE-007, Lowerer.Projects:324</td><td>Polymorphic SDKs</td><td>Large, stable virtual template slots</td><td>RMOD/VM</td><td><strong>Build</strong> with generic bases</td></tr>
+<tr><td>Export generic function overloads for a separately compiled caller</td><td>P§8.7:792, Lowerer.Exports:128</td><td>General library consumers</td><td>Medium, publish typed overload adapters</td><td>Overload inference, contract</td><td><strong>Build</strong></td></tr>
+<tr><td>Export a generic key-equality or element-text requirement not implied by its bound</td><td>P§§6,8.7, ProjectExportRefusalTests:31–52</td><td>Collection libraries</td><td>Medium, encode and verify obligations at importer</td><td>Generic recipe contract</td><td><strong>Build</strong></td></tr>
+<tr><td>Export unnameable declaration/member forms, destructured bindings or default expressions</td><td>P§8.7, ProjectDeclarations:272,388,491, ProjectExportRefusalTests:119</td><td>Module façades</td><td>Medium, represent named live storage/checked initialization. Missing mandatory annotations have fix-its already</td><td>Declaration writer</td><td><strong>Build</strong> when compiler can publish exact identity/type</td></tr>
+<tr><td>Publish an enum member whose value lacks finite serialized spelling</td><td>P§8.7, ProjectDeclarations:440</td><td>Library enums, rare</td><td>Small to diagnose at definition</td><td>Finite constant contract</td><td><strong>Make it a permanent refusal</strong> of a nonfinite published enum until a cross-project wire rule is justified</td></tr>
+<tr><td>Import a TS library from a Caldril project</td><td>P§8.7:805, owner item 42, post-merge plan C2</td><td>Mixed-language library consumers</td><td>Large, Caldril reader, initialization and ABI agreement</td><td>Schedule with C2 on Caldril.Backend</td><td><strong>Build</strong> after shared contract, independently of TS-only work</td></tr>
+<tr><td><strong>Caldril imports</strong> · Consume a raw Caldril value struct across a TS boundary</td><td>RillImportRefusalTests:37, RillDeclarations:290. A mapped record has a different identity and layout contract</td><td>Mixed-language geometry and numeric code</td><td>Large, define copying, equality and mutability</td><td>Shared representation/C2</td><td><strong>Owner decision</strong>: keep raw value structs out unless an explicit value-semantics design is requested</td></tr>
+<tr><td>Extend an ordinary linked Caldril class</td><td>P§8.6, RillUses:38, RillImportRefusalTests:93</td><td>Mixed-language class libraries</td><td>Large, verify imported layout, construction and overrides</td><td>Shared contract/C2</td><td><strong>Build</strong> after TS imported-base layout</td></tr>
+<tr><td>Implement an ordinary linked Caldril interface</td><td>P§8.6, RillUses:39, RillImportRefusalTests:107. Pinned source-interface conformance is already built</td><td>General interop</td><td>Large, foreign ITABLES and verified methods</td><td>Shared contract/C2</td><td><strong>Build</strong> explicit nominal conformance</td></tr>
+<tr><td>Read fields/constants or call virtual/static/inherited members of a raw Caldril class template</td><td>P§8.6:700, Lowerer.Caldril member lookup and Lowerer.Projects for distinct TS path</td><td>General linked generic APIs</td><td>Large, recover stamped member storage/dispatch</td><td>Producer contract, coordinate C2</td><td><strong>Build</strong> based on real linked API</td></tr>
+<tr><td>Invoke an interface template method or a member with its own binders in a raw Caldril contract</td><td>P§8.6:700, RillDeclarations:445</td><td>Generic interop</td><td>Large, callable identity and instantiated arguments</td><td>RMOD generic dispatch</td><td><strong>Build</strong> with preceding row</td></tr>
+<tr><td>Read a raw Caldril field/method through a nullable receiver without explicitly narrowing, or bind its method as a function value</td><td>P§8.6:700, Lowerer.Caldril:676, Caldril method call/value lowering</td><td>Common optional/member callbacks</td><td>Medium, present branch and verified bound callable</td><td>Local for null guard, linked signature for binding</td><td><strong>Build</strong></td></tr>
+<tr><td>Test equality through a raw Caldril interface or make a checked conversion beyond the class-to-base case</td><td>Lowerer.Caldril:518–523,566, RillImportRefusalTests:86, P§8.6</td><td>Interface maps, downcasts</td><td>Medium, compare underlying identity or exact nominal witness</td><td>Loader/type evidence</td><td><strong>Build</strong> exact nominal tests. Keep unproved coercions refused</td></tr>
+<tr><td>Construct a Caldril interface with new</td><td>P§8.6:700, RillImportRefusalTests, Lowerer.Caldril construction</td><td>No concrete constructor, pinned factories already available</td><td>Small, clarify diagnostic</td><td>None</td><td><strong>Make it a permanent refusal</strong></td></tr>
+<tr><td>Read an unexported free constant as a module member</td><td>P§8.6:701, checked source constants require a provider getter</td><td>Mixed-language constants</td><td>Small for a published getter</td><td>Producer export/C2</td><td><strong>Build</strong> exported readers only</td></tr>
+<tr><td>Catch a named Caldril error code in TS</td><td>RillDeclarations:165, P§§7,8.6</td><td>Recoverable service failures</td><td>Medium, choose explicit syntax and payload typing</td><td>Module-scoped codes, C2 coordination</td><td><strong>Owner decision</strong>: opt-in named catch only, preserve hard traps</td></tr>
+<tr><td>Pass raw Caldril arrays other than f64/bool, nullable scalars, choices, unions, tuples, function/shape types or generic aliases</td><td>P§8.6:689–700, RillDeclarations:287,599–658. Package-mapped conversions cover specifically pinned forms</td><td>Mixed-language APIs</td><td>Large, one wire representation and verifier per type constructor</td><td>Shared ABI/C2</td><td><strong>Build</strong> exact arrays and nullable scalars first, then typed composites. Caldril itself rejects nullable template parameters (RillDeclarations:569)</td></tr>
+<tr><td>Import raw enums, tokens or plain object types</td><td>RillDeclarations:167,293,686,746, P§8.6</td><td>Typed service APIs</td><td>Medium for closed enums, large for identity categories</td><td>Enum members/nominal evidence in contract</td><td><strong>Owner decision</strong>: build exact enums, keep token/opaque identities nominal</td></tr>
+<tr><td>Exchange f32 or nested i32/u8 without losing the declared wire storage</td><td>P§8.6 numeric rows, RillDeclarations:682</td><td>Numeric interop</td><td>Medium, exact widening, explicit checked/rounded narrowing and array storage</td><td>Numeric boundary ABI</td><td><strong>Owner decision</strong>: explicit f32 conversion only. Keep i64 under a distinct exact type if ever proposed</td></tr>
+<tr><td><strong>Collections and text</strong> · Get keys/values or entries for a fixed data shape</td><td>P§12, lib.profile.d.ts:26–30, <code>keys</code>, <code>static-import-eq</code>, <code>entries-shape</code>, <code>object-entries-hetero</code>. Dictionary entries and contextual dictionary literals work</td><td>General data code</td><td>Medium, generate ordered reads for declared visible fields, account for optional fields</td><td>Typed layout, no reflection</td><td>Permanently out by owner decision 3. List fixed-shape keys explicitly.</td></tr>
+<tr><td>Group values into a typed dictionary with Object.groupBy</td><td>group-by TS2339, lib.profile.d.ts ObjectConstructor</td><td>Collection transformations</td><td>Small, allocate groups by checked string keys in input order</td><td>Existing dictionary and array storage</td><td>Deferred. Grouping is outside the owner-approved block 4 families.</td></tr>
+<tr><td>Initialize a dictionary using a computed string literal property expression</td><td>Lowerer.Collections:131, <code>string-dict</code>, P§12</td><td>Configuration dictionaries</td><td>Small, insert evaluated key/value in order</td><td>Existing Map storage</td><td>Closed in <code>4604de5e</code>. Computed string keys use ordered insertion.</td></tr>
+<tr><td>Convert all representable collection inputs directly into a Set</td><td>P§12, Lowerer.Collections:261–271</td><td>General collection conversion</td><td>Medium, check element conversions one by one</td><td>Existing built-in iteration first, custom protocol later</td><td>Closed for built-in iterable sources in <code>d22bb935</code>. Custom iteration awaits Q4.</td></tr>
+<tr><td>Copy/convert elements with Array.from across representations or map Map entries using a stored mapper</td><td>P§§6,12, Lowerer.Arrays:201,245, <code>array-mapper</code></td><td>Common transformations</td><td>Medium, materialize pair, adapt mapper, evaluate once</td><td>Pair carrier, callback adapter</td><td>Closed in <code>d0c00754</code>. Mappers receive fresh pairs during live iteration.</td></tr>
+<tr><td>Use a spread call argument that needs a structural element conversion</td><td>P§11 “A value into a union of object types”, Lowerer.Expressions:638–676</td><td>Typed variadic consumers</td><td>Medium, convert each position in order without mutating source</td><td>Tuple/array adapters</td><td><strong>Build</strong> Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Use a library callback whose argument/result has no current adapter</td><td>P§§10,12, Lowerer.Adapters:32–36</td><td>Common collection callbacks</td><td>Medium, verify retained positions/result at the call</td><td>Value conversions</td><td><strong>Build</strong> exact conversions Not reached in wave 2: the carriers stream took fp-toolkit, parser-combinators, the empty tuple and union writes first (<code>typescript-carriers-design.html</code>, "Status").</td></tr>
+<tr><td>Sum a custom numeric iterable with Math.sumPrecise</td><td>P§§6,12, Lowerer.Library:392, Math in lib.profile.d.ts</td><td>Numeric iterables</td><td>Small for additional numeric sources</td><td>Iterator protocol</td><td><strong>Build</strong> when numeric iterators are available</td></tr>
+<tr><td>Search with findLastIndex, copy with toReversed/toSorted/toSpliced/with, or move elements with copyWithin</td><td>lib.profile.d.ts Array and ReadonlyArray, <code>array-last-index</code>, <code>array-copy</code>, <code>array-with</code>, <code>array-copywithin</code></td><td>Common immutable array updates</td><td>Small per method using existing reverse/search/sort/splice helpers, overlap for copyWithin</td><td>Local runtime</td><td>Closed in <code>8f490de4</code>. Dense search and copy use profile bounds and sort rules.</td></tr>
+<tr><td>Use Set.entries or typed set algebra (union, intersection, difference, symmetric difference, subset/superset/disjoint predicates)</td><td>lib.profile.d.ts Set and ReadonlySet, <code>set-ops</code>, <code>set-entries</code></td><td>Graph algorithms and membership tests</td><td>Small for entries, medium for order/equality across operations</td><td>Map/Set library, pair carrier</td><td>Closed in <code>d22bb935</code>. Algebra takes typed Set operands.</td></tr>
+<tr><td>Insert a missing Map value through getOrInsert or a computed default</td><td>lib.profile.d.ts Map, <code>map-upsert</code></td><td>Caches and counts</td><td>Small, lookup/insert, specify callback mutation and presence</td><td>Local runtime</td><td>Closed in <code>a1e9c308</code>. Presence determines whether to compute a default.</td></tr>
+<tr><td>Replace exact string matches with a function</td><td>lib.profile.d.ts String.replace/replaceAll, <code>string-replace-fn</code></td><td>Common text transforms</td><td>Small, pass matched string and code-point offset, preserve order</td><td>String helper and callback adapter</td><td>Closed in <code>9f2eae34</code>. Callback offsets count code points.</td></tr>
+<tr><td>Call String.raw on a tagged template</td><td>lib.profile.d.ts StringConstructor, <code>str-raw</code>, P§5 now exposes raw pieces</td><td>Formatting and tagged DSLs</td><td>Small, join raw pieces and validated substitutions</td><td>Existing TemplateStringsArray</td><td>Closed in <code>f4fed11a</code>. Tagged substitutions use profile text conversion.</td></tr>
+<tr><td>Normalize Unicode text</td><td>lib.profile.d.ts String, <code>str-normalize</code></td><td>Interchange and matching</td><td>Large, pin normalization tables on both targets</td><td>Versioned Unicode data, no host locale</td><td><strong>Owner decision</strong>: defer until a consumer needs canonical equivalence</td></tr>
+<tr><td>Use typed binary arrays such as Uint8Array</td><td>lib.profile.d.ts, <code>typed-array</code></td><td>Binary formats</td><td>Large, aliasing, checked numeric conversion, slices, borrowing</td><td>VM buffer representation if shared</td><td><strong>Owner decision</strong>: prefer a bounded typed byte API before JS buffer views</td></tr>
+<tr><td>Use console.error under the console grant</td><td>P§6:371, decision 82, Lowerer.Expressions:549, <code>stderr</code></td><td>CLI tools, diagnostics</td><td>Medium, grant and distinct destination across hosts</td><td>Host service/VM and WASM host, independent of C2</td><td><strong>Build</strong></td></tr>
+<tr><td>Spread a runtime-length array into console.log</td><td>P§4:253, P§6, Lowerer.Printing</td><td>Logging homogeneous primitive arrays</td><td>Small, iterate primitive values with existing text rules</td><td>Local runtime</td><td><strong>Build</strong> after specifying first argument and format checks</td></tr>
+<tr><td>Store bare console, Map, Set or Promise as library values</td><td>P§12, Lowerer.Expressions:191–195, Lowerer.Bindings:212</td><td>Higher-order utility libraries</td><td>Medium, closed immutable façade or constructor per isolate</td><td>Constructor values, library identity</td><td><strong>Make it a permanent refusal</strong> of namespace-like bags. Consider separately typed constructor functions on demand</td></tr>
+<tr><td>Parse or stringify typed JSON</td><td>P§5:284, <code>json</code> TS2304</td><td>General interchange</td><td>Large, typed JsonValue, order, number/text precision, nesting and budgets</td><td>P§5 proposes a service first, explicit contract and both hosts</td><td><strong>Build</strong> once resource and wire rules are specified</td></tr>
+<tr><td><strong>Iteration and tasks</strong> · Create unique symbol constants and fixed symbol-keyed members</td><td>P§§2,4,12, ProfileCheck.Collections:21, <code>symbol</code>, <code>unique-key</code></td><td>Nominal tags, protocol authors</td><td>Medium, stable key identity per isolate and across projects</td><td>Fixed layout keys, RMOD identity for exports</td><td><strong>Build</strong> static identities only</td></tr>
+<tr><td>Store a built-in iterator, call next/helpers, or implement a typed iterable</td><td>P§§7 Q4,10, <code>iterator</code>, <code>iterator-helper</code>, <code>symbol-iter</code>, lib.profile.d.ts</td><td>Streaming data, large collections</td><td>Large, checked state/result/done, mutation/close rules</td><td>Static protocol symbols or equivalent intrinsic interface</td><td><strong>Build</strong> synchronous protocol first</td></tr>
+<tr><td>Write <code>function*</code>/generator methods, <code>yield</code> or <code>yield*</code></td><td>P§§2,7 Q4,10, Lowerer.ClassMembers:35, <code>gen</code></td><td>Lazy pipelines, general libraries</td><td>Large, suspended frames, cleanup across delegated yields</td><td>Synchronous iterator protocol, budgeted VM fibers</td><td><strong>Build</strong> after iterator contract</td></tr>
+<tr><td>Consume async iterables with for await or produce async generators</td><td>P§§2,7 Q4,10, Lowerer.Arrays:1032, <code>async-iter</code></td><td>Streaming services</td><td>Large, await between iterations and close on early exit/fault</td><td>Iterators, tasks, isolation</td><td><strong>Build</strong> only after synchronous semantics</td></tr>
+<tr><td>Declare using or await using for a typed resource</td><td>P§2, AstBuilder:354, Lowerer.Statements:118, <code>dispose-type</code></td><td>Resource-owning programs</td><td>Medium, define cleanup with throw/return and pending faults</td><td>Static disposal contract and async cleanup</td><td><strong>Owner decision</strong>: defer, keep explicit try/finally meanwhile</td></tr>
+<tr><td>Join heterogeneous fixed tasks with Promise.all, or convert a task to a result type with different storage</td><td>P§§6,12, lib.profile.d.ts:91–98, Lowerer.Library:335–363, <code>promise-mixed</code></td><td>Common independent async calls</td><td>Medium, per-position checked result and join-all failure order</td><td>Tuple carriers, task identity</td><td><strong>Build</strong> tuple overload, preserve identity for resolve(existing)</td></tr>
+<tr><td>Use task continuations then/catch/finally or Promise.reject</td><td>P§§6,12, <code>then</code>, <code>then-catch</code></td><td>Ported asynchronous libraries</td><td>Medium, specify task and fault observation under Caldril scheduling</td><td>Task runtime</td><td><strong>Owner decision</strong>: favor await/try/finally, build typed reject only for an evidenced need</td></tr>
+<tr><td>Collect ordered success/failure outcomes with allSettled</td><td>P§§6,12, promise-settled TS2339</td><td>Concurrent batch work</td><td>Medium, join every task and preserve the fault object</td><td>Task result carriers</td><td><strong>Build</strong> ordered outcomes</td></tr>
+<tr><td>Select a winner with Promise.race or any</td><td>P§§6,12, lib.profile.d.ts PromiseConstructor</td><td>Concurrent workflows</td><td>Large, losing tasks still have ownership and faults</td><td>Task scheduling and decision 80</td><td><strong>Owner decision</strong>: defer until loser ownership is specified</td></tr>
+<tr><td>Construct a Promise with an executor</td><td>P§12, lib.profile.d.ts:91–101 has no construct signature</td><td>Callback-to-task adapters</td><td>Large, arbitrary stored resolvers introduce completion authority</td><td>Task lifetime and isolate authority</td><td><strong>Make it a permanent refusal</strong> of the JS executor. Use explicit task-producing services</td></tr>
+<tr><td>Request JSX/TSX lowering</td><td>Grammar PrimaryExpression and <code>jsx</code> in .ts (RILL0200), no JSX factory in lib.profile.d.ts</td><td>UI libraries</td><td>Large, separate parser mode and rendering contracts</td><td>Source-kind/JSX API</td><td><strong>Owner decision</strong>: leave outside the compiler profile</td></tr>
+</tbody>
+</table>
+</section>
+<section id="HFT5VS2TVG" data-kind="section">
+<h2>Evidence and limits</h2>
+<p>The grammar admits considerably more than the profile.
+In <a href="../components/caldril-compiler/grammar/TypeScript.ebnf">TypeScript.ebnf</a>, see ImportAttributes, ConstrainedInferType/InferConditionalTail, TemplateLiteralType, MappedType, TypeParameterModifier, CastSuffix, and the class, iteration and binding productions.
+The loop/try/switch productions are at lines 322, 378 and 383, binding targets at 477–512, class members/accessors at 669–692, enums at 728, conditional types at 908–916, and class expressions at 1369.
+The parser, AST adapter, upstream-style checker, profile relation and lowering can each stop a program.
+JSX is expressly outside that grammar (line 11).
+Checked type computation and a runtime value of the computed type are separate tests.</p>
+<p>Compile controls cover conditional/infer, a mapped readonly type, template-literal types, valid satisfies and const parameters, closed indexed access, ordinary generics, switch/labels, catch/finally, abstract accessors and statics, closed enums, value-producing comma, spread, optional chaining, ordinary Map/Set loops, Promise.all, Number and Math.
+A nonmatching satisfies gives TS2322 as well as a conversion diagnostic.
+A type-only variance annotation is parsed, but the missing marker check accepts the invalid declaration.
+In the separate assignment probe the invariant property rule still rejects the assignment.
+These results establish compile-time behavior only.</p>
+<p>Several profile entries need qualification.
+Lowerer.Arrays:848 delegates an object inside an array binding to BindObject.
+Both the array-literal and parameter probes compile, so that part of P§12 is stale.
+The generic wording about Caldril conformance in P§3 must be read with the pinned exception in §8.6.
+Object.entries of a literal can acquire dictionary context, whereas a heterogeneous stored shape or a named interface fails.
+The §5 collection text also mentions Set.entries, but the library declares it only on Map.
+The separate project probes below qualify the §8.7 nullable-receiver wording.</p>
+<p>The constant-expression refusal of enum exponentiation deserves a narrower label.
+P§9 gives an implementation reason (the compiler and VM use different pow), and the pow-enum probe reaches that specific rule.
+Keep it refused unless the compile-time evaluator shares the VM’s exact deterministic implementation.</p>
+<p>The profile’s String/Number/Math surfaces already include deterministic decimal formatting, code-point processing, exact numeric sum and the published math intrinsics.
+UTF-16 charCodeAt, locale formatting and Math.random belong with the boundary.
+Raw ref/ref mut, handles, runtime type witnesses and intrinsic roles in a foreign contract cannot simply be exposed as TS numbers/objects.
+Item 48’s 65,534 unfinished-task ceiling is a VM capacity decision, not missing TS syntax.
+The historical needs report’s leaked ops-sheet script, regex rewrites and old single-source errors do not supply evidence for additional language work.</p>
+<section id="GY3M7P25Q7" data-kind="section">
+<h3>Probe record</h3>
+<p>There were 148 compiler invocations, 136 single sources and 12 project builds.
+Of these, 45 emitted RMOD and 103 returned diagnostics (including intentional negative controls and three corrected import spellings).
+Each single-source probe was compiled from a separate file under <code>/tmp/pdg-probes</code> with this worktree’s <code>bin/caldril-compile compile --lang typescript FILE -o FILE.rmod</code> after the compiler, VM, package and WASM builds.
+Each entry gives the complete one-line input and either “emitted RMOD” (exit 0) or the first error (exit 1).
+These are scratch observations, with no changes to the shipped tests or corpus expectations.</p>
+<details>
+<summary>Single-source inputs and compiler results</summary>
+<ul>
+<li>
+<p><strong>conditional</strong> <code>type E&lt;T&gt; = T extends (infer U)[] ? U : never; const a: E&lt;number[]&gt; = 2; console.log(a);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>mapped</strong> <code>type M&lt;T&gt; = { readonly [K in keyof T]: T[K] }; const m: M&lt;{n:number}&gt; = {n:2}; console.log(m.n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>template-type</strong> <code>type N = `p${"a" | "b"}`; const n: N = "pa"; console.log(n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>satisfies</strong> <code>const x = {n:2} satisfies {n:number}; console.log(x.n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>variance</strong> <code>interface Read&lt;out T&gt; { readonly x:T; } const a:Read&lt;number&gt; = {x:1}; console.log(a.x);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>bad-variance</strong> <code>interface Bad&lt;out T&gt; { set: (v:T)=&gt;void } const b:Bad&lt;number&gt;={set:v=&gt;console.log(v)}; b.set(1);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>const-param</strong> <code>function id&lt;const T&gt;(x:T):T{return x;} console.log(id("yes"));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>switch-label</strong> <code>outer: for(let i=0;i&lt;2;i++){ switch(i){ case 0: continue outer; default: break outer; } }</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>catch</strong> <code>try {throw new Error("bad");} catch(e){if(e instanceof Error) console.log(e.message);} finally {console.log("done");}</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>enums</strong> <code>enum Tone { Low, High } const x=Tone.High; console.log(x);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>class-control</strong> <code>abstract class B {abstract get n():number;} class C extends B {static total=1; get n():number{return C.total;}} console.log(new C().n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>private</strong> <code>class A { #x=1; get x():number{return this.#x;} } console.log(new A().x);</code> → <code>RILL0350 The new TypeScript compiler does not support a private name ('#x'); write 'private x' yet.</code>.</p>
+</li>
+<li>
+<p><strong>literal-member</strong> <code>class A { "name"():number{return 2;} } console.log(new A().name());</code> → <code>RILL0350 The new TypeScript compiler does not support a class member named by a string, number or computed key yet.</code>.</p>
+</li>
+<li>
+<p><strong>optional-method</strong> <code>class A { m?(): number; } const a=new A(); console.log(a.m?.());</code> → <code>RILL0350 The new TypeScript compiler does not support an optional method yet.</code>.</p>
+</li>
+<li>
+<p><strong>auto-accessor</strong> <code>class A { accessor x=1; } console.log(new A().x);</code> → <code>RILL0350 The new TypeScript compiler does not support the modifier 'accessor' yet.</code>.</p>
+</li>
+<li>
+<p><strong>index-signature</strong> <code>function get(a:{[k:string]:number},k:string):number{return a[k];} console.log(get({a:1},"a"));</code> → <code>RILL0350 The new TypeScript compiler does not support the parameter 'a' of type '{ [k: string]: number; }' yet.</code>.</p>
+</li>
+<li>
+<p><strong>class-index</strong> <code>class A { [key:string]:number; x=1; } console.log(new A().x);</code> → <code>RILL0350 An index signature in a class is not in the profile: a class has a fixed layout, so an instance is never indexed by a computed key (03-profile.html section 10, Index signatures). Keep the entries in a 'Map' field instead.</code>.</p>
+</li>
+<li>
+<p><strong>namespace</strong> <code>namespace N { export const n=2; } console.log(N.n);</code> → <code>RILL0350 The new TypeScript compiler does not support this statement (ModuleDeclaration) yet.</code>.</p>
+</li>
+<li>
+<p><strong>nested-class</strong> <code>function f():number{class A {x=1;}return new A().x;} console.log(f());</code> → <code>RILL0350 The new TypeScript compiler does not support a class declared inside a block or function yet.</code>.</p>
+</li>
+<li>
+<p><strong>class-expression</strong> <code>const A=class { x=2; }; console.log(new A().x);</code> → <code>RILL0350 The new TypeScript compiler does not support a class expression yet.</code>.</p>
+</li>
+<li>
+<p><strong>return-void</strong> <code>function f():void{console.log(2);} function g():void{return f();} g();</code> → <code>RILL0350 The new TypeScript compiler does not support returning a value of type 'void' yet; call the function, then return.</code>.</p>
+</li>
+<li>
+<p><strong>forward</strong> <code>function f():number{const g=()=&gt;x; const x=2;return g();} console.log(f());</code> → <code>RILL0350 The new TypeScript compiler does not support using 'x' in a function created before its declaration yet.</code>.</p>
+</li>
+<li>
+<p><strong>no-init</strong> <code>let x; x=2; console.log(x);</code> → <code>RILL0350 The new TypeScript compiler does not support a variable without an initializer or a type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>destruct</strong> <code>let x=0; ({x}={x:2}); console.log(x);</code> → <code>RILL0350 The new TypeScript compiler does not support an object destructuring assignment ('({ a, b } = o)'; a declaration, 'const { a, b } = o', is supported) yet.</code>.</p>
+</li>
+<li>
+<p><strong>destruct-value</strong> <code>let n=0; const a=([n]=[1]); console.log(a[0]);</code> → <code>RILL0350 The new TypeScript compiler does not support a destructuring assignment used as a value yet.</code>.</p>
+</li>
+<li>
+<p><strong>string-bind</strong> <code>const [a,b]="ab"; console.log(a+b);</code> → <code>RILL0350 The new TypeScript compiler does not support destructuring a value of type 'string' yet.</code>.</p>
+</li>
+<li>
+<p><strong>nested-pattern</strong> <code>const [{n}]=[{n:2}]; console.log(n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>rest-empty</strong> <code>const {x,...rest}={x:1}; console.log(x);</code> → <code>RILL0350 The new TypeScript compiler does not support this rest element yet.</code>.</p>
+</li>
+<li>
+<p><strong>spread</strong> <code>const a=[1,2]; const b=[0,...a]; const [x,...xs]=b; console.log(xs.length);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>optional</strong> <code>function f(a?:{x:number}):number{return a?.x ?? 0;} console.log(f());</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>opt-number</strong> <code>function f(n?:number):string{return n?.toFixed(1) ?? "";} console.log(f());</code> → <code>RILL0350 The new TypeScript compiler does not support calling 'toFixed' on a value of type 'number | undefined' in an optional chain yet.</code>.</p>
+</li>
+<li>
+<p><strong>ctor</strong> <code>class C {x=1;} function f(c:new()=&gt;C):number{return new c().x;} console.log(f(C));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>ctor-test</strong> <code>class C {x=1;} function f(x:C,c:new()=&gt;C):boolean{return x instanceof c;} console.log(f(new C(),C));</code> → <code>RILL0350 The new TypeScript compiler does not support a stored constructor as the right operand of 'instanceof' (name the class or its const alias, 03-profile.html section 9) yet.</code>.</p>
+</li>
+<li>
+<p><strong>generic-ctor</strong> <code>class C&lt;T&gt;{constructor(readonly x:T){}} function f(c:new &lt;T&gt;(v:T)=&gt;C&lt;T&gt;):number{return new c(1).x;} console.log(f(C));</code> → <code>RILL0350 Parameter 'c' has constructor type 'new &lt;T&gt;(v:T)=&gt;C&lt;T&gt;'. Its parameters and instance type need representable value slots (03-profile.html section 9).</code>.</p>
+</li>
+<li>
+<p><strong>overload-ctor</strong> <code>class C{constructor(x:number); constructor(x:string); constructor(x:string|number){} } function f(c:new(x:number)=&gt;C):C{return new c(1);} const obj=f(C);</code> → <code>RILL0350 The new TypeScript compiler does not support an overloaded constructor 'C' used as a value. Name the class at construction (03-profile.html section 9) yet.</code>.</p>
+</li>
+<li>
+<p><strong>symbol</strong> <code>const tag:unique symbol=Symbol("tag"); console.log(typeof tag);</code> → <code>RILL0350 'Symbol' is not in the profile yet: unique symbol constants and symbol-keyed members have no representation (03-profile.html section 12). Well-known symbols are deferred with user iterators.</code>.</p>
+</li>
+<li>
+<p><strong>bigint</strong> <code>const n=2n; console.log(n);</code> → <code>RILL0350 BigInt literals are not in the profile: 'number' is its one number type, IEEE binary64 (03-profile.html section 2).</code>.</p>
+</li>
+<li>
+<p><strong>gen</strong> <code>function* seq(){yield 1;} for(const x of seq()) console.log(x);</code> → <code>RILL0350 Generator functions, generator methods and 'yield' are not supported yet. They are deferred with user iterators (03-profile.html section 10 and section 7, Q4). Return an array or take a callback.</code>.</p>
+</li>
+<li>
+<p><strong>async-iter</strong> <code>async function f(xs:number[]):Promise&lt;void&gt;{for await(const x of xs) console.log(x);} await f([1]);</code> → <code>RILL0350 'for await…of' is not supported yet. Async iterators are deferred with user iterators (03-profile.html section 10 and section 7, Q4). Await each task in a 'for…of' loop.</code>.</p>
+</li>
+<li>
+<p><strong>iterator</strong> <code>const it=[1,2].values(); console.log(it.next().done);</code> → <code>RILL0350 Array.values() produces an iterator. Consume it where it is made, for example with '[...xs.values()]' (03-profile.html section 10).</code>.</p>
+</li>
+<li>
+<p><strong>using</strong> <code>using r = { [Symbol.dispose]():void{} };</code> → <code>RILL0350 'Symbol' is not in the profile yet: unique symbol constants and symbol-keyed members have no representation (03-profile.html section 12). Well-known symbols are deferred with user iterators.</code>.</p>
+</li>
+<li>
+<p><strong>object-type</strong> <code>function f(x:object):void{} f({a:1});</code> → <code>RILL0350 The new TypeScript compiler does not support the parameter 'x' of type 'object' yet.</code>.</p>
+</li>
+<li>
+<p><strong>empty-type</strong> <code>const x:{}={}; </code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>tuple-optional</strong> <code>const xs:[number,number?]=[1]; console.log(xs[0]);</code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>tuple-empty</strong> <code>const xs:[]=[]; console.log(xs.length);</code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>promise-field</strong> <code>interface Box { p:Promise&lt;number&gt;; } const a:Box={p:Promise.resolve(1)}; console.log(await a.p);</code> → <code>RILL0350 The new TypeScript compiler does not support the object type 'Box' with the member 'p' of type 'Promise&lt;number&gt;' yet.</code>.</p>
+</li>
+<li>
+<p><strong>set</strong> <code>const s=new Set&lt;number&gt;([1,2]); console.log(s.has(2));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>set-ops</strong> <code>const a=new Set&lt;number&gt;([1]); console.log(a.union(a).size);</code> → <code>RILL0400 TS2339: Property 'union' does not exist on type 'Set&lt;number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>set-entries</strong> <code>for(const [x,y] of new Set&lt;number&gt;([1]).entries())console.log(x+y);</code> → <code>RILL0400 TS2339: Property 'entries' does not exist on type 'Set&lt;number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>map</strong> <code>const m=new Map&lt;string,number&gt;(); m.set("a",2); for(const [k,v] of m) console.log(k+v);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>map-upsert</strong> <code>const m=new Map&lt;string,number&gt;(); console.log(m.getOrInsert("a",1));</code> → <code>RILL0400 TS2339: Property 'getOrInsert' does not exist on type 'Map&lt;string, number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>array-copy</strong> <code>console.log([1,2].toReversed()[0]);</code> → <code>RILL0400 TS2339: Property 'toReversed' does not exist on type 'number[]'.</code>.</p>
+</li>
+<li>
+<p><strong>array-last-index</strong> <code>console.log([1,2].findLastIndex(x=&gt;x===1));</code> → <code>RILL0400 TS2339: Property 'findLastIndex' does not exist on type 'number[]'.</code>.</p>
+</li>
+<li>
+<p><strong>str-normalize</strong> <code>console.log("a".normalize("NFC"));</code> → <code>RILL0400 TS2339: Property 'normalize' does not exist on type '"a"'.</code>.</p>
+</li>
+<li>
+<p><strong>str-raw</strong> <code>console.log(String.raw`x`);</code> → <code>RILL0400 TS2339: Property 'raw' does not exist on type 'StringConstructor'.</code>.</p>
+</li>
+<li>
+<p><strong>num</strong> <code>console.log((1.25).toPrecision(2));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>math</strong> <code>console.log(Math.hypot(3,4));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>json</strong> <code>console.log(JSON.stringify({x:1}));</code> → <code>RILL0400 TS2304: Cannot find name 'JSON'.</code>.</p>
+</li>
+<li>
+<p><strong>date</strong> <code>const d=new Date(0); console.log(d.getTime());</code> → <code>RILL0400 TS2304: Cannot find name 'Date'.</code>.</p>
+</li>
+<li>
+<p><strong>promise-all</strong> <code>const a=await Promise.all([Promise.resolve(1)]);console.log(a[0]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>then</strong> <code>const x=Promise.resolve(1); const y=await x.then(v=&gt;v+1); console.log(y);</code> → <code>RILL0400 TS2339: Property 'then' does not exist on type 'Promise&lt;number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>keys</strong> <code>console.log(Object.keys({x:1})[0]);</code> → <code>RILL0400 TS2339: Property 'keys' does not exist on type 'ObjectConstructor'.</code>.</p>
+</li>
+<li>
+<p><strong>entries</strong> <code>console.log(Object.entries({x:1}).length);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>from-entries</strong> <code>const pairs:[string,number][]=[["a",1]]; const d=Object.fromEntries(pairs);console.log(d["a"]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>stderr</strong> <code>console.error("bad");</code> → <code>RILL0350 The new TypeScript compiler does not support console.error (the console capability has no standard-error output path, 03-profile.html section 6) yet.</code>.</p>
+</li>
+<li>
+<p><strong>union-write</strong> <code>type A={k:"a",x:number}; type B={k:"b",x:number}; function set(u:A|B):void{u.x=1;} set({k:"a",x:0});</code> → <code>RILL0350 Writing member 'x' through the unnarrowed union 'A | B' is not supported yet. Narrow the receiver before writing (03-profile.html section 11).</code>.</p>
+</li>
+<li>
+<p><strong>typeof-import</strong> <code>type X=typeof import("./missing.ts");</code> → <code>RILL0350 Import types ('import("./x.ts").T', 'typeof import("./x.ts")') are not in the profile: import the type with 'import type' (03-profile.html section 8.2).</code>.</p>
+</li>
+<li>
+<p><strong>module-meta</strong> <code>console.log(import.meta.url);</code> → <code>RILL0350 Dynamic 'import()' and 'import.meta' are not in the profile: a program's modules are the ones its manifest names, imported statically, and a module has no run-time description of itself (03-profile.html section 8.2).</code>.</p>
+</li>
+<li>
+<p><strong>dispose-type</strong> <code>interface D {close():void;} function f(x:D):void{using d=x;}</code> → <code>RILL0350 The new TypeScript compiler does not support a 'using' declaration (disposal needs 'Symbol.dispose', deferred with the well-known symbols: 03-profile.html section 2) yet.</code>.</p>
+</li>
+<li>
+<p><strong>noinfer</strong> <code>function f&lt;T&gt;(a:T,b:NoInfer&lt;T&gt;):T{return b;} console.log(f(1,1));</code> → <code>RILL0400 TS2304: Cannot find name 'NoInfer'.</code>.</p>
+</li>
+<li>
+<p><strong>intrinsic-type</strong> <code>type U=Uppercase&lt;"yes"&gt;; const u:U="YES";console.log(u);</code> → <code>RILL0400 TS2304: Cannot find name 'Uppercase'.</code>.</p>
+</li>
+<li>
+<p><strong>object-union</strong> <code>function f(c:boolean):string{let s="";const x=c?"yes":2;s+=x;return s;}console.log(f(true));</code> → <code>RILL0350 Joining a string and a value of type '"yes" | 2' with '+=' is not supported yet. Write 's = s + value' (03-profile.html section 5).</code>.</p>
+</li>
+<li>
+<p><strong>arrow-default</strong> <code>function f(x=1):number{return x;} const g=f; console.log(g());</code> → <code>RILL0350 The new TypeScript compiler does not support a function with optional or default parameters used as a value yet.</code>.</p>
+</li>
+<li>
+<p><strong>static-overload</strong> <code>class A{static f(x:number):number; static f(x:string):number; static f(x:number|string):number{return 1;}}console.log(A.f(1));</code> → <code>RILL0350 Static method 'f' declares overloads. Static methods currently require a single implementation signature (03-profile.html section 10).</code>.</p>
+</li>
+<li>
+<p><strong>super-bound</strong> <code>class A{f():number{return 1;}}class B extends A{g():number{const h=super.f;return h();}}console.log(new B().g());</code> → <code>RILL0350 The new TypeScript compiler does not support a method of 'super' used as a value (call it, or write an arrow function) yet.</code>.</p>
+</li>
+<li>
+<p><strong>generic-bound</strong> <code>class Box&lt;T&gt;{constructor(readonly v:T){} get():T{return this.v;}}const b=new Box(1);const g=b.get;console.log(g());</code> → <code>RILL0350 The new TypeScript compiler does not support a method of a value of type 'Box&lt;number&gt;' used as a value yet.</code>.</p>
+</li>
+<li>
+<p><strong>readonly-base</strong> <code>class B{x=1;}class D extends B{q=2;}const ds:D[]=[new D()]; const bs:readonly B[]=ds;console.log(bs[0].x);</code> → <code>RILL0350 A 'D[]' is not viewed as 'readonly B[]' yet: the VM array keeps its element type 'D'. Both views hold references. Copy the elements into a new array of 'B', for example '[...values]'.</code>.</p>
+</li>
+<li>
+<p><strong>assigned-set</strong> <code>let n=0;for(n of new Set&lt;number&gt;([1]))console.log(n);</code> → <code>RILL0350 The new TypeScript compiler does not support a 'for…of' loop over a Map or Set with an assignment target as its head (declare it: 'for (const x of set)') yet.</code>.</p>
+</li>
+<li>
+<p><strong>arraylike</strong> <code>console.log(Array.from({length:2},(_,i)=&gt;i)[1]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>symbol-iter</strong> <code>const a=[1][Symbol.iterator]();console.log(a.next().done);</code> → <code>RILL0350 'Symbol' is not in the profile yet: unique symbol constants and symbol-keyed members have no representation (03-profile.html section 12). Well-known symbols are deferred with user iterators.</code>.</p>
+</li>
+<li>
+<p><strong>await-nontask</strong> <code>async function f():Promise&lt;number&gt;{return await 3;}console.log(await f());</code> → <code>RILL0350 'await' takes a Promise in this profile, not a value of type 'number': like Caldril's await (InvalidAwait), it waits only for a task. Use the value without 'await'.</code>.</p>
+</li>
+<li>
+<p><strong>import-type</strong> <code>type T = import("./other.ts").Thing; const x:T={n:1}; console.log(x.n);</code> → <code>RILL0350 Import types ('import("./x.ts").T', 'typeof import("./x.ts")') are not in the profile: import the type with 'import type' (03-profile.html section 8.2).</code>.</p>
+</li>
+<li>
+<p><strong>instantiation</strong> <code>function id&lt;T&gt;(x:T):T{return x;} const f=id&lt;number&gt;;console.log(f(3));</code> → <code>RILL0350 The new TypeScript compiler does not support this expression (ExpressionWithTypeArguments) yet.</code>.</p>
+</li>
+<li>
+<p><strong>asserts</strong> <code>function n(x:unknown):asserts x is number {if(typeof x!=="number")throw new Error("n");} let a:unknown=2;n(a);console.log(a);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>jsx</strong> <code>const view = &lt;button/&gt;; </code> → <code>RILL0200 Expected MoreThan, found '/'.</code>.</p>
+</li>
+<li>
+<p><strong>comma</strong> <code>let n=0; const x=(n=1,n+1); console.log(x);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>pow-enum</strong> <code>enum E{ A=2**3 } console.log(E.A);</code> → <code>RILL0350 '**' is not used in an enum member's value in this profile: the compiler would compute it with a different 'pow' than the VM's (03-profile.html sections 5 and 9). Write the value, or a shift for a power of two.</code>.</p>
+</li>
+<li>
+<p><strong>object-default</strong> <code>function f(o:{p?:{q?:number}}):number{const {p:{q=2}={}}=o;return q;}console.log(f({}));</code> → <code>RILL0350 A default for the nested binding pattern '{q=2}' is not supported yet (03-profile.html section 12).</code>.</p>
+</li>
+<li>
+<p><strong>string-dict</strong> <code>const k:string="a";const d:Record&lt;string,number&gt;={[k]:1};console.log(d[k]);</code> → <code>RILL0350 The new TypeScript compiler does not support a dictionary literal with other than named string keys yet.</code>.</p>
+</li>
+<li>
+<p><strong>string-replace-fn</strong> <code>console.log("a".replace("a",s=&gt;s+"b"));</code> → <code>RILL0400 TS2345: Argument of type '(s: any) =&gt; string' is not assignable to parameter of type 'string'.</code>.</p>
+</li>
+<li>
+<p><strong>array-with</strong> <code>console.log([1,2].with(1,3)[1]);</code> → <code>RILL0400 TS2339: Property 'with' does not exist on type 'number[]'.</code>.</p>
+</li>
+<li>
+<p><strong>array-copywithin</strong> <code>console.log([1,2].copyWithin(0,1)[0]);</code> → <code>RILL0400 TS2339: Property 'copyWithin' does not exist on type 'number[]'.</code>.</p>
+</li>
+<li>
+<p><strong>promise-settled</strong> <code>const a=await Promise.allSettled([Promise.resolve(2)]);console.log(a.length);</code> → <code>RILL0400 TS2339: Property 'allSettled' does not exist on type 'PromiseConstructor'.</code>.</p>
+</li>
+<li>
+<p><strong>promise-mixed</strong> <code>const xs=await Promise.all([Promise.resolve(1),Promise.resolve("a")] as const);console.log(xs[0]);</code> → <code>RILL0400 TS2345: Argument of type 'readonly [Promise&lt;number&gt;, Promise&lt;string&gt;]' is not assignable to parameter of type 'readonly Promise&lt;void&gt;[]'.</code>.</p>
+</li>
+<li>
+<p><strong>typed-array</strong> <code>const a=new Uint8Array(3);console.log(a.length);</code> → <code>RILL0400 TS2304: Cannot find name 'Uint8Array'.</code>.</p>
+</li>
+<li>
+<p><strong>utf16</strong> <code>console.log("a".charCodeAt(0));</code> → <code>RILL0400 TS2339: Property 'charCodeAt' does not exist on type '"a"'.</code>.</p>
+</li>
+<li>
+<p><strong>string-union</strong> <code>function f(n:boolean):number{const x=n?"1":2;return Number(x);}console.log(f(false));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>iterator-helper</strong> <code>console.log([1].values().take(1).toArray()[0]);</code> → <code>RILL0400 TS2339: Property 'take' does not exist on type 'ArrayIterator&lt;number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>getter-object</strong> <code>const o={get x(){return 2;}};console.log(o.x);</code> → <code>RILL0350 An object literal has no accessors in this profile: its members are values, laid out as a fixed-shape object. Declare a class with the accessor, or write the value.</code>.</p>
+</li>
+<li>
+<p><strong>satisfies-error</strong> <code>const x={n:"bad"} satisfies {n:number};console.log(x.n);</code> → <code>RILL0350 The new TypeScript compiler does not support converting a value of type 'string' to type 'number' yet.</code>.</p>
+</li>
+<li>
+<p><strong>entries-shape</strong> <code>interface A {x:number;y:string;}function f(a:A):number{return Object.entries(a).length;} console.log(f({x:1,y:"x"}));</code> → <code>RILL0400 TS2345: Argument of type 'A' is not assignable to parameter of type 'Record&lt;string, unknown&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>nested-array-obj</strong> <code>function f(xs:{x:number}[]):number{const [{x}]=xs;return x;}console.log(f([{x:1}]));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>optional-collection</strong> <code>function f(m?:Map&lt;string,number&gt;):boolean{return m?.has("a") ?? false;} console.log(f());</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>array-mapper</strong> <code>const fn=(e:[string,number]):number=&gt;e[1];const m=new Map&lt;string,number&gt;();console.log(Array.from(m,fn).length);</code> → <code>RILL0350 The new TypeScript compiler does not support Array.from(map) with other than an inline entry-destructuring mapper (03-profile.html section 6, Arrays) yet.</code>.</p>
+</li>
+<li>
+<p><strong>then-catch</strong> <code>const p=Promise.resolve(1);const q=p.catch(()=&gt;1);</code> → <code>RILL0400 TS2339: Property 'catch' does not exist on type 'Promise&lt;number&gt;'.</code>.</p>
+</li>
+<li>
+<p><strong>unparenthesized-infer</strong> <code>type X&lt;T,A,B&gt;=T extends (infer U extends A extends B ? string : number)[] ? U : never;const x:X&lt;string[],1,1&gt;="a";console.log(x);</code> → <code>RILL0400 TS2322: Type '"a"' is not assignable to type '1'.</code>.</p>
+</li>
+<li>
+<p><strong>parenthesized-infer</strong> <code>type X&lt;T,A,B&gt;=T extends (infer U extends (A extends B ? string : number))[] ? U : never;const x:X&lt;string[],1,1&gt;="a";console.log(x);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>five-binders</strong> <code>function f&lt;A,B,C,D,E&gt;(a:A,b:B,c:C,d:D,e:E):A{return a;}const g=f;console.log(g(1,2,3,4,5));</code> → <code>RILL0350 Cannot store this generic function because the runtime provides application of one through four type arguments (03-profile.html section 3.1).</code>.</p>
+</li>
+<li>
+<p><strong>map-indexed-narrow</strong> <code>function f&lt;S extends string&gt;(m:Map&lt;S,number&gt;,s:S|undefined):number{return m.get(s!) ?? 0;}</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>missing-utilities</strong> <code>type T=ConstructorParameters&lt;new(x:number)=&gt;Error&gt;;const t:T=[2];console.log(t[0]);</code> → <code>RILL0400 TS2304: Cannot find name 'ConstructorParameters'.</code>.</p>
+</li>
+<li>
+<p><strong>unique-key</strong> <code>const s:unique symbol=Symbol();interface A{[s]:number;}const a:A={[s]:1};console.log(a[s]);</code> → <code>RILL0350 'Symbol' is not in the profile yet: unique symbol constants and symbol-keyed members have no representation (03-profile.html section 12). Well-known symbols are deferred with user iterators.</code>.</p>
+</li>
+<li>
+<p><strong>object-entries-hetero</strong> <code>const a:{x:number,y:string}={x:1,y:"s"};console.log(Object.entries(a).length);</code> → <code>RILL0350 The new TypeScript compiler does not support Object.entries outside a Record&lt;string, V&gt; dictionary (03-profile.html section 6) yet.</code>.</p>
+</li>
+<li>
+<p><strong>arr-void</strong> <code>const a=[1].map(x=&gt;console.log(x));console.log(a.length);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>static-import-eq</strong> <code>type R=Record&lt;string,number&gt;;const r:R={a:1};console.log(Object.values(r).length);</code> → <code>RILL0400 TS2339: Property 'values' does not exist on type 'ObjectConstructor'.</code>.</p>
+</li>
+<li>
+<p><strong>union-rest</strong> <code>type U={k:"a",x:number}|{k:"b",y:string};function f(u:U):void{const {k,...r}=u;console.log(k);} f({k:"a",x:1});</code> → <code>RILL0350 The new TypeScript compiler does not support an object rest binding from a union yet.</code>.</p>
+</li>
+<li>
+<p><strong>string-method-value</strong> <code>const f="abcd".slice; console.log(f(1));</code> → <code>RILL0350 Only Number, String and Boolean have library function values. Call the method 'slice' where it is named or write an arrow function that selects its arguments (03-profile.html section 6).</code>.</p>
+</li>
+<li>
+<p><strong>closed-keys</strong> <code>type A={x:number,y:string};function f&lt;K extends keyof A&gt;(a:A,k:K):A[K]{return a[k];}console.log(f({x:1,y:"a"},"x"));</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>constraint-rest</strong> <code>function f(xs:number[]):void{console.log(...xs);} f([1,2]);</code> → <code>RILL0350 A spread into fixed parameters needs a statically sized tuple in this profile. Use a tuple or pass the array to a rest parameter (03-profile.html section 4).</code>.</p>
+</li>
+<li>
+<p><strong>has-boolean</strong> <code>class A{ declare readonly p:number; } console.log(1);</code> → <code>RILL0350 The new TypeScript compiler does not support the modifier 'declare' yet.</code>.</p>
+</li>
+<li>
+<p><strong>mixed-bad-variance</strong> <code>interface Bad&lt;out T&gt;{set:(v:T)=&gt;void;}class B {x=1;}class D extends B{y=2;}const d:Bad&lt;D&gt;={set:v=&gt;console.log(v.y)};const b:Bad&lt;B&gt;=d;b.set(new B());</code> → <code>RILL0350 Value 'd': 'set' is writable in 'Bad&lt;B&gt;', so its type must be exactly '(v: D) =&gt; void' as in 'Bad&lt;D&gt;', not '(v: B) =&gt; void': writable members are invariant in this profile. Make 'set' readonly in 'Bad&lt;B&gt;' to view it covariantly.</code>.</p>
+</li>
+<li>
+<p><strong>enum-explicit</strong> <code>enum E { A=1/0 } console.log(E.A);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>rest-nested-lit</strong> <code>const [...xs]=[[1],[2]];console.log(xs[0][0]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>true-infer</strong> <code>type F&lt;T&gt; = T extends infer U extends string extends never ? 1 : 2 ? U : never;</code> → <code>RILL0200 Expected QuestionMark, found 'extends'.</code>.</p>
+</li>
+<li>
+<p><strong>call-signature</strong> <code>interface C {(s:string):number;}const parse:C=s=&gt;s.length;console.log(parse("a"));</code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>constructor-interface</strong> <code>class A{x=1;}interface C {new():A;}const c:C=A;console.log(new c().x);</code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>interface-merge</strong> <code>interface A{x:number;} interface A{y:string;} const a:A={x:2,y:"z"};console.log(a.x);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>explicit-this</strong> <code>interface A {x:number;m(this:A):number;} const a:A={x:1,m(){return this.x;}};console.log(a.m());</code> → <code>RILL0350 The new TypeScript compiler does not support the object type 'A' with the method 'm' of type '(this: A) =&gt; number' yet.</code>.</p>
+</li>
+<li>
+<p><strong>key-remap</strong> <code>type R&lt;T&gt;={[K in keyof T as `x${K &amp; string}`]:T[K]};const r:R&lt;{a:number}&gt;={xa:1};console.log(r.xa);</code> → <code>RILL0350 The new TypeScript compiler does not support this type annotation yet.</code>.</p>
+</li>
+<li>
+<p><strong>tuple-label</strong> <code>const p:[x:number,y:number]=[1,2];console.log(p[0]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>instantiate-key</strong> <code>type A=Awaited&lt;Promise&lt;number&gt;&gt;;const x:A=2;console.log(x);</code> → <code>RILL0400 TS2304: Cannot find name 'Awaited'.</code>.</p>
+</li>
+<li>
+<p><strong>const-assertion</strong> <code>const p=[1,"a"] as const;console.log(p[0]);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>do-while</strong> <code>let n=0;do{n++;}while(n&lt;2);console.log(n);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>default-params</strong> <code>function f({x=3}:{x?:number}={}):number{return x;}console.log(f());</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>intersect-object</strong> <code>type T={x:number}&amp;{y:number};const a:T={x:1,y:2};console.log(a.x+a.y);</code> → emitted RMOD.</p>
+</li>
+<li>
+<p><strong>override-readonly</strong> <code>class A{readonly x:number|string=1;} class B extends A{override readonly x:number=2;}console.log(new B().x);</code> → <code>RILL0350 The new TypeScript compiler does not support a readonly override field of another representation than the field it overrides ('number' for 'Object') yet.</code>.</p>
+</li>
+<li>
+<p><strong>group-by</strong> <code>const a=Object.groupBy([1,2],n=&gt;String(n));console.log(a["1"]?.length);</code> → <code>RILL0400 TS2339: Property 'groupBy' does not exist on type 'ObjectConstructor'.</code>.</p>
+</li>
+</ul>
+</details>
+<p>Twelve project compilations used the ordinary manifest route, <code>bin/caldril-compile compile PROJECT.rproj</code>.
+Provider Lib exported <code>class Box&lt;T&gt;{static n:number=1; static get count():number{return Box.n;} constructor(public v:T){} get value():T{return this.v;} same&lt;U&gt;(x:U):U{return x;}}</code> in box.ts.
+It emitted Lib.rmod.
+Each App compiled against that same image, referenced by manifest.
+The initial import spelling was <code>import {Box} from "Lib/box.ts"</code>.</p>
+<ul>
+<li>
+<p><strong>import-control</strong> emitted RMOD for <code>const b=new Box&lt;number&gt;(2); console.log(b.same(b.v+b.value+Box.count));</code>.</p>
+</li>
+<li>
+<p><strong>import-static</strong> failed at <code>console.log(Box.n)</code> with RILL0350, “'Lib/box.ts:Box.n' cannot be used from TypeScript: its storage or constant initializer belongs to the declaring module and has no exported reader or writer (03-profile.html section 8.7).”</p>
+</li>
+<li>
+<p><strong>import-static-write</strong> failed at <code>Box.n=3</code> with the same RILL0350 at the field name.</p>
+</li>
+<li>
+<p><strong>import-optional</strong>, <strong>import-optional-field</strong>, <strong>import-optional-accessor</strong> used <code>function f(b?:Box&lt;number&gt;):number{return b?.EXPR ?? 0;} console.log(f());</code> with <code>same(1)</code>, <code>v</code> and <code>value</code> respectively.
+All three stopped at RILL0400/TS1484 because the input used Box only as a type.</p>
+</li>
+<li>
+<p><strong>import-typed-method</strong>, <strong>import-typed-field</strong>, <strong>import-typed-accessor</strong> repeated those three inputs with <code>import type</code>.
+All three emitted RMOD.
+The nullable-receiver check in Lowerer.Projects:311,410 is real, but the ordinary optional operations tested already select the present receiver.
+A direct operation without proof of presence must still be refused.
+Do not schedule optional dispatch for these cases.</p>
+</li>
+<li>
+<p><strong>import-shape</strong> used <code>interface V{readonly v:number;} function get(b:V):number{return b.v;} console.log(get(new Box(1)));</code>.
+It failed with RILL0350 converting <code>Box&lt;number&gt;</code> to <code>V</code>.</p>
+</li>
+<li>
+<p><strong>import-extends</strong> used <code>class More extends Box&lt;number&gt;{} const b=new More(2);console.log(b.same(1));</code>.
+It failed at the base with RILL0350 because an instance method has no ordinary dispatch slot at the base’s arguments.</p>
+</li>
+</ul>
+</section>
+<section id="7HHBVB85JE" data-kind="section">
+<h3>Diagnostic index</h3>
+<p>A grep for “yet” alone misses most callers.
+<a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/SourceSpans.cs">SourceSpans.Error</a> emits <strong>RILL0350</strong> (HirLoweringError).
+Lowerer.Unsupported formats “The new TypeScript compiler does not support {what} yet.”
+UnsupportedValue and Refused forward to it.
+NotYet in Lowerer.Collections adds “: {how}.” after “yet”.
+AstBuilder.NotYet carries the message through TypeScriptCompiler:273.
+CheckerTypes.Check.Emit sends unnumbered profile diagnostics to SourceSpans.Error.
+Numbered upstream diagnostics use <strong>RILL0400</strong> and the displayed TS code.
+A grammar refusal can be <strong>RILL0200</strong>.
+There is no unique diagnostic number per backlog item.</p>
+<p>The following source index includes fallback paths, including cases rejected earlier or required by permanent policy.
+An entry names the emitting file, line and the operation in which that diagnostic is selected.
+Braces stand for the name, source text, checker type or storage description inserted at the site.
+Source-only branches are evidence of a check, not proof that a valid source program reaches it.
+For example the ordinary checker rejects fewer required implementation parameters (TS2394), and the earlier <a href="typescript-evolution/phase-3/46-profile-audit.html">profile audit</a> found that compound array-length lvalues and block overloads already work.
+<code>string-union</code>, <code>arr-void</code> and <code>rest-nested-lit</code> likewise compile despite narrower-looking fallback messages.</p>
+<details>
+<summary>RILL0350 shared message sites, grouped by file and enclosing operation</summary>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Ast/AstBuilder.cs">AstBuilder.cs</a></strong></p>
+<ul>
+<li>Iteration — 354 <code>a 'using' declaration (disposal needs 'Symbol.dispose', deferred with the well-known symbols: 03-profile.html section 2)</code></li>
+<li>Type — 1906 <code>an 'infer' type with a constraint that is itself a conditional type</code></li>
+<li>EntityName — 2067 <code>a private name ('#x') in a 'typeof' type</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Absent.cs">Lowerer.Absent.cs</a></strong></p>
+<ul>
+<li>AbsentOrValue — 20 <code>a value of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Accessors.cs">Lowerer.Accessors.cs</a></strong></p>
+<ul>
+<li>DeclareAccessor — 31 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}' on an accessor</code> · 37 <code>this accessor</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Adapters.cs">Lowerer.Adapters.cs</a></strong></p>
+<ul>
+<li>AdaptCallback — 32 <code>a callback whose parameter {position + 1} is a '{type}', to which the method's '{type}' has no conversion</code> · 36 <code>a callback that returns '{type}' where the method needs '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ArrayLength.cs">Lowerer.ArrayLength.cs</a></strong></p>
+<ul>
+<li>AssignArrayLength — 32 <code>assigning 'length' of a value of type '{type}'</code> · 40 <code>a compound assignment to the length of an array other than 'this' or a variable</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Arrays.cs">Lowerer.Arrays.cs</a></strong></p>
+<ul>
+<li>FlattenArray — 65 <code>flat with a depth other than a statically known nonnegative integer (03-profile.html section 6, Arrays)</code> · 67 <code>flat with an unrepresentable receiver</code> · 95 <code>flat without a statically known result element type (03-profile.html section 6, Arrays)</code></li>
+<li>NewDenseArray — 104 <code>new Array without a representable element type / supply the type argument</code> · 106 <code>new Array with other than a numeric length</code> · 108 <code>constructing '{type}' by length / the declared element type has no dense default (03-profile.html section 6)</code> · 119 <code>new Array of '{type}' / this element type has no dense default (03-profile.html section 6)</code></li>
+<li>ArrayStaticCall — 130 <code>Array.isArray on a type without a closed set of possible array element types</code> · 143 <code>Array.{name} without a representable result element type</code> · 185 <code>Array.from converting between different element representations</code> · 196 <code>Array.from converting a string to an array with other than string elements</code> · 199 <code>Array.from on a source other than an array, string, Map, Set, keys(), values(), or a length object with a map function</code> · 201 <code>Array.from converting between different element representations</code></li>
+<li>ArrayIteration — 213 <code>an array entry without a fixed tuple representation (03-profile.html section 4)</code> · 221 <code>Array.from converting between different element representations</code></li>
+<li>MapEntryProjection — 236 <code>Array.from(map) with other than an inline entry-destructuring mapper (03-profile.html section 6, Arrays)</code> · 245 <code>Array.from(map) without a mapper of the form '([key, value], index) =&gt; result' (03-profile.html section 6, Arrays)</code> · 250 <code>a Map entry mapper with parameter types different from the key, value and index</code></li>
+<li>ArrayLiteralType — 296 <code>an array literal of type '{shown}'</code></li>
+<li>AddElement — 414 <code>spreading a value of type '{type}' into an array of '{type}'</code></li>
+<li>ElementAccess — 497 <code>optional chaining</code> · 505 <code>a dictionary access with a non-string key (03-profile.html section 6)</code> · 512 <code>an index of type '{type}'</code> · 519 <code>indexing a value of type '{type}'</code></li>
+<li>ReadArrayUnion — 531 <code>an index of type '{type}'</code> · 533 <code>this union array read</code> · 540 <code>the array type '{type}'</code></li>
+<li>AssignElement — 555 <code>optional chaining</code> · 578 <code>assigning to an element of a value of type '{type}'</code> · 583 <code>an index of type '{type}'</code></li>
+<li>LowerArrayPattern — 635 <code>array destructuring without an initializer</code></li>
+<li>BindPieces — 712 <code>this rest element</code> · 721 <code>an element the source does not have</code></li>
+<li>RestOf — 734 <code>a rest element of type '{type}'</code> · 739 <code>a rest element over nested array literals</code></li>
+<li>DestructureValue — 751 <code>destructuring a value of type '{type}'</code></li>
+<li>Bind — 822 <code>this binding</code> · 825 <code>a binding of type '{type}'</code> · 850 <code>object destructuring</code></li>
+<li>Refused — 856 <code>what</code></li>
+<li>AssignPieces — 909 <code>a target the source has no element for</code></li>
+<li>AssignFromArray — 925 <code>destructuring a value of type '{type}'</code></li>
+<li>AssignTo — 997 <code>the member '{source}' of '{type}' as {context} (03-profile.html section 12)</code> · 1009 <code>assigning to an element of a value of type '{type}'</code> · 1018 <code>this assignment target</code></li>
+<li>LowerForOf — 1042 <code>a 'for…of' loop without a 'const' or 'let' declaration in its head</code> · 1103 <code>'for…of' over a value of type '{type}'</code></li>
+<li>ArrayLoopItem — 1114 <code>an array entry without a fixed tuple representation (03-profile.html section 4)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.AssignmentValues.cs">Lowerer.AssignmentValues.cs</a></strong></p>
+<ul>
+<li>AssignmentValueOf — 53 <code>a destructuring assignment used as a value</code></li>
+<li>LogicalAssignment — 104 <code>the result type of this logical assignment</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Async.cs">Lowerer.Async.cs</a></strong></p>
+<ul>
+<li>Await — 63 <code>awaiting a value carried as '{owner.RepresentationName(operand.Type)}' instead of a task (03-profile.html section 11)</code> · 67 <code>the awaited type '{type}' (03-profile.html section 11)</code> · 77 <code>awaiting a task carrying '{owner.RepresentationName(awaited.Type)}' as '{owner.RepresentationName(result)}' (03-profile.html section 11)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Bindings.cs">Lowerer.Bindings.cs</a></strong></p>
+<ul>
+<li>MissingBinding — 212 <code>the library value '{symbol.Name}'</code> · 225 <code>using '{symbol.Name}' in a function created before its declaration</code> · 230 <code>using the script variable '{symbol.Name}' inside a function</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Bridges.cs">Lowerer.Bridges.cs</a></strong></p>
+<ul>
+<li>DeclareBridgedOverride — 38 <code>an override of '{DisplayMember(name)}' whose {refusal}</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ClassAliases.cs">Lowerer.ClassAliases.cs</a></strong></p>
+<ul>
+<li>RefuseExportedAlias — 25 <code>exporting '{declaration.Name()!.Text}', another name of a class, to other projects (export the class itself, as in 'export {{ {source} as {declaration.Name()!.Text} }}', when it is declared here)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ClassMembers.cs">Lowerer.ClassMembers.cs</a></strong></p>
+<ul>
+<li>RefuseClassMember — 46 <code>this class member</code></li>
+<li>RefuseMemberName — 53 <code>a private name ('{name.Text}'); write 'private {name.Text[1..]}'</code> · 55 <code>a class member named by a string, number or computed key</code></li>
+<li>RefusePostfix — 68 <code>an optional method</code></li>
+<li>FieldType — 98 <code>the field '{name.Text}' without a type annotation or an initializer</code> · 108 <code>a field of type '{type}'</code></li>
+<li>OverrideField — 135 <code>a readonly override field of another representation than the field it overrides ('{type}' for '{type}')</code></li>
+<li>DeclareParameterProperties — 159 <code>a parameter property that is not a plain name</code> · 176 <code>a parameter property of another representation than the field '{name.Text}' it overrides</code> · 185 <code>a parameter property of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Classes.cs">Lowerer.Classes.cs</a></strong></p>
+<ul>
+<li>CollectClass — 47 <code>this class declaration</code> · 54 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}'</code></li>
+<li>ResolveBases — 85 <code>this heritage clause (only 'extends' of a class declared in this script is supported)</code></li>
+<li>DeclareMember — 193 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}'</code> · 215 <code>a method without a body</code> · 229 <code>a constructor with modifiers</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Collections.cs">Lowerer.Collections.cs</a></strong></p>
+<ul>
+<li>CollectionField — 98 <code>'{name}' of a {(collection.IsMap ? "Map" : "Set")}</code></li>
+<li>ObjectEntries — 116 <code>Object.entries outside a Record&lt;string, V&gt; dictionary (03-profile.html section 6)</code></li>
+<li>DictionaryLiteral — 125 <code>this Record&lt;string, T&gt; / its value type needs a closed dictionary representation</code> · 131 <code>a dictionary literal with other than named string keys</code></li>
+<li>WriteDictionary — 152 <code>a dictionary access without a string key and a closed value type</code></li>
+<li>NewCollection — 173 <code>a value of type '{type}' / a Map's or Set's key, value and element types are types the profile represents, given or inferred, as in 'new Map&lt;string, number&gt;()', with a representable carrier</code> · 179 <code>this 'new' expression</code></li>
+<li>MapFrom — 229 <code>a Map constructor source of type '{type}' without fixed [key, value] pairs (03-profile.html section 4)</code> · 238 <code>a Map entry without a fixed tuple representation (03-profile.html section 4)</code></li>
+<li>SetFrom — 261 <code>a Set of '{type}' built from elements of type '{type}'</code> · 271 <code>a Set of '{type}' built from a value of type '{type}' (only from an array or string of its elements, a Set of the same type, or keys() or values())</code></li>
+<li>IteratorReceiver — 354 <code>'{iterator.Name}()' of a value of type '{type}'</code></li>
+<li>CollectionValue — 367 <code>iterating a value of type '{type}'</code></li>
+<li>EntrySnapshot — 378 <code>materializing a Map entry without a representable tuple carrier (03-profile.html section 4)</code></li>
+<li>BindEntry — 524 <code>a Map entry bound by an object pattern</code> · 532 <code>a rest element in a Map entry pattern</code> · 534 <code>a default in a Map entry pattern</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ConstructorValues.cs">Lowerer.ConstructorValues.cs</a></strong></p>
+<ul>
+<li>DeclareConstructorValues — 53 <code>an overloaded constructor '{symbol.Name}' used as a value. Name the class at construction (03-profile.html section 9)</code> · 63 <code>taking the constructor value of generic class '{symbol.Name}' (03-profile.html section 9)</code> · 68 <code>constructor '{symbol.Name}' without a represented construct signature (03-profile.html section 9)</code> · 85 <code>taking the constructor value of '{symbol.Name}' without a TypeScript class constructor (03-profile.html section 9)</code></li>
+<li>ConstructorValue — 139 <code>taking this constructor value '{symbol.Name}' (03-profile.html section 9)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ControlFlow.cs">Lowerer.ControlFlow.cs</a></strong></p>
+<ul>
+<li>LowerUninitialized — 256 <code>declaration.Type() is null ? "a variable without an initializer or a type annotation" : "this type annotation"</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Enums.cs">Lowerer.Enums.cs</a></strong></p>
+<ul>
+<li>LowerEnum — 23 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}' on an enum</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Escapes.cs">Lowerer.Escapes.cs</a></strong></p>
+<ul>
+<li>ShorthandValue — 44 <code>the shorthand property '{node.Text}' (write '{node.Text}: {node.Text}')</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Exceptions.cs">Lowerer.Exceptions.cs</a></strong></p>
+<ul>
+<li>AcceptsCauseOverride — 186 <code>reading a readonly override of Error.cause whose type has no exact run-time test from unknown (03-profile.html sections 10 and 11)</code></li>
+<li>NewError — 508 <code>type arguments</code></li>
+<li>ErrorTest — 526 <code>'instanceof' on a value of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Exports.cs">Lowerer.Exports.cs</a></strong></p>
+<ul>
+<li>DeclareOverloadAdapters — 128 <code>exporting a generic overload to a separately compiled project</code></li>
+<li>ForwardOverload — 171 <code>an overload that omits a required implementation parameter</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Expressions.cs">Lowerer.Expressions.cs</a></strong></p>
+<ul>
+<li>ExpressionValue — 160 <code>a class expression</code> · 164 <code>this expression ({node.Kind})</code></li>
+<li>NameOf — 191 <code>'{node.Text}' other than in console.log(...)</code> · 195 <code>'{node.Text}' other than in 'new {node.Text}(...)'</code> · 197 <code>an overloaded function used as a value (call it directly or wrap the selected overload in an arrow)</code> · 207 <code>this function used as a value</code> · 209 <code>a function with optional or default parameters used as a value</code> · 216 <code>this name</code></li>
+<li>This — 228 <code>a literal receiver outside a fixed-shape object (03-profile.html section 4)</code></li>
+<li>Prefix — 253 <code>the operator '{AstQueries.OperatorText(node.OperatorKind)}'</code></li>
+<li>Binary — 317 <code>the operator '{AstQueries.OperatorText(op)}'</code></li>
+<li>Call — 388 <code>type arguments</code> · 390 <code>optional chaining</code></li>
+<li>FunctionCall — 429 <code>a native create without the exact pinned type '{create.Intrinsic.Root.Type.Name}' (profile section 8.6)</code> · 440 <code>calling this function</code></li>
+<li>OverloadedCall — 456 <code>an unresolved overload</code> · 465 <code>an overload parameter without a value representation</code> · 488 <code>an overload that can omit a required implementation parameter</code> · 498 <code>this overload's return type</code></li>
+<li>CallValue — 520 <code>calling this expression</code></li>
+<li>MemberCall — 537 <code>calling this expression</code> · 539 <code>optional chaining</code> · 549 <code>console.{name.Text} (the console capability has no standard-error output path, 03-profile.html section 6)</code> · 568 <code>calling a method of a value of type '{type}'</code></li>
+<li>Arguments — 638 <code>a rest parameter without an array carrier</code> · 660 <code>a tuple spread without an array representation</code> · 676 <code>a tuple position without a value representation</code></li>
+<li>New — 790 <code>type arguments</code> · 792 <code>'new' of anything but a class's name</code> · 794 <code>'new' of anything but a class</code> · 796 <code>'new' of a class not declared at the script's top level</code></li>
+<li>MemberTarget — 837 <code>this member access</code> · 839 <code>optional chaining</code></li>
+<li>Field — 860 <code>accessing member '{access.Name()!.Text}' of '{type}'</code></li>
+<li>InstanceOf — 897 <code>a stored constructor as the right operand of 'instanceof' (name the class or its const alias, 03-profile.html section 9)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ForOfTargets.cs">Lowerer.ForOfTargets.cs</a></strong></p>
+<ul>
+<li>LowerForOfTarget — 22 <code>an object pattern as a 'for…of' loop's assignment target (declare it: 'for (const { a, b } of items)')</code> · 29 <code>a 'for…of' loop over a Map or Set with an assignment target as its head (declare it: 'for (const x of set)')</code> · 76 <code>'for…of' over a value of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Functions.cs">Lowerer.Functions.cs</a></strong></p>
+<ul>
+<li>DeclareFunction — 33 <code>this function declaration</code> · 39 <code>a function without a body</code></li>
+<li>Parameters — 79 <code>the parameter '{parameter.Name()!.Text}' without a type annotation or a function type from context</code> · 83 <code>the parameter '{source}' of type '{type}'</code> · 85 <code>the parameter '{source}'</code></li>
+<li>ReturnType — 117 <code>this return type</code></li>
+<li>Closure — 254 <code>a generic function</code></li>
+<li>UnsupportedValue — 294 <code>what</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.GenericBases.cs">Lowerer.GenericBases.cs</a></strong></p>
+<ul>
+<li>ResolveGenericBase — 104 <code>the base class type '{type}'</code></li>
+<li>SameGenericSlot — 307 <code>an override whose parameter or result types differ from those of the method it overrides</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.GenericStatics.cs">Lowerer.GenericStatics.cs</a></strong></p>
+<ul>
+<li>DeclareStaticTemplate — 52 <code>a method without a body</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Generics.Values.cs">Lowerer.Generics.Values.cs</a></strong></p>
+<ul>
+<li>GenericValueCall — 303 <code>calling a stored generic function whose type arguments the checker cannot determine. Supply its type arguments explicitly (03-profile.html section 3.1)</code> · 325 <code>a generic function call without a representable instantiated signature (03-profile.html section 3.1)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Generics.cs">Lowerer.Generics.cs</a></strong></p>
+<ul>
+<li>DeclareTemplateMethod — 462 <code>GenericRefusals.Override(name, overriddenHasOwn: true)</code> · 467 <code>GenericRefusals.Override(name, overriddenHasOwn: false)</code></li>
+<li>DeclareGenericFunction — 550 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}'</code> · 562 <code>this function declaration</code> · 569 <code>refusal</code></li>
+<li>LowerTypeArguments — 672 <code>the type argument '{type}'</code></li>
+<li>GenericField — 715 <code>a method used as a value</code></li>
+<li>NewGeneric — 1171 <code>this 'new' expression</code> · 1174 <code>'new' of the type '{type}'</code></li>
+<li>GenericEquality — 1220 <code>comparing a value of type '{type}' with a value of type '{type}' with '{AstQueries.OperatorText(op)}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.GenericsCompleteness.cs">Lowerer.GenericsCompleteness.cs</a></strong></p>
+<ul>
+<li>SameOwnGenericSlot — 143 <code>an override whose parameter or result types differ from those of the method it overrides</code></li>
+<li>RefuseTemplateOverClosedClassOverInstantiation — 159 <code>a generic class whose base '{classes[baseIndex].Name}' is a closed class over an instantiation of a generic class</code></li>
+<li>RefusesNarrowedToAnyInstantiation — 199 <code>accessing member '{access.Name()!.Text}' on the narrowed receiver of type '{type}' without known type arguments (03-profile.html section 11)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Join.cs">Lowerer.Join.cs</a></strong></p>
+<ul>
+<li>JoinArray — 23 <code>join without an array element type</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Joins.cs">Lowerer.Joins.cs</a></strong></p>
+<ul>
+<li>JoinCarrier — 28 <code>{what} of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.KeyedAccess.cs">Lowerer.KeyedAccess.cs</a></strong></p>
+<ul>
+<li>ReadKey — 85 <code>key '{name}' on this receiver</code></li>
+<li>ReadKeyed — 94 <code>keyed access without a closed, representable member type (03-profile.html section 2)</code></li>
+<li>WriteKeyed — 124 <code>writing without a closed set of declared keys (03-profile.html section 2)</code> · 162 <code>writing imported member '{name}'</code> · 167 <code>writing member '{name}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Library.cs">Lowerer.Library.cs</a></strong></p>
+<ul>
+<li>TryLibraryCall — 104 <code>optional chaining</code> · 112 <code>optional chaining</code></li>
+<li>TryLibraryMember — 135 <code>optional chaining</code> · 171 <code>'length' of a value of type '{type}'</code></li>
+<li>GlobalCall — 234 <code>Number conversion on a union (narrow it to string, boolean or number first)</code> · 253 <code>calling '{function.Name}'</code></li>
+<li>MemberCallOf — 279 <code>Object.fromEntries needs fixed string-key pairs with a representable value type (03-profile.html section 6)</code> · 324 <code>calling '{name}' on a value of type '{type}'</code> · 329 <code>calling '{name}' on a value of type '{type}'</code></li>
+<li>PromiseCall — 335 <code>Promise.{name} with a result the profile cannot represent</code> · 339 <code>converting this task to a different task type</code> · 363 <code>Promise.{name} with these argument types</code></li>
+<li>MathCall — 392 <code>Math.sumPrecise without a numeric iterable</code></li>
+<li>ArrayCall — 535 <code>splice without a start index</code> · 537 <code>a spread in the start or delete count of splice</code> · 545 <code>splice with other than a numeric start and delete count</code> · 582 <code>'{name}' on an array of '{type}'</code> · 622 <code>flatMap with a mixture of scalar and array result representations (03-profile.html section 6)</code> · 630 <code>'map' with a callback that returns no value</code> · 642 <code>a filter result without a representable array element type</code></li>
+<li>Convert — 810 <code>converting a value of type '{type}' to type '{type}'</code></li>
+<li>NoBinding — 834 <code>'{member}' of the runtime library</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.MappedFields.cs">Lowerer.MappedFields.cs</a></strong></p>
+<ul>
+<li>MappedAccessCall — 58 <code>a mapped member without a value representation (03-profile.html section 3)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.MethodValues.cs">Lowerer.MethodValues.cs</a></strong></p>
+<ul>
+<li>MethodValue — 171 <code>a method of a value of type '{type}' used as a value</code> · 175 <code>a method of a value of type '{type}' used as a value</code> · 179 <code>a method with optional or default parameters used as a value</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Modules.cs">Lowerer.Modules.cs</a></strong></p>
+<ul>
+<li>TryDeclareModuleObjects — 173 <code>a module-level binding of type '{type}' that a function or another file uses</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.NestedFunctions.cs">Lowerer.NestedFunctions.cs</a></strong></p>
+<ul>
+<li>NestedSignature — 194 <code>an overloaded function declared in a block</code> · 213 <code>a block-local generic function without one representable call signature (03-profile.html section 3.1)</code></li>
+<li>NestedFunctionValue — 276 <code>a function with optional or default parameters used as a value</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ObjectText.cs">Lowerer.ObjectText.cs</a></strong></p>
+<ul>
+<li>RefuseText — 275 <code>{(where.StartsWith("A ", StringComparison.Ordinal) ? "a " + where[2..] : where)} of a value of type '{shown}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.OptionalChains.cs">Lowerer.OptionalChains.cs</a></strong></p>
+<ul>
+<li>LibraryMethodOn — 47 <code>calling '{name}' on a value of type '{type}' in an optional chain</code></li>
+<li>LibraryPropertyOn — 64 <code>'length' of a value of type '{type}'</code></li>
+<li>ElementLink — 77 <code>an index of type '{type}'</code> · 82 <code>indexing a value of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.PackageMaps.cs">Lowerer.PackageMaps.cs</a></strong></p>
+<ul>
+<li>PackageMapMember — 66 <code>using '{name}' of a mapped ReadonlyMap outside a supported read or iteration (03-profile.html section 8.6)</code></li>
+<li>MapReadArray — 115 <code>an unrepresentable mapped ReadonlyMap entry</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.PackageRecords.cs">Lowerer.PackageRecords.cs</a></strong></p>
+<ul>
+<li>ReadPackageDictionary — 24 <code>the dictionary element in the package view</code></li>
+<li>PackageFieldValue — 42 <code>the provider storage for '{binding.Display}'</code> · 46 <code>the field '{name}' without a checked package mapping</code></li>
+<li>PackageRecordLiteral — 83 <code>the storage of '{binding.Display}'</code> · 89 <code>a spread into '{type.Display}' from an unsupported source (profile section 8.6)</code> · 95 <code>a property outside the checked fields of '{type.Display}'</code> · 97 <code>initializing '{type.Display}.{key.Text}' twice</code> · 102 <code>omitting required field '{type.Display}.{physical.Name}'</code> · 111 <code>the storage of '{field.Display}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.ProfileRules.cs">Lowerer.ProfileRules.cs</a></strong></p>
+<ul>
+<li>RefuseSuperField — 29 <code>a method of 'super' used as a value (call it, or write an arrow function)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Projects.cs">Lowerer.Projects.cs</a></strong></p>
+<ul>
+<li>ProjectStaticCall — 283 <code>an inherited static method '{method.Display}' whose body is unavailable for the section 9 receiver check; use the declaring class</code></li>
+<li>ProjectMethodArguments — 297 <code>'{method.Display}' requires additional carrier type arguments absent from its published declaration (section 8.7)</code></li>
+<li>ProjectInstanceCall — 311 <code>calling a method of another project's class on a value that may be absent</code> · 316 <code>calling '{method.Display}', which a generic class declares, through a class derived from it</code> · 324 <code>'{method.Display}' without an exported generic dispatch callable; rebuild the library (section 8.7)</code> · 340 <code>an implicit text call to '{method.Display}' with these parameters</code></li>
+<li>ProjectNew — 350 <code>an instance of '{type.Display}' at these type arguments</code></li>
+<li>ProjectBindingRead — 375 <code>the binding '{binding.Display}' of this type</code></li>
+<li>ProjectPropertyRead — 383 <code>the declared type of '{property.Display}'</code></li>
+<li>ProjectPropertyCall — 395 <code>an inherited static accessor '{property.Display}': its declaration does not say whether its body uses 'this'; use the declaring class (section 9)</code> · 410 <code>the accessor '{property.Display}' on a receiver without a present library class</code> · 413 <code>'{property.Display}' through a derived generic base whose type arguments cannot be recovered (section 8.7)</code></li>
+<li>ProjectPropertyAssign — 424 <code>writing '{property.Display}' without an exported setter and its declared type</code></li>
+<li>ProjectCall — 463 <code>the signature of '{display}'</code> · 469 <code>the result of '{display}'</code></li>
+<li>ProjectArguments — 487 <code>passing a value of type '{type}' to '{display}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Records.cs">Lowerer.Records.cs</a></strong></p>
+<ul>
+<li>ReadRecord — 56 <code>a Record read without a representable value type</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Representations.cs">Lowerer.Representations.cs</a></strong></p>
+<ul>
+<li>UnionIn — 208 <code>'in' on a union with a member of type '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Caldril.cs">Lowerer.Caldril.cs</a></strong></p>
+<ul>
+<li>RillStaticCall — 322 <code>calling the static method '{method.Display}' of a Caldril class template, or one with type parameters of its own</code></li>
+<li>RillInstanceCall — 334 <code>an implicit text call to the generic method '{method.Display}'</code> · 338 <code>calling a method of a Caldril value that may be absent</code> · 343 <code>calling '{method.Display}', which a Caldril class template declares, through a class derived from it</code> · 368 <code>calling '{method.Display}' without a unique matching native import in the pinned library (profile section 8.6)</code> · 374 <code>calling '{method.Display}' of a Caldril interface template</code> · 380 <code>calling the virtual method '{method.Display}' of a Caldril class template</code> · 396 <code>an implicit text call to '{method.Display}' with parameters</code></li>
+<li>RillNew — 408 <code>'new' of the Caldril interface '{type.Display}'</code> · 410 <code>an instance of '{type.Display}' at these type arguments</code></li>
+<li>RillArgumentsFor — 444 <code>passing a value of this type to '{display}'</code> · 457 <code>omitting a parameter of '{display}' without nullable storage</code></li>
+<li>RillResult — 482 <code>the result of '{display}'</code></li>
+<li>ForeignConversion — 518 <code>converting a value of the Caldril class '{from.Definition.Name}' to '{to.Definition.Name}', which it does not derive from</code> · 523 <code>converting a value of the Caldril type '{from.Definition.Name}' to '{to.Definition.Name}'</code></li>
+<li>RillTypeArguments — 542 <code>a Caldril template's type argument '{type}'</code></li>
+<li>RillRead — 581 <code>the class constant '{constant.Display}' of a Caldril class template</code> · 608 <code>the Caldril method '{method.Display}' used as a value</code> · 610 <code>'{member.Display}' used as a value</code></li>
+<li>RillAssign — 630 <code>a compound assignment to a field of an expression other than 'this' or a variable</code></li>
+<li>FieldTarget — 667 <code>field.Scope.Module.IsTypeScript ? $"the field '{field.Display}' without the library's stamped field accessors: rebuild the library (section 8.7)" : $"the field '{field.Display}' of a Caldril class template (call its methods instead)"</code> · 676 <code>the field '{field.Display}' of a value that may be absent</code> · 694 <code>the field '{field.Display}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.Access.cs">Lowerer.Shapes.Access.cs</a></strong></p>
+<ul>
+<li>In — 123 <code>an open key in an 'in' check</code></li>
+<li>InMember — 140 <code>'in' on a value of type '{type}'</code></li>
+<li>ShapeMember — 172 <code>a member of a value of type '{type}', which may be absent</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.Destructuring.cs">Lowerer.Shapes.Destructuring.cs</a></strong></p>
+<ul>
+<li>BindObject — 45 <code>destructuring a value of this type</code> · 59 <code>an object rest binding from a union</code> · 76 <code>destructuring the member '{key.Text}' of this type</code></li>
+<li>BindingType — 127 <code>the destructuring binding '{source}'</code></li>
+<li>BindRest — 137 <code>this rest element</code> · 147 <code>a rest element with the member '{member.Name}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.Literals.cs">Lowerer.Shapes.Literals.cs</a></strong></p>
+<ul>
+<li>ObjectLiteral — 37 <code>an object literal of type '{type}'</code> · 55 <code>a computed literal member without a single known key (03-profile.html section 6)</code> · 71 <code>accessors in object literals (03-profile.html section 9)</code> · 73 <code>this property of an object literal</code> · 118 <code>a literal implementation of method '{name}' requiring extra parameter slots (03-profile.html section 4)</code></li>
+<li>Spread — 227 <code>spreading a value of type '{type}'</code> · 292 <code>spreading the member '{key}' of type '{type}' into '{type}'</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.cs">Lowerer.Shapes.cs</a></strong></p>
+<ul>
+<li>RefuseView — 162 <code>the object type '{view.Shape.Info.Description}' with {what}</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.SourceCompose.cs">Lowerer.SourceCompose.cs</a></strong></p>
+<ul>
+<li>Compose — 24 <code>'{helper.Display}' needs the pinned source contract and Std task ABI (03-profile.html section 8.6)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Statements.cs">Lowerer.Statements.cs</a></strong></p>
+<ul>
+<li>LowerStatement — 99 <code>a class declared inside a block or function</code> · 103 <code>this statement ({statement.Kind})</code></li>
+<li>LowerVariables — 118 <code>a 'using' declaration (disposal needs 'Symbol.dispose', deferred with the well-known symbols: 03-profile.html section 2)</code></li>
+<li>TryLowerVariable — 156 <code>this type annotation</code> · 158 <code>a variable of type '{type}'</code></li>
+<li>AssignableBinding — 292 <code>an object destructuring assignment ('({ a, b } = o)'; a declaration, 'const { a, b } = o', is supported)</code> · 298 <code>assigning to anything but a variable</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.StaticState.cs">Lowerer.StaticState.cs</a></strong></p>
+<ul>
+<li>DeclareStaticState — 53 <code>a static field of type '{type}'</code></li>
+<li>LowerStaticInitialization — 160 <code>this statement ({declaration.Kind})</code></li>
+<li>NewThis — 234 <code>this 'new' expression</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Statics.cs">Lowerer.Statics.cs</a></strong></p>
+<ul>
+<li>DeclareStaticMember — 47 <code>the modifier '{AstQueries.ModifierText(modifier.Kind)}' on a static member</code> · 53 <code>this static member</code> · 65 <code>a method without a body</code> · 76 <code>this static member</code></li>
+<li>DeclareStaticField — 88 <code>this static member</code></li>
+<li>InStaticMember — 304 <code>{what} in a static member here (it names the base class's static members, and this class's base is not a non-generic class of this program)</code></li>
+</ul>
+<p><strong><a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Unions.cs">Lowerer.Unions.cs</a></strong></p>
+<ul>
+<li>CoerceTo — 289 <code>a value of type '{type}'</code></li>
+<li>Assertion — 426 <code>a tuple assertion whose positions and length are not statically verified (03-profile.html section 4)</code> · 429 <code>'as' to the type '{type}'</code> · 448 <code>'as' from '{type}' to '{type}'</code></li>
+<li>Coalesce — 471 <code>a value of type '{type}'</code></li>
+<li>TypeofValue — 529 <code>'typeof' of a value of type '{type}'</code></li>
+<li>TypeofTest — 577 <code>'typeof' of a value of type '{type}'</code></li>
+<li>FieldOf — 614 <code>a value of type '{type}'</code> · 642 <code>reading '{name}' of a union whose member '{owner.views[carrier.Index].Shape.Info.Description}' has a method of that name</code> · 656 <code>reading '{name}' of a union whose member '{owner.classes[member].Name}' has a method of that name</code></li>
+<li>MemberCarriers — 689 <code>the member '{name}' of a union with a member of type '{type}'</code></li>
+<li>MemberClasses — 703 <code>the member '{name}' of a union with a member of type '{type}'</code></li>
+<li>UnionMethodCall — 733 <code>calling the method '{name}', which returns void, on a union of classes that do not share it, other than as a statement</code> · 736 <code>a value of type '{type}'</code></li>
+<li>UnionDispatch — 806 <code>calling '{name}' on a union whose member '{owner.classes[member].Name}' has no method of that name</code> · 814 <code>calling '{name}' on a union whose members' methods take different parameters</code></li>
+<li>UnionFunctionCall — 841 <code>calling a union of functions unless their fixed parameter types agree and their results are primitive values or absence (03-profile.html section 10)</code> · 851 <code>a member of the called function union without a call signature</code></li>
+<li>OptionalChain — 886 <code>an optional chain of type '{type}' used as a value</code></li>
+<li>PresentLink — 1030 <code>this optional chain ({link.Kind})</code></li>
+</ul>
+</details>
+<p><strong>Other message producers.</strong>
+The following RILL0350 paths do not obtain their complete text from Lowerer.Unsupported.
+The quoted variable names are substitutions.
+The two corpus messages are also reproduced verbatim in known-failures.txt.</p>
+<ul>
+<li><strong>Delayed binding and independent binders.</strong>
+Lowerer.Bindings:225 reports “The new TypeScript compiler does not support using 'number' in a function created before its declaration yet.” for parser-combinators.
+CheckerTypes.Generics:111–113 reports “The intersection 'T2 &amp; T3 &amp; T4' has independently instantiated type parameters.
+The compiler cannot yet use one value slot through each parameter's stamped type (03-profile.html section 3).” for fp-toolkit.
+The first is lexical creation order, the second the contract of a typed slot.</li>
+<li><strong>Representation checks.</strong>
+CheckerTypes.Expressions:122 reports “The new TypeScript compiler does not support a narrowed type yet: 'x' is declared 'A' and narrowed to 'B' here.”
+At :773 it reports “The new TypeScript compiler does not support converting a value of type 'A' to type 'B' yet.”
+At :785 it reports “The compiler cannot yet store the elements of this array literal of type 'A' at the required element type 'B' (03-profile.html section 4).”
+At :811 “A 'A' is not viewed as 'B' yet” is followed by the actual element storage, reference-view explanation and copy advice.
+This last message can also describe the permanent representation-changing readonly case.
+ShapeRules:98 selects “The compiler cannot yet view the readonly member 'm' of type 'A' as 'B'.” when comparing corresponding shape fields.</li>
+<li><strong>Common result.</strong>
+CheckerTypes.Joins:154–168 reports “The branches of a conditional expression, of types 'A' and 'B', have no common representation here” followed by “the new TypeScript compiler does not support its type 'T' yet.” when the checker’s own result has no carrier.
+If that carrier exists but the conversions fail, the text instead names that conversion problem.
+CheckerTypes.Check:220 and CheckerTypes.Async:72 emit the void-return diagnostic in the probe record for the two function kinds.</li>
+<li><strong>Utility types and generics.</strong>
+CheckerTypes.Collections:30–34 prefixes the utility and its computed type to “a tuple with optional, rest or no positions has no value representation yet; use an indexed element type or destructure at its source”.
+Lowerer.Generics:305 reports “The compiler cannot yet store the nested generic value 'A' at its instantiated type 'B'. The generic signature uses a different representation (03-profile.html section 3).” after substituting the closed type.
+CheckerTypes.Generics:931,962 gives “inference across different binder lists does not yet handle a rest parameter” or “The compiler cannot yet adapt different result types across different binder lists” when adapting an overload to its implementation.
+CheckerTypes.Generics:1149 and Lowerer.Generics:462,467 wrap “overriding a method with type parameters of its own ('m')” or “a method with type parameters of its own overriding another ('m')” when binder kinds differ.
+Lowerer.Generics.Values:54,80,177 prefixes the rejected function to “its call uses optional, default or rest parameters, which a stored generic signature cannot yet describe”.</li>
+<li><strong>Pattern defaults and union writes.</strong>
+Lowerer.Arrays:971 reports “Array destructuring assignment with a default cannot yet narrow element {position}{read} of '{source}' to target '{destination}' of type '{type}' (03-profile.html section 12).”
+It includes the actual read and destination.
+Lowerer.Shapes.Destructuring:125 supplies the nested-pattern diagnostic in object-default.
+Lowerer.Unions:120 identifies the field and unnarrowed receiver at the write (union-write).</li>
+<li><strong>Text and iteration.</strong>
+ProfileCheck:169–171 selects “Joining a string with '+=' and the absent value is not supported yet” or names the joined type, with “Write 's = s + value'”.
+Lowerer.Printing:127 prefixes “The new TypeScript compiler does not support printing a value of type 'T' yet” to the member’s missing text rule.
+That wording grants no permission for automatic object formatting (decision 73).
+ProfileCheck.Collections:21, Lowerer.ClassMembers:35 and Lowerer.Arrays:1032 give the symbol, generator/yield and async-iterator messages reproduced in the probes.</li>
+<li><strong>Published declarations.</strong>
+ProjectDeclarations:272,388,629 formats “The library's declaration here {reason} (03-profile.html section 8.7).”
+Its unhandled declaration/member reasons are “this declaration cannot be described to another project yet” and “this class member cannot be described to another project yet”.
+These are fallbacks during serialization, distinct from TS9007–9012/9019 for omitted annotations.</li>
+<li><strong>Linked Caldril names.</strong>
+RillUses:33 formats “'{export}' cannot be used from TypeScript: {reason}.”
+RillDeclarations:165,167,287,293,445 sets respectively “catching a Caldril error code from TypeScript is not built yet” (unnamed codes travel on), “Caldril tokens have no profile form yet”, “a generic alias has no profile form yet”, “Caldril enums have no profile form yet: the contract does not carry their members”, and “a generic method of an interface has no profile form yet”.
+On signature/field translation, :599,603,637,652,654,656,658 select “is an array of an element that is not number or boolean”, “is a function type”, “is a union”, “is a tuple”, “is a string choice”, or “is a structural type”, followed by “which is not built yet”.
+Line 618 gives “is a nullable {kind}, a box the profile has no form for yet”.
+Lines 682,686,746 describe f32 rounding on arguments, “is object, which is not built yet”, and “is the {kind} {name}, which has no profile form yet”.
+The parameter ordinal/result, export and type identify which use fails.</li>
+<li><strong>Foreign class operations.</strong>
+RillUses:38–39 report “A TypeScript class cannot extend the Caldril class 'C' yet” (missing layout/dispatch extension) or “A TypeScript class cannot implement the Caldril interface 'I' yet” (missing foreign conformance listing).
+Lowerer.Caldril:566 formats “The new TypeScript compiler does not support '===' on values of the Caldril interface 'I' yet.” for raw interface identity.
+Mapped contracts and TS-to-TS inheritance take other paths.</li>
+<li><strong>Test seam and non-diagnostics.</strong>
+StubTypes.Check:152–153 reports “Function 'f' returns a value but has no return type annotation; the new compiler does not infer return types yet” (or “This function returns …”).
+StubTypes:171 names “the variable 'x', which its own initializer uses in a nested function, without a type annotation yet”.
+TypeScriptCompiler:320–330 selects this seam only explicitly.
+Normal caldril-compile uses CheckerTypes and infers results.
+The hits in Caldril.TypeScript.Runtime/RuntimeLibrary.Text.cs:23,86 are implementation comments, not diagnostics.
+Runtime support affects availability, but the program-facing messages come from declarations, checking and lowering.</li>
+</ul>
+</section>
+</section>
+<section id="36CWFGGDQP" data-kind="section">
+<h2>Proposed sequence</h2>
+<ol>
+<li><strong>Close the cheap local gaps (small batches).</strong>
+One frontend stream owns expression/binding lowering: void forwarding, string +=, numeric optional calls, then object/array assignment targets, nested defaults, code-point string patterns and Map/Set heads.
+Preserve receiver/target evaluation order and check absence before conversion.
+In parallel a checker-only stream validates variance annotations and exposes proven type-only utilities.
+These deliver immediate improvements for ordinary programs without changing modules or the VM.</li>
+<li><strong>Publish static state and aliases (medium).</strong>
+One project-export stream owns the writer, importer and project-dispatch lowering.
+Publish readers for constants and per-isolate state, setters only for writable fields.
+Check visibility at use, single evaluation of compound assignments, early reads, identity and rebuild diagnostics.
+Reuse the constructor getter for exported class aliases.
+Then publish static receiver-use evidence for inherited accessors and methods.
+It can run alongside block 1 and the capture work.</li>
+<li><strong>Address the parser-combinators capture (medium).</strong>
+Own capture analysis/cell emission.
+At config.ts:105, lazy captures number, text, bool, list and section before their declarations.
+At parser.ts:254–260, lazy stores build in a parser callback and calls it on first use.
+Prove that sequence through the helper, including calls forwarded through other functions.
+Admit the corpus case only with proof or an explicitly approved checked read.
+Preserve rejection of pre-initialization reads.
+This can run alongside exports.
+Coordinate changes to local binding creation with block 1. Success means removing that first cause; replay the program before counting a pass.</li>
+<li><strong>Extend deterministic library operations (small to medium).</strong>
+One runtime/library-declarations stream owns Array search/copy, typed Set and Map operations, computed dictionary keys, callback string replacement, String.raw, keyed enumeration and Array.from mappers.
+Include console variadic printing after defining its format checks.
+Add stderr as a separate host-service slice with the existing grant.
+This unlocks common library ports, independently of C2 and the corpus.
+Serialize edits to lib.profile.d.ts with the small checker declarations in block 1. Ship and measure each family separately.</li>
+<li><strong>Design checked carriers and fix fp-toolkit (large).</strong>
+Start with the actual returned function in functions.ts.
+The compose implementation passes its argument to f2, f3 or f4 according to which optional callback is present (functions.ts:30–42).
+Trace which operations require each independent parameter stamp, then prove a single value supports all of them at every call.
+Either derive finite checked witnesses or name the precise unrepresentable instantiation.
+Follow with tuple lengths, shape/task fields, readonly reference-array views, exact narrowings, joins, union calls/writes and adapters.
+This unlocks the second corpus investigation and typed async/structural code.
+Start the design alongside blocks 1–4.
+One owner controls verifier/type layout; no changes to writable invariance or function identity.</li>
+<li><strong>Publish generic contracts (large).</strong>
+The exports stream and carrier owner agree one versioned scheme for closed keys, indexed/mapped and compound types, bounds and equality/text requirements.
+Reject unsupported recipes at the producer, verify substitutions at import and load, and test old images.
+Then tackle imported interface tables, recoverable ancestry, overridable template slots and generic overloads.
+This unlocks schema-derived arguments and reusable generic SDKs.
+Prototype consumer requirements on paper during block 5, schedule shared RMOD/backend edits after its representation decision.</li>
+<li><strong>Complete callable classes and functions (medium to large).</strong>
+Start with a closed stored constructor’s instance-test witness, then contextual overloaded constructors, then generic constructor application.
+Carry one declaration identity across imports.
+Extend optional/rest, specialization expressions, bound generic/base methods and closed static overloads on the same callable infrastructure.
+Add private/literal member names, auto-accessors, optional methods and local/anonymous classes as separate frontend slices.
+Constructor work follows block 2; generic application follows block 6. Class syntax work can proceed alongside library operations.</li>
+<li><strong>Iterators and structured tasks (large).</strong>
+Agree static symbol identity, typed next/done/results, iterator close, abrupt exits, suspension budgets and isolate ownership.
+Ship stored synchronous iterators before generators, delegation, async iteration or disposal.
+Build ordered tuple joins and allSettled using existing fault rules.
+JSON needs its own ordered typed wire format, deterministic number policy and bounded parser/service.
+These library designs can run beside block 6. Coordinate task/storage or opcode changes with the carrier owner, and coordinate host-facing JSON/stderr with the service owner.</li>
+<li><strong>Unify foreign contracts with C2 (large, last).</strong>
+Prioritize a real linked caller for each numeric conversion, constant reader, array/composite, generic member and interface operation.
+With Caldril on Caldril.Backend, implement the reverse import direction and common class/dispatch evidence once.
+Keep nominal grants, exact ownership and foreign references checked by the loader.
+C2 is a scheduling dependency for the shared producer path, not a prerequisite for TS-to-TS exports, TS grammar or Caldril.TypeScript.Runtime work.
+Reconsider broader foreign surface only against actual consumers.</li>
+</ol>
+<p>These blocks propose future engineering work.
+Verification for this document consists of the recorded builds and compile probes, with docs.check assigned to the integrator.</p>
+<p>The quality gate for each future block is a positive source program, its nearest invalid case and the relevant native/WASM parity evidence under profile semantics.
+For cross-project work, compile a provider and a separate consumer.
+For changes to representation or authority, verify the loader rejects missing or mismatched evidence.
+The target is behavior and a clean corpus replay; the two recorded failures are not promises of two passes on the next change.</p>
+</section>
+<section id="47MXDBA4J5" data-kind="section">
+<h2>Decisions for the owner</h2>
+<ul>
+<li><strong>Approve the first wave?</strong>
+Recommend the local fixes, variance check, direct static-field export and restricted closure proof.
+These can start independently.
+Keep the program ledger unchanged until replay.</li>
+<li><strong>How strong must initialization evidence be?</strong>
+Admit proven delayed use.
+Keep the refusal for an escaping closure whose caller may invoke it during initialization; consider a checked read only under a stated profile rule.</li>
+<li><strong>What may a closed-shape operation observe?</strong>
+Admit predeclared visible data fields, in specified order, including an explicit rule for optional presence.
+Admit object/empty-shape carriers and closed-key membership once their tests are exact.
+Keep unrestricted reflection and schema-name discovery outside the language.</li>
+<li><strong>How far should callable values go?</strong>
+Approve a checked class-test witness and contextually selected overload before polymorphic constructors.
+Require finite verifiable signatures.
+Keep unrepresentable recursion, construction of an interface and namespace-like bags refused.
+Keep ordinary modules in place of runtime namespace declarations.</li>
+<li><strong>Fund the extra generic contract?</strong>
+Recommend a finite verifiable recipe design, motivated by typed schemas and the corpus intersection.
+Do not assume a VM opcode is required until an existing layout/slot proof fails.
+Prefer a refusal at the producer over a library that importers cannot call.</li>
+<li><strong>Which optional library families warrant new semantics?</strong>
+Prioritize deterministic collection operations, stderr and ordered task outcomes.
+Prefer await and explicit try/finally.
+Defer executor-style promises, race/any and disposal until there is a specified owner of outstanding work and cleanup faults.
+Defer Unicode normalization and buffer views until there is a consumer and a pinned data/ownership model.
+Leave JSX outside the profile.</li>
+<li><strong>Where should foreign interop stop?</strong>
+Recommend explicit named recoverable error-code handling, exact closed enums, nominal token identity and checked numeric conversions.
+Keep raw borrowed locations, value structs without a copying model, implicit f32 rounding, opaque capability fabrication and nonfinite exported enum values refused.
+Schedule reverse Caldril imports with C2.
+The existing pinned generator ABI needs no relaxation.</li>
+</ul>
+</section>
+<section id="PGSEVWV5CK" data-kind="section">
+<h2>The owner's decisions (2026-11-29)</h2>
+<ol>
+<li>
+<p><strong>Plan:</strong> blocks 1 to 4 start now, in parallel, with block 5's carrier design alongside.
+Blocks 6 to 9 follow.</p>
+</li>
+<li>
+<p><strong>Closures that capture a later local:</strong> admit <strong>proven delayed use only</strong>.
+A capture is admitted when the compiler proves the closure is not invoked before the captured binding is initialized.
+An escaping closure whose caller might invoke it early stays refused at compile time.
+There is no checked run-time read.</p>
+</li>
+<li>
+<p><strong>Enumerating a closed shape's fields:</strong> <strong>kept out</strong>.
+Programs list keys explicitly.
+The keyed-enumeration item leaves block 4, and the refusal is permanent.</p>
+</li>
+<li>
+<p><strong>New library semantics:</strong> <strong>logged and tracked for later</strong>, not built now.
+Block 4 builds only operations whose semantics the profile already has: Array search and copy, typed <code>Set</code> and <code>Map</code> operations, computed dictionary keys, callback string replacement, <code>String.raw</code>, and <code>Array.from</code> mappers.
+The tracked list:</p>
+<table>
+<thead>
+<tr><th>Family</th><th>Why it waits</th></tr>
+</thead>
+<tbody>
+<tr><td>stderr as a host service, and variadic <code>console</code> formatting</td><td>A new host-service slice and a format rule</td></tr>
+<tr><td>Ordered task outcomes (<code>Promise.all</code> over tuples, <code>allSettled</code>)</td><td>New task-outcome semantics under the existing fault rules</td></tr>
+<tr><td>Executor-style promises, <code>race</code> and <code>any</code>, disposal (<code>using</code>)</td><td>Ownership of outstanding work and of cleanup faults is unspecified</td></tr>
+<tr><td>Unicode normalization, buffer views</td><td>No consumer yet, and no pinned data or ownership model</td></tr>
+<tr><td>JSON</td><td>Its own ordered, typed wire format and number policy (block 8)</td></tr>
+</tbody>
+</table>
+<p>JSX stays outside the profile.</p>
+</li>
+<li>
+<p><strong>The rest follow this document's recommendations unless the owner says otherwise:</strong> the order of callable-class work, a finite verifiable generic-contract design (block 6), and the foreign-interop limits.</p>
+</li>
+</ol>
+</section>
+<section id="3TDSAJS54N" data-kind="section">
+<h2>The owner's decisions on wave 2 (2026-11-29)</h2>
+<ol>
+<li>
+<p><strong>Local classes and class expressions:</strong> build them.
+The module-level forms come first: a top-level class expression, and <code>export default class {}</code>.
+Then local classes follow, as <strong>one class per declaration</strong>:</p>
+<ul>
+<li>captured variables are held per instance;</li>
+<li><code>instanceof</code> is true for every evaluation's instances;</li>
+<li>a local class has no static members.</li>
+</ul>
+<p>The profile states this rule when it is built.</p>
+</li>
+<li>
+<p><strong>Overloaded constructor values:</strong> keep one value per expected signature, as the profile states, until the language has a callable value with several signatures.
+Then the overload set gets one identity.</p>
+</li>
+<li>
+<p><strong><code>instanceof</code> against a library's unexported constructor:</strong> keep the documented trap, and build a per-isolate constructor registry in the TypeScript runtime.
+The registry makes the test always answer, and lets libraries run it.</p>
+</li>
+<li>
+<p><strong>Readonly reference-array views:</strong> approved as <code>ArrayView(E)</code>, built after C2's backend work settles.</p>
+</li>
+</ol>
+</section>
+<section id="0VW7DX2M34" data-kind="section">
+<h2>Found during the first wave (2026-11-29)</h2>
+<p>Blocks 1 to 4 and block 5's design are merged.
+Each closed row is marked with its commit.
+The wave left:</p>
+<ul>
+<li><strong>parser-combinators</strong> now compiles.
+Its new first cause is at load time: "instantiation budget exceeded: depth (limit 256)", from the <code>Parser</code> generic's expanding instantiations.
+That is block 5's carrier work (<code>engineering/typescript-carriers-design.html</code>).
+<strong>Closed</strong> in wave 2 by <code>9a867815</code>: the program prints its expected output, with no next first cause.</li>
+<li><strong>fp-toolkit</strong> is unchanged.
+Block 5's design traces its fix: each overload proves its exact input stamp from which callbacks are present.
+<strong>Closed</strong> in wave 2 by <code>a81df97e</code>, which also runs <code>pipe</code>'s overloads: the program prints its expected output, with no next first cause.</li>
+<li><strong><code>new Point() instanceof Point</code></strong> reported TS2358 even with the class imported directly.
+This was a checker bug, found by the statics stream.
+It is not a profile rule.
+<strong>Closed</strong> in <code>8e18d5eb</code>: the profile's type layer had its own list of left-operand carriers, without another project's class, arrays, tuples, Maps or interface unions.
+It now asks the checker TypeScript's question (P§3).
+A local class was never affected.</li>
+<li><strong><code>NoInfer&lt;T&gt;</code></strong> was still deferred: lowering could not yet carry <code>T</code> while the checker kept the inference barrier (RILL0350).
+<strong>Closed</strong> in <code>e62ef06e</code> (P§6).</li>
+</ul>
+</section>
+<section id="Y8ZTDQ6GRA" data-kind="section">
+<h2>Found by the callables stream (wave 2, 2026-11-29)</h2>
+<ul>
+<li><strong><code>D.#n</code> for a static private name of D's base</strong> is TypeScript's TS2339 (static private members are not inherited).
+The ported checker defers that report (<code>AddDeferredDiagnostic</code>), and the checker seam never produces deferred diagnostics, so lowering reports "taking this constructor value 'D'" instead.
+It is still refused; the message is the bug.</li>
+<li><strong>An interface or type literal member named by a number</strong> (<code>{ 1: number }</code>) has no representation (§12); classes now declare such members.</li>
+<li><strong>An imported class's constructor value as a construct type of its imported base</strong> (<code>typeof Named</code> as <code>new () =&gt; Base</code>, both from one library) is refused as a conversion.
+The same flow between a program's own classes works.</li>
+</ul>
+</section>
+</article>

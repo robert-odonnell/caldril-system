@@ -1,0 +1,21 @@
+abstract class Shape {
+  abstract fn area() -> f64;
+  public abstract async fn load() -> void;
+  mut abstract: i32 = 0;
+  fn twice() -> f64 { return this.area() * 2.0; }
+}
+class Sq : Shape { override fn area() -> f64 { return 1.0; } }
+fn sum(xs: const f64[], grid: const f64[][]) -> f64 {
+  let mut s = 0.0;
+  outer: foreach (x in xs) {
+    inner: for (let mut i = 0; i < 3; i++) {
+      if (x > 9.0) break outer;
+      if (i == 1) continue inner;
+      s = s + x;
+    }
+  }
+  let abstract = 1;
+  let v = s > 0.0 ? s : 0.0;
+  return v;
+}
+fn main() -> i32 { return 0; }

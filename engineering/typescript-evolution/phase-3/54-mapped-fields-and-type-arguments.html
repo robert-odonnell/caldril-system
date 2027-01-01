@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Mapped fields and type arguments</title>
+<article id="K7P84HN9C4" data-kind="log">
+<h1>Mapped fields and type arguments</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="ESKDW9KFS0" data-kind="section">
+<h2>Closed mapped fields</h2>
+<p>For an alias such as <code>Registrations&lt;E&gt; = { [K in keyof E]: Registration&lt;E[K]&gt;[] }</code>, knowing that the keys fit in strings tells the compiler little about a member's storage.
+For example, a number listener and a string listener take different parameters.
+The checker applies the mapped declaration to the actual event object and reads each resulting property at its own type.
+Each generic class or direct function that uses or forwards the map receives an additional positional type argument for that shape.
+An open index signature cannot supply the list of members.</p>
+<p>In a method with <code>K extends keyof E</code>, the caller supplies the selected payload type, including when the method uses the selection only through a mapped field.
+The checker validates the key and the selected members before erasing literal keys to strings.
+A write through a readonly key is refused.
+A union of keys requires identical write types.
+A read through a union of keys can also join distinct primitive types.
+A helper in the shared method body selects the declared slot by key and runtime shape, reading or writing it through the ordinary shape interface.
+This preserves aliasing even when another closed application can view a subset of the same object's members.</p>
+</section>
+<section id="Z52ZZ5ECGA" data-kind="section">
+<h2>Unit in a value slot</h2>
+<p>An ordinary call returning <code>void</code> has an empty result in the VM.
+A generic type argument needs a one-cell type.
+The nullable form of the existing uninhabited parameter class has exactly one value, absence, and supplies that cell.
+An expression producing an empty result runs once before the compiler puts absence in the destination.
+Field, array, collection and parameter slots all use this rule.
+A consumer sees <code>typeof v === "undefined"</code>.</p>
+<p>If a direct call supplies <code>void</code> for the result type of a callback, the compiler lowers the application with that callback's empty result signature.
+The generic body can store or compare the original closure.
+On a call through the closure, a value destination receives unit.
+This uses the existing calling convention and preserves closure identity.</p>
+</section>
+<section id="BJ94RVRRJ4" data-kind="section">
+<h2>Reference members and text</h2>
+<p>A property of imported Caldril class or record type carries the reference and its linked type witness.
+Reads retain the imported type, including the type arguments of a Caldril class.
+The Caldril contract still determines field access, method dispatch and equality.</p>
+<p>An object spread reads each member at its source type before converting it to the destination member type.
+A nested finite record can enter its readonly structural view without allocating a second record.</p>
+<p>A template substitution and <code>String(v)</code> use the normal text conversion at the constraint of a type parameter.
+For a union the runtime member selects the conversion.
+A number goes through the deterministic number formatter and a string retains its spelling, including leading zeroes.</p>
+<p>The source regressions are in <code>MappedFieldsAndArgumentsTests.cs</code>.
+These changes use existing bytecode and require no new intrinsic.</p>
+</section>
+<section id="FF9YZKVAVK" data-kind="section">
+<h2>Further causes reached in the corpus</h2>
+<p>In <code>reactive-cells</code>, an instance of <code>Computed&lt;T&gt;</code> reads an accessor inherited from its closed base.
+The virtual call names the class that declared the slot.
+This supplies valid dispatch evidence and still reaches overrides.</p>
+<p>In <code>crdt-replicas</code>, an optional call on <code>V | undefined</code> recovers the present <code>V</code> before using its structural constraint.
+Calling an element of the final array of callbacks needs the selected closure's result signature.
+For fixed functions with the same parameters and primitive or absent results, the VM can test each signature, invoke the closure, then convert its result to the joined type.
+This keeps both the callee and its arguments single-evaluation.</p>
+<p>Lastly, <code>checkLaws&lt;T extends Crdt&lt;T&gt;&gt;</code> needs the interface slots that its argument declares.
+When another generic function forwards the obligation, it carries the binder of the original bound.
+The checker can then substitute the actual class in that bound, including <code>Crdt&lt;LwwRegister&lt;string&gt;&gt;</code>, and verify the class or an ancestor explicitly implements it.
+The class supplies the view only if its slots match the generic body's view.</p>
+<p>On the 150-program corpus at <code>cf16f2ef</code>, 140 passed before this work.
+All five assigned programs now run and print their expected output.
+The recorded result on this branch is 145/150.
+The five remaining first causes are recorded in <code>Programs/known-failures.txt</code>.</p>
+</section>
+<section id="XM6289S5C3" data-kind="section">
+<h2>Verification</h2>
+<p>The unfiltered frontend suite passed 1,730/1,730.
+Three former refusal cases now have execution coverage: a <code>void</code> type argument, an array mapper with a <code>void</code> result and a template substitution at a union constraint.
+There are 16 new source cases.
+Node 24.22.3 matched the ten portable examples and all four assigned corpus programs that run without Caldril Std.</p>
+<p>All 867 retained modules had identical stdout and exit status on native and WASM.
+The native and WASM portable suites passed 180/180 each.
+The compiler build finished with zero warnings and zero errors.</p>
+</section>
+</article>

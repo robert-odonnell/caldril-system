@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Isolates and supervision</title>
+<article id="VM-ISOLATES" data-kind="specification">
+<h1>Isolates and supervision</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Isolates and supervision</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>1.4</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<p>This chapter specifies the isolate model, bootstrap, readiness, supervision, and failure behavior.
+Its declared conformance remains PARTIAL until all required rules have named evidence, including malformed-bootstrap cases.</p>
+<section id="QPCPE5DWG7" data-kind="section">
+<h2>Purpose</h2>
+<p>An isolate is a shared-nothing execution domain.
+It has independent runtime memory, fibers, scheduler state, and ports.
+Isolate supervision creates, observes, cancels, and joins those domains without exposing one isolate's heap to another.
+Supervision is authority: an isolate is joined or cancelled only through a handle, a capability that spawn mints and delegation hands on (<code>VM-ISO-010</code>).</p>
+</section>
+<section id="Q0QGHV6SG3" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant Parent as Parent fiber
+    participant VM as VM supervisor
+    participant Port as Private bootstrap port
+    participant Child as Child isolate
+
+    Parent-&gt;&gt;VM: spawn(closure, argument bytes)
+    VM-&gt;&gt;VM: encode transferable graph
+    VM-&gt;&gt;Port: post bootstrap envelope
+    VM-&gt;&gt;Child: start isolate
+    Child-&gt;&gt;Port: receive envelope
+    Child-&gt;&gt;Child: hydrate new heap
+    Child-&gt;&gt;VM: publish readiness
+    VM--&gt;&gt;Parent: isolate handle
+    Child-&gt;&gt;Child: schedule entry fiber</code></pre>
+<p>The runtime exposes one spawn surface: closure spawn with a grant manifest (intrinsic identity 97, lowered to the dedicated <code>ISOLATE_SPAWN</code> opcode), which follows the bootstrap model above.
+The spawner must hold the Spawn grant, and the manifest names the child's grants, budget and heap quota (<code>VM-CAPABILITIES</code>); the spawn reserves the child's heap quota from the spawner before the child exists (<code>VM-CAP-008</code>).
+It returns the child's handle, a capability in the spawner's authority table (<code>VM-ISO-010</code>).
+The legacy generic spawn (identity 82) and the manifest-less closure spawn (identity 88) are retired; their identities are reserved and the verifier rejects calls to them (<code>CONTRACT-INTRINSICS</code>).</p>
+<section id="VM-ISO-001" data-kind="rule">
+<h3>VM-ISO-001 — shared-nothing state</h3>
+<ol>
+<li id="VM-ISO-001(1)" data-kind="clause">
+<p>An isolate does not read or mutate another isolate's heap, frames, or fiber state.</p>
+</li>
+<li id="VM-ISO-001(2)" data-kind="clause">
+<p>Program-visible cross-isolate data uses copied messages or an explicit VM transfer operation.
+A transfer that reaches a weak table traps <code>InvalidTransfer</code>.</p>
+</li>
+<li id="VM-ISO-001(3)" data-kind="clause">
+<p>On a fixed-share drive, deferred isolates share the root's C0 credit and independent contexts use the shares reserved for them at creation (HOST-STEP-003(6)).
+The spawning isolate pays for the child's bootstrap work.
+An exhausted independent context publishes its trap through the normal join path (VM-ISO-006).</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-002" data-kind="rule">
+<h3>VM-ISO-002 — closure bootstrap</h3>
+<ol>
+<li id="VM-ISO-002(1)" data-kind="clause">
+<p>Closure isolate spawn snapshots the entry closure, its transferable captured graph, and the byte-array argument into a versioned bootstrap envelope.</p>
+</li>
+<li id="VM-ISO-002(2)" data-kind="clause">
+<p>The graph may contain supported strings, arrays, runtime-layout objects, bigints, byte buffers and byte views.
+A buffer is copied once however many views name it, and each view in the child names the child's copy.
+The child checks each view's type, alignment and extent against its buffer before it allocates the view.</p>
+</li>
+<li id="VM-ISO-002(3)" data-kind="clause">
+<p>Aliases and cycles are preserved.</p>
+</li>
+<li id="VM-ISO-002(4)" data-kind="clause">
+<p>No source object identity crosses the boundary; hydration allocates a corresponding graph in the child's heap.
+Undefined and null cross as themselves, each with its own form in the transfer; any other reference that names no node is refused.</p>
+</li>
+<li id="VM-ISO-002(5)" data-kind="clause">
+<p>Capability slots in the graph — object fields whose class layout marks them <code>capability</code>, and elements of arrays whose element type is a capability — are not copied as bits.</p>
+</li>
+<li id="VM-ISO-002(6)" data-kind="clause">
+<p>The encoder resolves each one in the spawner's authority table and requires the <code>delegate</code> right (<code>CapabilityWidening</code> otherwise; an unresolvable value traps <code>InvalidCapability</code>).</p>
+</li>
+<li id="VM-ISO-002(7)" data-kind="clause">
+<p>Hydration mints a child-local binding without <code>receive</code> or <code>close</code> (<code>CONTRACT-DELEGATE-001</code>).</p>
+</li>
+<li id="VM-ISO-002(8)" data-kind="clause">
+<p>A mailbox binding carries its route, a world-service binding its service kind and an isolate handle the isolate it supervises (<code>VM-ISO-010(4)</code>).
+A handle's rights are drawn from <code>join</code>, <code>cancel</code> and <code>delegate</code>; an envelope whose handle carries any other right, or names no isolate, is malformed (<code>VM-ISO-005</code>).</p>
+</li>
+<li id="VM-ISO-002(9)" data-kind="clause">
+<p>The envelope format is version 3. The isolate-handle capability record is an added record kind; every earlier record keeps its meaning, so the version is unchanged.</p>
+</li>
+<li id="VM-ISO-002(10)" data-kind="clause">Bootstrap node kind <code>5</code> carries a bigint.
+Its type and element-reference fields are zero, and its count is the number of limbs.
+The payload is one sign byte, <code>0</code> for nonnegative or <code>1</code> for negative, followed by the limbs as little-endian <code>u32</code>s.
+Hydration checks the form <code>VM-VAL-008(2)</code> requires and allocates the payload in the child's heap.</li>
+<li id="VM-ISO-002(11)" data-kind="clause">A bound task or a view of it anywhere in the captured graph prevents transfer.
+Reject before creating a child binding.
+The stable integer identity cannot recreate the task in another isolate.</li>
+</ol>
+</section>
+<section id="VM-ISO-003" data-kind="rule">
+<h3>VM-ISO-003 — private bootstrap route</h3>
+<ol>
+<li id="VM-ISO-003(1)" data-kind="clause">
+<p>The supervisor creates a private child-owned bootstrap port, posts exactly one bootstrap envelope, and starts the child.</p>
+</li>
+<li id="VM-ISO-003(2)" data-kind="clause">
+<p>The private port is not exposed to Caldril code and is removed after successful hydration.</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-004" data-kind="rule">
+<h3>VM-ISO-004 — readiness barrier</h3>
+<ol>
+<li id="VM-ISO-004(1)" data-kind="clause">
+<p>The child creates no runnable entry fiber until its bootstrap envelope has been validated and hydrated.</p>
+</li>
+<li id="VM-ISO-004(2)" data-kind="clause">
+<p>The child publishes readiness once its entry closure frame is constructed and queued, before that fiber executes any instruction.</p>
+</li>
+<li id="VM-ISO-004(3)" data-kind="clause">
+<p>The spawning parent fiber holds its turn (<code>VM-FIBER-013</code>), without blocking its host thread, and resumes with the isolate's handle (<code>VM-ISO-010(2)</code>) only after readiness.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Readiness certifies successful bootstrap, hydration and construction of a runnable entry frame.
+That gives the parent a valid supervision handle without waiting for arbitrary child code to finish.
+Module initializers are guest execution with child-local state and effects, so a failure in them belongs to the child and is observed on join (<code>VM-ISO-009(2)</code>).</p>
+</section>
+<section id="VM-ISO-005" data-kind="rule">
+<h3>VM-ISO-005 — bootstrap failure</h3>
+<ol>
+<li id="VM-ISO-005(1)" data-kind="clause">
+<p>An invalid or unsupported transfer traps the spawning fiber with <code>InvalidTransfer</code>.</p>
+</li>
+<li id="VM-ISO-005(2)" data-kind="clause">
+<p>A child that fails before publishing readiness cannot become runnable and cannot be returned as a successfully spawned isolate.</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-006" data-kind="rule">
+<h3>VM-ISO-006 — join</h3>
+<ol>
+<li id="VM-ISO-006(1)" data-kind="clause">
+<p>Joining an unfinished isolate parks the joining fiber without blocking its host thread.
+Join takes a handle with the <code>join</code> right (<code>VM-ISO-010(3)</code>).</p>
+</li>
+<li id="VM-ISO-006(2)" data-kind="clause">
+<p>Normal completion copies the isolate's byte result into the joiner's heap.</p>
+</li>
+<li id="VM-ISO-006(3)" data-kind="clause">
+<p>A trapped isolate propagates its trap code, name and message to the joiner.
+Its frames and source locations go to the host (<code>CONTRACT-HOST-015</code>), not into the joiner's message.
+A program-defined code (<code>VM-TRAP-014</code>) reaches the exit as <code>ProgramCode</code> with its display name and message; no payload crosses an isolate (<code>VM-ISO-001</code>).
+The joiner hard-traps with <code>ProgramCode</code> and that name; the name is never resolved against the joiner's own codes, so the error is never catchable across an isolate.</p>
+</li>
+<li id="VM-ISO-006(4)" data-kind="clause">
+<p>An outcome operation takes the same handle and <code>join</code> right, parks under the same conditions and reads the same retained result as join, but never traps for the child's exit.
+A normal result is copied as in clause 2. For a trapped isolate it copies the catalogue trap code, the display name (a program code's published name for <code>ProgramCode</code>, the catalogue name otherwise) and the message the isolate raised, without the name or the place of the trap, into the caller's heap, as data: no stack, payload or catchability crosses.
+An invalid handle, or a failure to allocate the result, follows the caller's ordinary trap rules.
+The intrinsic <code>@isolate_outcome</code> (198) performs it.
+It takes two buffers and checks both before it waits, and again before it writes to either: a buffer of another element type or length traps <code>InvalidCallArgs</code>, and one that is not a live writable array traps <code>InvalidHandle</code>.
+Its details buffer is an <code>array&lt;string&gt;</code> of two cells, which receive a trapped isolate's display name and message.
+Its <code>array&lt;i32&gt;</code> code buffer has one cell, three or four: one cell receives the trap code (zero on a normal return); three or four also receive, in the second and third cells, the low and high words of the retained signed 64-bit units count of <code>VM-CAP-009</code>, on a normal return too.
+Four cells ask for the link of <code>CONTRACT-HOST-015(4)</code>: for a trapped isolate the VM attaches that isolate to the next <code>THROW</code> the calling fiber runs (<code>VM-TRAP-012(2)</code>), and the fourth cell receives one; on a normal return it attaches nothing, and the cell receives zero.
+The cell never receives the isolate's identifier.</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-007" data-kind="rule">
+<h3>VM-ISO-007 — cancellation and cleanup</h3>
+<ol>
+<li id="VM-ISO-007(1)" data-kind="clause">
+<p>Cancellation wakes the target scheduler and is observed cooperatively by its fibers.
+Cancellation takes a handle with the <code>cancel</code> right (<code>VM-ISO-010(3)</code>).</p>
+</li>
+<li id="VM-ISO-007(2)" data-kind="clause">
+<p>Required cleanup runs before the isolate publishes completion.
+On a fixed-share drive the context still needs credit to dispatch cleanup instructions.
+It settles ready continuations when credit is spent (HOST-STEP-002(6), HOST-STEP-003(4)).</p>
+</li>
+<li id="VM-ISO-007(3)" data-kind="clause">
+<p>A cleanup trap takes precedence over cancellation completion.</p>
+</li>
+<li id="VM-ISO-007(4)" data-kind="clause">
+<p>When cleanup succeeds, joining a cancelled isolate returns an empty byte array.</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-008" data-kind="rule">
+<h3>VM-ISO-008 — lifecycle control plane</h3>
+<ol>
+<li id="VM-ISO-008(1)" data-kind="clause">
+<p>Spawn readiness, cancellation, join observation, and exit publication are VM-owned supervision operations.
+They are not program-addressable data channels and do not grant access to another isolate's memory.</p>
+</li>
+<li id="VM-ISO-008(2)" data-kind="clause">
+<p>A program reaches join and cancellation only through an isolate handle (<code>VM-ISO-010</code>).
+The execution registry's identifier for an isolate is VM-internal: it appears in diagnostics, and it is never a value that names an isolate to an operation.</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-009" data-kind="rule">
+<h3>VM-ISO-009 — Module state is per isolate</h3>
+<ol>
+<li id="VM-ISO-009(1)" data-kind="clause">
+<p>Each isolate has its own state object for each module that carries <code>MODULE_INIT</code>.
+No isolate reads or writes another's (<code>VM-ISO-001</code>), and module state never crosses in a bootstrap envelope, a message or a join.</p>
+</li>
+<li id="VM-ISO-009(2)" data-kind="clause">
+<p>An isolate using fresh initialization starts with no published module state and runs the program's module initializers in order before its entry (<code>VM-EXEC-016(1)</code>).
+A child runs them after it publishes readiness (<code>VM-ISO-004(2)</code>).
+A trap in them is the child's trap, which its joiner receives (<code>VM-ISO-006(3)</code>).
+An effectful initializer's effects happen once in every isolate that runs.
+<code>VM-ISO-011</code> defines the prepared alternative.</p>
+</li>
+<li id="VM-ISO-009(3)" data-kind="clause">
+<p>A published state is a root for the rest of its isolate's lifetime (<code>VM-GC-007</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-ISO-011" data-kind="rule">
+<h3>VM-ISO-011 — Private initialized state from a prepared program</h3>
+<ol>
+<li id="VM-ISO-011(1)" data-kind="clause">A successful preparation probe captures immutable initialized state, including live and dead heap slots, generations and reuse order, collection counters, module state and lazy constants, and the entry fiber's continuation metadata.
+A compatible isolate starts its entry with its own deep copy.
+Each isolate owns its heap, roots, authority, budget and mutable caches.</li>
+<li id="VM-ISO-011(2)" data-kind="clause">The snapshot describes initializers that started on an empty heap.
+An isolate can install a private copy if it starts with an empty heap and its unstarted entry frame has the same GC root-scan shape as the preparation entry.
+This includes register and local counts, reference types and slot roles, and the local-memory layout scanned by the collector.
+A different shape runs the initializers fresh because it can change the work and C0 charge of collection (<code>OPCODE-006(6)</code>).
+The same drive and accounting rules apply to an eligible root or child.</li>
+<li id="VM-ISO-011(3)" data-kind="clause">A guest-spawned child always runs the initializers fresh after decoding its bootstrap and publishing readiness.
+An ordinary child whose entry arguments allocate before initialization also runs them fresh.
+The decoded closure and arguments occupy handle slots and contribute GC roots before the initializers start.
+Initialization can observe their effect on its own allocation identities, for example by hashing a reference.
+An initializer trap still belongs to the child after readiness (<code>VM-ISO-009(2)</code>).</li>
+</ol>
+</section>
+<section id="VM-ISO-010" data-kind="rule">
+<h3>VM-ISO-010 — an isolate handle is a capability</h3>
+<p>An isolate's handle is how a program holds it: the capability <code>@isolate_spawn_granted</code> returns, and the operand of join and cancellation.
+It carries provenance: it is good only in an isolate the VM issued it to.
+A copied number and a guessed number are the same bits, so an isolate named by a raw number could be joined or cancelled by any isolate.</p>
+<ol>
+<li id="VM-ISO-010(1)" data-kind="clause">
+<p>An isolate handle is a <code>Cap&lt;Supervision&gt;</code>: a binding in the executing isolate's authority table (<code>VM-CAP-002</code>), in the capability encoding (<code>VM-VAL-006</code>), whose target is one spawned isolate and whose rights are drawn from <code>join</code> (128), <code>cancel</code> (256) and <code>delegate</code> (4).
+The value is an index into that table, never the isolate's identifier, and no other value converts to one (<code>VM-PORT-001(3)</code>).</p>
+</li>
+<li id="VM-ISO-010(2)" data-kind="clause">
+<p>Spawn mints the handle in the spawner's table when the child is ready (<code>VM-ISO-004(3)</code>), with <code>join</code>, <code>cancel</code> and <code>delegate</code>, and returns it.
+A spawn whose handle the spawner's table has no room for traps <code>BudgetExhausted</code> before the child exists and before anything is charged.
+A child whose handle cannot be issued once it has started is cancelled, and the spawning fiber traps <code>BudgetExhausted</code>: an isolate nobody holds is never left running.</p>
+</li>
+<li id="VM-ISO-010(3)" data-kind="clause">
+<p>Join requires a handle with <code>join</code>, and cancellation one with <code>cancel</code>.
+The operand is resolved in the executing isolate's table at every use, including each time a parked join is replayed.
+A value that names no isolate handle there traps <code>InvalidCapability</code>: an isolate's identifier, a handle's bits carried from another isolate, a mailbox or world-service capability, and zero all do.
+A handle without the required right traps <code>InvalidCapability</code> too.
+The check comes before any lookup of the isolate, so the trap is the same whether or not an isolate with that number exists.</p>
+</li>
+<li id="VM-ISO-010(4)" data-kind="clause">
+<p>A handle reaches another isolate only by delegation (<code>CONTRACT-DELEGATE-001</code>): captured in a spawned closure's graph (<code>VM-ISO-002(5)</code> to <code>(8)</code>), or attached to a message (<code>CONTRACT-DELEGATE-002</code>).
+Delegation requires <code>delegate</code>, and mints a binding in the receiver's table with the source's rights; a handle has no right that stays with its holder, as a mailbox's <code>receive</code> and <code>close</code> do.
+The source's binding stays: a handle is copied, never moved.
+Writing a handle's bits, or an isolate's number, into bytes delegates nothing.</p>
+</li>
+<li id="VM-ISO-010(5)" data-kind="clause">
+<p>Attenuation mints a handle to the same isolate, in the same table, with a subset of the held rights (<code>VM-PORT-008</code>).
+A handle with <code>join</code> alone observes an isolate's result and can neither cancel it nor be handed on.</p>
+</li>
+<li id="VM-ISO-010(6)" data-kind="clause">
+<p>A handle lives as long as the isolate that holds it (<code>CONTRACT-DELEGATE-003(2)</code>), is not revoked when its isolate ends, and holds nothing alive: joining a finished isolate returns its retained result (<code>VM-ISO-006</code>), and a handle whose isolate the execution no longer holds traps <code>InvalidHandle</code> on use.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="92RP10759N" data-kind="section">
+<h2>Failure behavior</h2>
+<table>
+<thead>
+<tr><th>Condition</th><th>Behavior</th></tr>
+</thead>
+<tbody>
+<tr><td>closure or argument is not transferable</td><td>spawning fiber traps with <code>InvalidTransfer</code></td></tr>
+<tr><td>captured capability lacks <code>delegate</code>, or is not held by the spawner</td><td>spawning fiber traps with <code>CapabilityWidening</code> or <code>InvalidCapability</code></td></tr>
+<tr><td>spawner holds no Spawn grant</td><td>spawning fiber traps with <code>GrantMissing</code></td></tr>
+<tr><td>manifest names a grant the spawner lacks</td><td>spawning fiber traps with <code>GrantMissing</code></td></tr>
+<tr><td>manifest grant lacks <code>delegate</code> at the spawner, or asks for wider rights, budget or heap quota</td><td>spawning fiber traps with <code>CapabilityWidening</code></td></tr>
+<tr><td>manifest is malformed</td><td>spawning fiber traps with <code>InvalidCallArgs</code></td></tr>
+<tr><td>spawner's isolate budget is exhausted</td><td>spawning fiber traps with <code>BudgetExhausted</code></td></tr>
+<tr><td>the child's heap quota does not fit beside what the spawner already holds (<code>VM-CAP-008(3)</code>)</td><td>spawning fiber traps with <code>BudgetExhausted</code> before the child exists</td></tr>
+<tr><td>the child outgrows its heap quota (<code>VM-CAP-008(4)</code>)</td><td>child exits with <code>BudgetExhausted</code>; join propagates the trap</td></tr>
+<tr><td>bootstrap envelope is malformed</td><td>child exits with <code>InvalidTransfer</code>; spawning fiber receives that trap</td></tr>
+<tr><td>entry module or function identity is invalid</td><td>child exits with <code>InvalidEntry</code> or <code>InvalidFunction</code></td></tr>
+<tr><td>entry argument count does not match the entry function</td><td>child exits with <code>InvalidCallArgs</code></td></tr>
+<tr><td>host exception or allocation failure on the isolate thread</td><td>child exits with <code>InvalidIntrinsic</code></td></tr>
+<tr><td>join or cancellation operand is not an isolate handle of the executing isolate (a guessed identifier, another isolate's bits, another kind of capability, zero)</td><td>traps with <code>InvalidCapability</code></td></tr>
+<tr><td>handle lacks <code>join</code> for a join, or <code>cancel</code> for a cancellation</td><td>traps with <code>InvalidCapability</code></td></tr>
+<tr><td>captured or attached handle lacks <code>delegate</code></td><td>spawning or sending fiber traps with <code>CapabilityWidening</code></td></tr>
+<tr><td>spawner's authority table has no room for the child's handle</td><td>spawning fiber traps with <code>BudgetExhausted</code> before the child exists</td></tr>
+<tr><td>handle's isolate is no longer held by the execution</td><td>join or cancellation traps with <code>InvalidHandle</code></td></tr>
+<tr><td>child entry returns an array that is not an <code>array&lt;u8&gt;</code></td><td>child traps; join propagates the trap</td></tr>
+<tr><td>child is cancelled</td><td>cleanup completes and join returns an empty byte array unless cleanup traps</td></tr>
+</tbody>
+</table>
+</section>
+<section id="RM96Q4BZNY" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="GJZ3QFAQ8M" data-kind="table-row"><td>VM-ISO-001(1)</td><td><code>isolate_provenance_tests::a guessed isolate identifier is refused for join and for cancel</code>, <code>isolate_tests::bootstrap v3 hydrates a separate root graph with preserved self cycles</code></td><td>structural</td></tr>
+<tr id="28N3B5718E" data-kind="table-row"><td>VM-ISO-001(2)</td><td><code>isolate_tests::empty mailbox polling is immediate and delivered bytes are independent copies</code></td><td>structural</td></tr>
+<tr id="RWQBFNN2Z3" data-kind="table-row"><td>VM-ISO-001(3)</td><td><code>native_interface_tests::independent contexts reserve credit before start and return unused credit at join</code>, <code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code></td><td>structural</td></tr>
+<tr id="8NFJGNEQFM" data-kind="table-row"><td>VM-ISO-002</td><td><code>IsolateAndServiceTests.Stage6GenericIsolateSpawnAcceptsExplicitEmptyBytes</code></td><td>unattributed</td></tr>
+<tr id="EZ6X2GKBC6" data-kind="table-row"><td>VM-ISO-002(1)</td><td><code>IsolateAndServiceTests.Stage6IsolateSpawnTransfersCapturedCyclicObjectGraphs</code>, <code>resource_budget_tests::mailbox payload charges follow enqueue receive rejection and copies</code></td><td>structural</td></tr>
+<tr id="MDNXYTMW7T" data-kind="table-row"><td>VM-ISO-002(2)</td><td><code>isolate_tests::isolate bootstrap copies one backing buffer for two captured byte views</code>, <code>isolate_tests::undefined and null cross to another isolate as themselves</code>, <code>IsolateAndServiceTests.Stage6IsolateSpawnTransfersCapturedCyclicObjectGraphs</code></td><td>structural</td></tr>
+<tr id="34W4R7K3S0" data-kind="table-row"><td>VM-ISO-002(3)</td><td><code>IsolateAndServiceTests.Stage6IsolateSpawnTransfersCapturedCyclicObjectGraphs</code></td><td>structural</td></tr>
+<tr id="VN3DY00WN5" data-kind="table-row"><td>VM-ISO-002(4)</td><td><code>isolate_tests::bootstrap v3 hydrates a separate root graph with preserved self cycles</code></td><td>structural</td></tr>
+<tr id="Y9VVWPVJ0P" data-kind="table-row"><td>VM-ISO-002(5)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="TKNV4R34CD" data-kind="table-row"><td>VM-ISO-002(6)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="5WYHAP67ZS" data-kind="table-row"><td>VM-ISO-002(7)</td><td><code>IsolateAndServiceTests.CapturedMailboxCapabilityIsRemintedInTheChildAndCanDelegateBack</code></td><td>structural</td></tr>
+<tr id="6W4XVERCFD" data-kind="table-row"><td>VM-ISO-002(8)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="W81S9PV6B1" data-kind="table-row"><td>VM-ISO-002(9)</td><td><code>isolate_tests::bootstrap rejects malformed headers unsupported versions and nontransferable entry handles</code>, <code>isolate_tests::bootstrap v3 hydrates a separate root graph with preserved self cycles</code></td><td>structural</td></tr>
+<tr id="K6NENQKDBF" data-kind="table-row"><td>VM-ISO-002(10)</td><td><code>isolate_tests::bootstrap copies a bigint magnitude into its destination heap</code></td><td>structural</td></tr>
+<tr id="B5D886RR87" data-kind="table-row"><td>VM-ISO-003(1)</td><td><code>isolate_tests::child bootstrap requires exactly one valid private envelope before publishing readiness</code></td><td>structural</td></tr>
+<tr id="Y10D1X0Z9Z" data-kind="table-row"><td>VM-ISO-003(2)</td><td><code>isolate_tests::child bootstrap requires exactly one valid private envelope before publishing readiness</code></td><td>structural</td></tr>
+<tr id="E49WXY15DZ" data-kind="table-row"><td>VM-ISO-004(1)</td><td><code>isolate_tests::child bootstrap requires exactly one valid private envelope before publishing readiness</code></td><td>structural</td></tr>
+<tr id="2NPJ9MQGCS" data-kind="table-row"><td>VM-ISO-004(2)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/isolate/isolate.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="G7EJNA4Z4G" data-kind="table-row"><td>VM-ISO-004(3)</td><td><code>isolate_tests::a spawn holds the turn until its child is ready</code>, <code>isolate_tests::nested bytecode isolate spawns and joins stay inside their execution registry</code>, <code>isolate_tests::the spawning parent pays for the child frame before the child starts</code></td><td>structural</td></tr>
+<tr id="RW3B52JMGY" data-kind="table-row"><td>VM-ISO-005(1)</td><td><code>isolate_tests::bootstrap decoding bounds node and slot counts by the message before staging</code>, <code>isolate_tests::bootstrap encoding reserves reference staging before building it</code>, <code>isolate_tests::bootstrap encoding streams scalar arrays without per-element staging</code>, <code>isolate_tests::bootstrap rejects malformed headers unsupported versions and nontransferable entry handles</code>, <code>isolate_tests::undefined and null cross to another isolate as themselves</code></td><td>structural</td></tr>
+<tr id="VRE1VS63M4" data-kind="table-row"><td>VM-ISO-005(2)</td><td><code>isolate_tests::child bootstrap requires exactly one valid private envelope before publishing readiness</code></td><td>structural</td></tr>
+<tr id="SZM1X4TA70" data-kind="table-row"><td>VM-ISO-006(1)</td><td><code>isolate_provenance_tests::a handle is accepted in the isolate that holds it and its bits name nothing elsewhere</code>, <code>IsolateAndServiceTests.Stage6GenericIsolateJoinParksWhileAnotherFiberRuns</code>, <code>IsolateAndServiceTests.Stage6IsolateCompletionWakesANonSpawningJoiner</code>, <code>IsolateAndServiceTests.Stage6NestedIsolateJoinWakesItsOwningScheduler</code></td><td>structural</td></tr>
+<tr id="B7T9E4TXHF" data-kind="table-row"><td>VM-ISO-006(2)</td><td><code>isolate_provenance_tests::a handle is accepted in the isolate that holds it and its bits name nothing elsewhere</code>, <code>isolate_provenance_tests::a handle outlives its isolate's run and holds nothing alive</code>, <code>IsolateAndServiceTests.Stage6GenericIsolateJoinParksWhileAnotherFiberRuns</code>, <code>IsolateAndServiceTests.Stage6IsolateCompletionWakesANonSpawningJoiner</code>, <code>IsolateAndServiceTests.Stage6NestedIsolateJoinWakesItsOwningScheduler</code></td><td>structural</td></tr>
+<tr id="SEFY30HDSM" data-kind="table-row"><td>VM-ISO-006(3)</td><td><code>error_code_isolate_tests::a child faulting with a program code makes the parent's join hard-trap with ProgramCode</code>, <code>error_code_isolate_tests::an isolate's program-code fault keeps its display name and no payload</code>, <code>isolate_tests::P34 error_propagation - make join trap message</code></td><td>structural</td></tr>
+<tr id="2E6FNF8GRY" data-kind="table-row"><td>VM-ISO-006(4)</td><td><code>error_code_isolate_tests::an outcome links a trapped child to the caller's next throw only when asked</code>, <code>IsolateTests.AnUncaughtFailureHasTheChildsMessageAndTheChildsOwnRecord</code>, <code>SteppedDriveTests.AChildAllowanceLeavesEnoughSharedCreditForTheSupervisorAndItsSibling</code></td><td>structural</td></tr>
+<tr id="4BGQ1R6HV4" data-kind="table-row"><td>VM-ISO-007(1)</td><td><code>isolate_provenance_tests::join needs the join right and cancel the cancel right</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationInterruptsABusyLoop</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationOverridesFinishedMainWhileFiberRemains</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationRunsCleanupBeforeJoinCompletes</code></td><td>structural</td></tr>
+<tr id="K7236QE6GA" data-kind="table-row"><td>VM-ISO-007(2)</td><td><code>IsolateAndServiceTests.Stage6IsolateCancellationFinishesSiblingCleanupBeforeReportingTrap</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationInterruptsABusyLoop</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationResumesATimerInsideActiveCleanup</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationRunsCleanupBeforeJoinCompletes</code></td><td>structural</td></tr>
+<tr id="NBS80MNKZ4" data-kind="table-row"><td>VM-ISO-007(3)</td><td><code>ForeignFaultCleanupTests.IsolateCancellationRunsCleanup</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationFinishesSiblingCleanupBeforeReportingTrap</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationPreservesCleanupTrap</code></td><td>structural</td></tr>
+<tr id="7RZ02F1TP3" data-kind="table-row"><td>VM-ISO-007(4)</td><td><code>IsolateAndServiceTests.Stage6IsolateCancellationInterruptsABusyLoop</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationOverridesFinishedMainWhileFiberRemains</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationResumesATimerInsideActiveCleanup</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationRunsCleanupBeforeJoinCompletes</code></td><td>structural</td></tr>
+<tr id="E7MQ3G0R0M" data-kind="table-row"><td>VM-ISO-008</td><td><code>isolate_tests::nested bytecode isolate spawns and joins stay inside their execution registry</code></td><td>unattributed</td></tr>
+<tr id="RZTXWRFEE0" data-kind="table-row"><td>VM-ISO-008(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CQP7Q7N2TR" data-kind="table-row"><td>VM-ISO-008(2)</td><td><code>isolate_provenance_tests::a guessed isolate identifier is refused for join and for cancel</code></td><td>structural</td></tr>
+<tr id="AJEH61E81G" data-kind="table-row"><td>VM-ISO-009(1)</td><td><code>module_initialization_tests::every isolate runs the initializers for a state of its own</code></td><td>structural</td></tr>
+<tr id="ASEZ38N4VV" data-kind="table-row"><td>VM-ISO-009(2)</td><td><code>module_initialization_tests::every isolate runs the initializers for a state of its own</code>, <code>PreparedProgramTests.GuestSpawnPreservesBootstrapRootsThroughFreshInitialization</code></td><td>structural</td></tr>
+<tr id="A715CN44GD" data-kind="table-row"><td>VM-ISO-009(3)</td><td><code>module_initialization_tests::a published state is a root for the isolate's lifetime</code></td><td>structural</td></tr>
+<tr id="R2F3A8C3HN" data-kind="table-row"><td>VM-ISO-011(1)</td><td><code>PreparedProgramTests.ConcurrentMachinesAndALaterMachineGetPrivateInitializedObjects</code></td><td>structural</td></tr>
+<tr id="81659CMHEA" data-kind="table-row"><td>VM-ISO-011(2)</td><td><code>module_initialization_tests::a different empty-heap child entry shape keeps the fresh step boundary</code></td><td>structural</td></tr>
+<tr id="Z9MYQS9PNM" data-kind="table-row"><td>VM-ISO-011(3)</td><td><code>PreparedProgramTests.GuestSpawnPreservesBootstrapRootsThroughFreshInitialization</code></td><td>structural</td></tr>
+<tr id="B3XJPDKB2Y" data-kind="table-row"><td>VM-ISO-010(1)</td><td><code>isolate_provenance_tests::a guessed isolate identifier is refused for join and for cancel</code>, <code>isolate_provenance_tests::a handle is accepted in the isolate that holds it and its bits name nothing elsewhere</code>, <code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code></td><td>structural</td></tr>
+<tr id="D5E35DDQ63" data-kind="table-row"><td>VM-ISO-010(2)</td><td><code>isolate_tests::a spawn whose handle the spawner's table cannot hold is refused before the child exists</code>, <code>IsolateHandleProvenanceTests.AHandleIsAcceptedWhereItWasSpawnedCapturedOrAttached</code></td><td>structural</td></tr>
+<tr id="82S491WXJT" data-kind="table-row"><td>VM-ISO-010(3)</td><td><code>isolate_provenance_tests::a capability of another kind is not an isolate handle</code>, <code>isolate_provenance_tests::a guessed isolate identifier is refused for join and for cancel</code>, <code>isolate_provenance_tests::a handle is accepted in the isolate that holds it and its bits name nothing elsewhere</code>, <code>isolate_provenance_tests::join needs the join right and cancel the cancel right</code>, <code>IsolateAndServiceTests.Stage6IsolateCancellationRejectsUnknownHandle</code>, <code>IsolateHandleProvenanceTests.AMisusedHandleTrapsWithANamedCode</code>, <code>IsolateHandleProvenanceTests.AnObserverCannotCancel</code></td><td>structural</td></tr>
+<tr id="SEE3VEKY4F" data-kind="table-row"><td>VM-ISO-010(4)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>IsolateAndServiceTests.CapturedMailboxCapabilityIsRemintedInTheChildAndCanDelegateBack</code>, <code>IsolateAndServiceTests.Stage6IsolateCompletionWakesANonSpawningJoiner</code>, <code>IsolateAndServiceTests.Stage6IsolatePortsRouteOnlyThroughTheirOwningSchedulers</code>, <code>IsolateHandleProvenanceTests.AHandleIsAcceptedWhereItWasSpawnedCapturedOrAttached</code>, <code>IsolateHandleProvenanceTests.AHandleWithoutDelegateCannotBeCaptured</code>, <code>IsolateHandleProvenanceTests.AMisusedHandleTrapsWithANamedCode</code></td><td>structural</td></tr>
+<tr id="SB84FBDF9E" data-kind="table-row"><td>VM-ISO-010(5)</td><td><code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code>, <code>IsolateHandleProvenanceTests.AHandleIsAcceptedWhereItWasSpawnedCapturedOrAttached</code>, <code>IsolateHandleProvenanceTests.AMisusedHandleTrapsWithANamedCode</code>, <code>IsolateHandleProvenanceTests.AnObserverCannotCancel</code></td><td>structural</td></tr>
+<tr id="W2BQHTZ983" data-kind="table-row"><td>VM-ISO-010(6)</td><td><code>isolate_provenance_tests::a handle outlives its isolate's run and holds nothing alive</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

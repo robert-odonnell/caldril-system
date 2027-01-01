@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>VM conformance</title>
+<article id="VM-CONFORMANCE" data-kind="specification">
+<h1>VM conformance</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>VM conformance</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies native VM conformance checks for module loading, bytecode verification, execution, scheduling, memory, and debugging.
+These checks exercise the VM independently of the source compiler.</p>
+<p>Tests provide evidence of conformance; they do not define semantics independently of the owning chapters.
+Isolate behavior is governed by VM-ISOLATES, and shared RMOD requirements by CONTRACT-DISCIPLINE and CONTRACT-RMOD.</p>
+<section id="3M0JDVDV2T" data-kind="section">
+<h2>Model</h2>
+<p>The native conformance surface is a small pipeline of independently-checked stages, each with its own rejection/acceptance behavior:</p>
+<pre><code data-lang="mermaid">flowchart LR
+    A["CTest harness\nnative-runtime / runtime-smoke / caldril-run-usage"] --&gt; B["Module load\nRMOD envelope + loader rollback"]
+    B --&gt; C["Static verification\nverifyFunction"]
+    C --&gt; D["Execution\ntraps, wrap arithmetic,\nexception unwind"]
+    D --&gt; E["Scheduling\nfiber park / cancel"]
+    D --&gt; F["Memory\nGC"]</code></pre>
+<p>Loading, verification, and execution are staged gates over one function/module; scheduling and memory are cross-cutting invariants that hold throughout a running program's lifetime rather than at a single gate.</p>
+<p>The native conformance surface is one doctest binary, <code>rill_vm_native_tests</code>, built from every <code>tests/native/*_tests.cpp</code> source plus shared bytecode-builder support, registered as a single CTest test <code>native-runtime</code>.
+Four further, independent CTest tests exercise conformance outside that process: <code>runtime-smoke</code> drives a hand-assembled bytecode program (no module loader involved) through the public <code>exec()</code> API, asserting a non-trapped result and a <code>VmHost.trace</code> callback firing on each instruction boundary; <code>host-services</code> runs the command-line hosts' console, file-system, and file-worker tests (<code>rill_host_tests</code>); <code>host-abi-conformance</code> runs the C Host ABI client without a program (<code>CONTRACT-HOST-ABI</code>); and <code>caldril-run-usage</code> runs the <code>caldril-run</code> tool with no arguments, registered <code>WILL_FAIL</code> because conformance requires that invocation to be rejected (<code>VM-CONF-001</code>).</p>
+</section>
+<section id="83DM2XFH0H" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-CONF-001" data-kind="rule">
+<h3>VM-CONF-001 — the runner rejects an invocation naming no module</h3>
+<p><code>caldril-run</code> refuses to run when no module argument is given: it fails the invocation and exits non-zero without loading, verifying, or executing anything.</p>
+</section>
+<section id="VM-CONF-002" data-kind="rule">
+<h3>VM-CONF-002 — malformed RMOD envelope rejection</h3>
+<p>A conforming loader rejects a version other than 10 ('unsupported module version') and flags other than <code>0x0003</code>, little-endian structured format ('unsupported module flags').
+The loader rejects an unrecognized section kind, invalid section-directory bounds or count, and each missing core section (STRINGS, MODULE_REFERENCES, TYPES, RUNTIME, FUNCTIONS) with a diagnostic identifying the failure.</p>
+</section>
+<section id="VM-CONF-003" data-kind="rule">
+<h3>VM-CONF-003 — rollback on structural load failure</h3>
+<ol>
+<li id="VM-CONF-003(1)" data-kind="clause">
+<p>A structural loading failure during module stamping — such as invalid Class interface-dispatch metadata, invalid Interface type metadata, an invalid generic-closure template, an invalid foreign-call provider, or a failure while appending template-instantiated functions — rolls back the partially-stamped state from that load via an internal snapshot-and-restore, rather than leaving the program half-linked.</p>
+</li>
+<li id="VM-CONF-003(2)" data-kind="clause">
+<p>Concretely, a failing Class interface-dispatch stamp leaves runtime type tables allocated but every affected interface/class entry marked invalid, clears class vtables/itables, zeroes instantiation-type runtime ids, and empties the module's function list (which that failing stamp would otherwise have populated in full).</p>
+</li>
+<li id="VM-CONF-003(3)" data-kind="clause">
+<p>A failure while appending template-instantiated functions instead leaves the module's pre-existing functions untouched and discards only the functions the failing stamp would have appended — the function list is not forced to empty in this case.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CONF-005" data-kind="rule">
+<h3>VM-CONF-005 — static bytecode verification</h3>
+<ol>
+<li id="VM-CONF-005(1)" data-kind="clause">
+<p>Static verification (<code>verifyFunction</code>) is a required pre-execution pass over every function, rejecting malformed register, branch-target, string-constant, and call-target operands; type-id register misuse in i32 operations; capability registers in integer operations, equality, or moves from non-capability slots; malformed <code>call_iface_window</code>/<code>call_virt_window</code> structural constraints (a non-empty window inside the caller frame, flags 0 or 1, and a resolved site for flag 1 identifying the raw receiver interface or the generic virtual target); and malformed fiber-intrinsic call windows.</p>
+</li>
+<li id="VM-CONF-005(2)" data-kind="clause">
+<p>Evidence for every rejection check must include a matching acceptance case demonstrating the valid form is not also rejected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CONF-006" data-kind="rule">
+<h3>VM-CONF-006 — execution trap and unwind determinism</h3>
+<ol>
+<li id="VM-CONF-006(1)" data-kind="clause">
+<p>Verified i32 addition and left shift wrap silently in two's-complement with no trap, and an arithmetic right shift extends the sign.
+Shift counts use their low five bits.</p>
+</li>
+<li id="VM-CONF-006(2)" data-kind="clause">
+<p><code>I32_SHR_U</code> interprets the same word as an unsigned integer: it shifts in zeros and uses the low five bits of its count.</p>
+</li>
+<li id="VM-CONF-006(3)" data-kind="clause">
+<p><code>f64</code> arithmetic follows IEEE 754 without trapping and stores every NaN result as the quiet NaN (<code>0x7FF8000000000000</code>); its comparisons treat NaN as unordered.</p>
+</li>
+<li id="VM-CONF-006(4)" data-kind="clause">
+<p><code>F64_TO_I32</code> truncates toward zero, saturates at the target's bounds, and maps NaN to <code>0</code>.
+<code>F64_TO_I32_WRAP</code> truncates finite values and takes the low 32 bits, mapping either infinity and NaN to zero.
+<code>U32_TO_F64</code> converts the unsigned magnitude to binary64, and <code>I64_TO_F64</code> rounds to nearest, ties-to-even.
+<code>u8_wrap</code> keeps the low 8 bits.</p>
+</li>
+<li id="VM-CONF-006(5)" data-kind="clause">
+<p>Exception unwinding examines protected regions from innermost to outermost.
+Within a region, a matching catch takes control.
+When the search leaves a region with a finally handler, it runs that handler before continuing the search in the next enclosing region (<code>VM-TRAP-006</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-CONF-007" data-kind="rule">
+<h3>VM-CONF-007 — scheduling parks without blocking</h3>
+<ol>
+<li id="VM-CONF-007(1)" data-kind="clause">
+<p>Fibers park on scheduler-mediated resources — timers, console reads, async task join — without blocking their host thread, and a held request (<code>VM-FIBER-013</code>) waits on the same signal; a <code>SchedulerSignal</code> wake coalesces notifications and wakes only its owning runtime's poll, never another runtime's.</p>
+</li>
+<li id="VM-CONF-007(2)" data-kind="clause">
+<p>Cancelling a parked fiber deterministically releases its pending resource (timer or filesystem request) conformance evidence must record zero busy-poll iterations during the park/cancel window.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CONF-008" data-kind="rule">
+<h3>VM-CONF-008 — a published object outlives the task that made it</h3>
+<ol>
+<li id="VM-CONF-008(1)" data-kind="clause">
+<p>An object that a task writes into an object another task holds stays valid after the task's fiber ends, and it is the object the task made, not a copy.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CONF-009" data-kind="rule">
+<h3>VM-CONF-009 — GC reclaims unreachable cycles</h3>
+<p>The mark-and-sweep <code>GcMemoryManager</code> reclaims heap-allocated reference cycles that have no external roots: two objects that reference only each other are fully collected, with zero live objects remaining after <code>collect()</code>, rather than leaked because of the cycle.</p>
+</section>
+</section>
+<section id="A2CTPFCKEY" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="T0M955KWKR" data-kind="table-row"><td>VM-CONF-001</td><td><code>RunnerTests.RunToolRejectsAnInvocationWithoutAModule</code></td><td>structural</td></tr>
+<tr id="8ZJV7FNEPN" data-kind="table-row"><td>VM-CONF-002</td><td><code>module_format_tests::Module format - rejects every non-v7 envelope</code>, <code>module_format_tests::Module format - rejects invalid directory bounds and section count</code>, <code>module_format_tests::Module format - rejects unknown section kind</code>, <code>module_format_tests::Module format - rejects unsupported flags</code>, <code>module_format_tests::Module format - requires the core sections</code></td><td>structural</td></tr>
+<tr id="QQ4P7FT8VZ" data-kind="table-row"><td>VM-CONF-003(1)</td><td><code>module_loader_tests::Module loader - failed generic closure stamping rolls back state</code>, <code>module_loader_tests::Module loader - failed Interface type stamping rolls back provisional slots</code>, <code>module_loader_tests::Module loader - missing foreign callable providers fail cleanly</code></td><td>structural</td></tr>
+<tr id="KCXM3103V3" data-kind="table-row"><td>VM-CONF-003(2)</td><td><code>module_loader_tests::Module loader - failed Class stamping rolls back type and callable state</code></td><td>structural</td></tr>
+<tr id="5AK6GW5NAB" data-kind="table-row"><td>VM-CONF-003(3)</td><td><code>generics_completeness_tests::a virtual generic call is refused at load where a class's generic slot is missing or wrong</code>, <code>module_loader_tests::Module loader - failed foreign call stamping rolls back imports</code>, <code>module_loader_tests::Module loader - failed stamping rolls back appended functions</code></td><td>structural</td></tr>
+<tr id="3SD8PPVG9S" data-kind="table-row"><td>VM-CONF-005(1)</td><td><code>vm_verifier_tests::VM verifier accepts call_virt flags 1 only with a resolved generic virtual site</code>, <code>vm_verifier_tests::VM verifier rejects a call_iface window outside the caller frame</code>, <code>vm_verifier_tests::VM verifier rejects a call_virt window outside the caller frame</code>, <code>vm_verifier_tests::VM verifier rejects call_iface with reserved flags</code>, <code>vm_verifier_tests::VM verifier rejects call_iface with zero argCount</code>, <code>vm_verifier_tests::VM verifier rejects call_virt with reserved flags</code>, <code>vm_verifier_tests::VM verifier rejects call_virt with zero argCount</code>, <code>vm_verifier_tests::VM verifier rejects invalid branch target</code>, <code>vm_verifier_tests::VM verifier rejects invalid call target</code>, <code>vm_verifier_tests::VM verifier rejects invalid reg</code>, <code>vm_verifier_tests::VM verifier rejects invalid string constant id</code>, <code>vm_verifier_tests::VM verifier rejects malformed fiber intrinsic call windows</code>, <code>vm_verifier_tests::VM verifier rejects typeid reg used in i32 op</code></td><td>structural</td></tr>
+<tr id="SVTXQDSXB5" data-kind="table-row"><td>VM-CONF-005(2)</td><td><code>error_code_format_tests::THROW operands are verified when the module loads</code>, <code>ErrorCodeTests.TheVerifierRefusesAThrowThatNamesNoCode</code>, <code>ModuleVerifierTests.AnOrdinaryModuleMayCallEachIntrinsicAndItsDeclaredRegistersAreChecked</code>, <code>open_intrinsics_tests::an ordinary module may call each intrinsic and every declared register is checked</code></td><td>structural</td></tr>
+<tr id="KSR1MKVT25" data-kind="table-row"><td>VM-CONF-006(1)</td><td><code>RmodV6ExecutionTests.I32ArithmeticWrapsWithTwoComplementSemantics</code>, <code>vm_exec_tests::vm_exec i32 add wraps without signed overflow</code>, <code>vm_exec_tests::vm_exec i32 shift left wraps and masks the count</code>, <code>vm_exec_tests::vm_exec i32 shift right is explicitly sign extending and masks the count</code></td><td>executable</td></tr>
+<tr id="F50EEPENEK" data-kind="table-row"><td>VM-CONF-006(2)</td><td><code>unsigned_numeric_tests::an unsigned shift fills with zeros and masks its count</code></td><td>structural</td></tr>
+<tr id="5NFVVKFPN0" data-kind="table-row"><td>VM-CONF-006(3)</td><td><code>vm_exec_tests::vm_exec f64 arithmetic canonicalizes NaN and conversions saturate</code></td><td>executable</td></tr>
+<tr id="3MBAJYDJ21" data-kind="table-row"><td>VM-CONF-006(4)</td><td><code>ParametersAndOperatorsTests.UnsignedShiftLowersToWrappingConversionAndLogicalShift</code>, <code>unsigned_numeric_tests::wrapping and unsigned numeric conversions preserve their boundary semantics</code>, <code>vm_exec_tests::vm_exec f64 arithmetic canonicalizes NaN and conversions saturate</code>, <code>vm_exec_tests::vm_exec narrowing to a byte keeps the low eight bits</code></td><td>structural and executable</td></tr>
+<tr id="E799E84EAH" data-kind="table-row"><td>VM-CONF-006(5)</td><td><code>vm_exec_tests::vm_exec unwinds equal-range handlers in stable inner-to-outer order</code></td><td>structural</td></tr>
+<tr id="37F72NTD9P" data-kind="table-row"><td>VM-CONF-007(1)</td><td><code>scheduler_tests::A waiting request parks its fiber while another fiber runs</code>, <code>scheduler_tests::Scheduler signals wake only their own waiter</code></td><td>structural</td></tr>
+<tr id="1T2Z5JK0YF" data-kind="table-row"><td>VM-CONF-007(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="E6EKT55EH6" data-kind="table-row"><td>VM-CONF-008</td><td><code>scheduler_tests::an object a task publishes outlives the task's fiber</code></td><td>structural</td></tr>
+<tr id="89W53T64ET" data-kind="table-row"><td>VM-CONF-009</td><td><code>vm_gc_tests::P11 gc collects cycles without roots</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

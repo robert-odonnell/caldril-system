@@ -1,0 +1,2 @@
+using Std.NodePath;
+fn main() -> i32 { let n = dirname("a/b"); return 0; }

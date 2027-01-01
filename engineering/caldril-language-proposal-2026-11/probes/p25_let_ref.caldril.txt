@@ -1,0 +1,1 @@
+fn main() -> i32 { let mut a = 1; let ref mut r = a; r = 2; return a; }

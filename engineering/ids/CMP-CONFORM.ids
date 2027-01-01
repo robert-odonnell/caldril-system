@@ -1,0 +1,7 @@
+# CMP-CONFORM ids: see README.html. Pending lines are numbered at merge, in file order.
+# width 3
+010 01M8MMHSXYZ3W0CB3D2VFZPS21 back-half-differential
+011 01M8MN5QCDSF6PQK4AVKR84Y5Q contract-projection-and-byte-guards
+012 01M8MPD57Q4PNRWBFWFG2BQ33C differential-recording-and-replay
+013 01M8N1NB3CF5WZ84CXSJRW71G9 coverage-census
+014 01M8N0NPECC2Z8DBK7AS45FD2C world-u

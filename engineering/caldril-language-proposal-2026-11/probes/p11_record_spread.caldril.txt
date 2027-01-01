@@ -1,0 +1,2 @@
+record Point(x: f64, y: f64);
+fn main() -> i32 { let p: Point = { x = 1.0, y = 2.0 }; let q = { ...p, y = 9.0 }; return q.y as i32; }

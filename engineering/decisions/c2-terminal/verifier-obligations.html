@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Verification obligations at cutover</title>
+<article id="RQG0DG1DTE" data-kind="log">
+<h1>Verification obligations at cutover</h1>
+<section id="RAZ6HZW4AJ" data-kind="section">
+<h3>CMP-IR-009 — What MIR verification becomes</h3>
+<ol>
+<li id="GTGF4B5B6X" data-kind="clause">
+<p>The IR verifier succeeds MIR verification (<code>CMP-MIR-VERIFY</code>).
+Each <code>CMP-MIR-VERIFY</code> clause and each of the 21 MIR verification codes is carried forward by a rule of this chapter, or by the step of the C2 plan that first needs it, or does not apply to a structured IR, as the two tables below give.</p>
+</li>
+<li id="ESR458EYJD" data-kind="clause">
+<p>A step that lands a rule these tables assign to it writes the rule in its own section and updates its rows here.
+The safety backstops among them are named rules of their steps: read-only record fields (F4); address-backed layouts and their GC reference offsets equal to the frontend's facts (F2); and an array allocation's element-reference flag equal to the element's traced-ness (F1).</p>
+</li>
+</ol>
+<table>
+<thead>
+<tr><th><code>CMP-MIR-VERIFY</code> clause</th><th>Successor</th></tr>
+</thead>
+<tbody>
+<tr><td>001(1) total, non-mutating, budgeted</td><td><code>CMP-IR-002(2)</code></td></tr>
+<tr><td>001(2) a structured error per violation</td><td><code>CMP-IR-002(2)</code>: the rule, its clause and the function. A structured IR has no block or statement index.</td></tr>
+<tr><td>001(3) the first error alone</td><td><code>CMP-IR-002(2)</code>, with an error budget of 1</td></tr>
+<tr><td>002(1) verified before emission</td><td><code>CMP-IR-002(1)</code></td></tr>
+<tr><td>002(2) the module's and the nested Prelude's MIR</td><td><code>CMP-IR-002(1)</code>: every program the backend emits, the Prelude's included once S2 emits it through the backend</td></tr>
+<tr><td>002(3) no configuration disables it</td><td><code>CMP-IR-002(1)</code></td></tr>
+<tr><td>002(4) a MIR stop target returns before the gate</td><td>The <code>ir</code> dump stage (decision 15) renders the program (<code>CMP-IR-016</code>) and emits nothing. It replaces the <code>mir</code> stage with the public-surface change of G2; until then the MIR stop target stands</td></tr>
+<tr><td>003(1) a compiler defect, never a diagnostic</td><td><code>CMP-IR-002(3)</code></td></tr>
+<tr><td>003(2) caldril-compile's internal-error exit code</td><td><code>CMP-IR-002(3)</code>: caldril-compile's boundary handles the same exception</td></tr>
+<tr><td>004(1) whole-program invariants</td><td><code>CMP-IR-004(1)</code>, <code>(3)</code>. An import agrees with its contract through the emitter's signature check and the module verifier. Functions and templates are disjoint by construction, in two arrays.</td></tr>
+<tr><td>004(2) closure bindings</td><td><code>CMP-IR-005(3)</code>, <code>CMP-IR-004(1)</code>; that a closure body's signature begins with its environment is F6's</td></tr>
+<tr><td>005(1), 005(2) a staged, fail-fast pipeline</td><td>Not applicable: the verifier is one walk, and each check guards its own indices, so a later check never assumes that an earlier one held</td></tr>
+<tr><td>006(1) block layout and parameter locals</td><td>Block layout does not apply to a structured IR. Parameter locals: <code>CMP-IR-004(2)</code></td></tr>
+<tr><td>006(2) address-backed layout metadata against the facts</td><td><code>CMP-IR-025</code>: a struct's layout against its field types, and each memory-range local's range and reference offsets from it</td></tr>
+<tr><td>007(1) branch targets</td><td><code>CMP-IR-007(1)</code>, <code>(2)</code>: structured jumps name enclosing statements</td></tr>
+<tr><td>007(2) exception regions and catch codes</td><td><code>CMP-IR-008(1)</code>, <code>(5)</code>; catches per code: <code>CMP-IR-027(1)</code>, <code>(2)</code></td></tr>
+<tr><td>007(3) <code>EnterFinally</code>, <code>EndFinally</code>, <code>Rethrow</code>, no return from a finally</td><td><code>CMP-IR-007(4)</code>, <code>CMP-IR-008(4)</code>, <code>CMP-IR-027(3)</code>. The IR has no <code>EnterFinally</code> or <code>EndFinally</code>: the emitter writes a finally body once per exit, and brackets a <code>Handler</code> finally's copies with them (<code>CMP-IR-027(4)</code>).</td></tr>
+<tr><td>008(1) read-only record fields; copies of address-backed values</td><td><code>CMP-IR-028(2)</code> for the program's records; not yet for a linked module's record, which is built in two steps (<code>CMP-IR-028(5)</code>); <code>CMP-IR-024(3)</code>, <code>(4)</code></td></tr>
+<tr><td>008(2) no poison, no error-recovery type, bounded type depth</td><td>Not applicable: the IR has no poison operand or error-recovery type, because a frontend lowers only checked programs. IR types nest only through array elements and task results.</td></tr>
+<tr><td>009(1), 009(2) definite assignment</td><td><code>CMP-IR-006(1)</code></td></tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr><th>MIR verification code</th><th>Successor</th></tr>
+</thead>
+<tbody>
+<tr><td><code>InvalidProgram</code>, <code>InvalidArenaItem</code>, <code>InvalidId</code>, <code>InvalidCrossReference</code></td><td><code>CMP-IR-004(1)</code></td></tr>
+<tr><td><code>UninitializedCollection</code></td><td>Not checked: an uninitialized collection of the IR fails the verifier's walk itself, which is the same compiler defect</td></tr>
+<tr><td><code>InvalidEntryBlock</code>, <code>InvalidLayoutOrder</code></td><td>Not applicable: no blocks</td></tr>
+<tr><td><code>InvalidParameterLocal</code></td><td><code>CMP-IR-004(2)</code></td></tr>
+<tr><td><code>InvalidType</code></td><td><code>CMP-IR-004(3)</code>, <code>CMP-IR-003(2)</code></td></tr>
+<tr><td><code>PoisonOperand</code></td><td>Not applicable: no poison</td></tr>
+<tr><td><code>InvalidControlFlowTarget</code></td><td><code>CMP-IR-007(1)</code>, <code>(2)</code></td></tr>
+<tr><td><code>InvalidExceptionRegion</code></td><td><code>CMP-IR-008(1)</code>; <code>CMP-IR-027(1)</code>, <code>(2)</code> and <code>CMP-IR-026(1)</code>, <code>(2)</code> for codes</td></tr>
+<tr><td><code>InvalidFinallyTerminator</code></td><td><code>CMP-IR-007(4)</code></td></tr>
+<tr><td><code>InvalidPlace</code></td><td><code>CMP-IR-004(2)</code> for locals; <code>CMP-IR-021(3)</code> for places, <code>CMP-IR-023</code> for addresses (F2)</td></tr>
+<tr><td><code>TypeMismatch</code>, <code>InvalidReturn</code></td><td><code>CMP-IR-005(2)</code></td></tr>
+<tr><td><code>InvalidOperator</code></td><td><code>CMP-IR-003(3)</code>, <code>CMP-IR-005(1)</code></td></tr>
+<tr><td><code>InvalidBranchCondition</code></td><td><code>CMP-IR-005(1)</code></td></tr>
+<tr><td><code>InvalidCall</code></td><td><code>CMP-IR-005(3)</code>, <code>CMP-IR-004(1)</code></td></tr>
+<tr><td><code>InvalidIntrinsic</code></td><td><code>@array_new</code>'s element-reference flag: <code>CMP-IR-019</code> (F1). Per-intrinsic operand typing against the Prelude's contract is not yet carried forward (an F1 open item); then each step for its operand kinds: F3's trap intrinsics take a string or an <code>I32</code> and are ordinary intrinsic calls, and the payload of <code>@trap_set_payload</code> and <code>@trap_payload</code> is an object (F5's carrier); F5 witnesses, F9 promotion and constants, F10 fibers, F11 capabilities</td></tr>
+<tr><td><code>UseBeforeDefinition</code></td><td><code>CMP-IR-006(1)</code></td></tr>
+</tbody>
+</table>
+</section>
+</article>

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "stampDirectory": ".scratch/dev/stamps",
+  "description": "The steps of rl run dev.build. A step is skipped when the SHA-256 of everything listed under its inputs, the output of its tokens and the stamps of the steps it needs, and of everything listed under its outputs, equal what its stamp recorded after its last run (scripts/dev/stamp.mjs). An input that is not listed here is not hashed, so a change to it rebuilds nothing: list it. A directory input means the files Git tracks or does not ignore under it.",
+  "steps": {
+    "vm": {
+      "description": "The VM's Debug build with every target, as rl run vm.build builds it: caldril-disassemble, caldril-run, caldril-trace, caldril-debug and libcaldril_host.so; and the Release tools that the compiler's tests run (vm.build --config release --tools).",
+      "inputs": [
+        "components/caldril-vm",
+        "scripts/vm/build.sh",
+        "scripts/dev/build.sh",
+        "scripts/lib/common.sh"
+      ],
+      "tokens": [["g++-15", "-dumpfullversion"], ["cmake", "--version"], ["ninja", "--version"], ["uname", "-sm"], "=Debug"],
+      "outputs": ["components/caldril-vm/out/build/linux-gcc/Debug", "components/caldril-vm/out/build/linux-gcc/Release/caldril-run", "bin/caldril-disassemble", "bin/caldril-run", "bin/caldril-trace", "bin/caldril-debug", "bin/libcaldril_host.so"]
+    },
+    "compiler": {
+      "description": "A Debug build of caldril-compile, caldril-index and the test projects scripts/verify/fast.json runs, and of the upgrade checker with its tests, so that it keeps compiling; with caldril-compile and caldril-index copied into bin/ beside their assemblies.",
+      "projects": [
+        "components/caldril-compiler/src/csharp/tools/caldril-compile/caldril-compile.csproj",
+        "components/caldril-compiler/src/csharp/tools/caldril-index/caldril-index.csproj",
+        "components/caldril-compiler/tests/Caldril.Compiler.Tests/Caldril.Compiler.Tests.csproj",
+        "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Caldril.TypeScript.Frontend.Tests.csproj",
+        "components/caldril-compiler/tests/Caldril.Backend.Tests/Caldril.Backend.Tests.csproj",
+        "components/caldril-compiler/tests/Caldril.Rmod.FragmentTests/Caldril.Rmod.FragmentTests.csproj",
+        "components/caldril-compiler/eng/upgrade-check/tests/UpgradeCheck.Tests.csproj"
+      ],
+      "inputs": ["components/caldril-compiler", "components/caldril-rdpg", "components/caldril-contracts", "components/caldril-vm/tests/portable/fixtures/regex-vectors.inc", "components/caldril-vm/hosting/dotnet/Caldril.Hosting", "components/caldril-vm/hosting/dotnet/README.md", "components/caldril-vm/hosting/dotnet/Directory.Build.props", "components/caldril-vm/hosting/dotnet/Directory.Packages.props", "scripts/dev/build.sh", "scripts/dev/steps.json", "scripts/lib/common.sh"],
+      "tokens": [["dotnet", "--version"], ["uname", "-sm"], "=Debug"],
+      "outputs": [
+        "bin/.dev/compiler.manifest",
+        "components/caldril-compiler/src/csharp/tools/caldril-compile/bin/Debug",
+        "components/caldril-compiler/src/csharp/tools/caldril-index/bin/Debug",
+        "components/caldril-compiler/tests/Caldril.Compiler.Tests/bin/Debug",
+        "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/bin/Debug",
+        "components/caldril-compiler/tests/Caldril.Backend.Tests/bin/Debug",
+        "components/caldril-compiler/tests/Caldril.Rmod.FragmentTests/bin/Debug",
+        "components/caldril-compiler/eng/upgrade-check/bin/Debug",
+        "components/caldril-compiler/eng/upgrade-check/tests/bin/Debug"
+      ]
+    },
+    "std": {
+      "description": "bin/std: the TypeScript runtime library, Caldril.TypeScript.Runtime.rhil, compiled by the dev caldril-compile. It needs the compiler step, so any compiler change rebuilds it.",
+      "needs": ["compiler"],
+      "inputs": ["components/caldril-compiler/src/csharp/Caldril.TypeScript.Runtime/Library", "scripts/dev/build.sh", "scripts/lib/common.sh"],
+      "tokens": [["dotnet", "--version"]],
+      "outputs": ["bin/.dev/std.manifest"]
+    },
+    "wasm-vm": {
+      "description": "The browser VM: the Emscripten build of components/caldril-vm/ (Release, as eng/build-wasm.sh builds it) and the page runtime scripts, written into bin/wasm without deleting it.",
+      "inputs": [
+        "components/caldril-vm",
+        "scripts/dev/build.sh",
+        "scripts/dev/emscripten.sh",
+        "scripts/lib/common.sh"
+      ],
+      "tokens": [
+        ["bash", "-c", "ls -d \"$(dirname \"$(readlink -f \"$(command -v dotnet)\")\")\"/packs/Microsoft.NET.Runtime.Emscripten.*.Sdk.linux-x64/* | sort -V | tail -1"],
+        ["cmake", "--version"],
+        ["ninja", "--version"],
+        "=Release"
+      ],
+      "outputs": ["components/caldril-vm/out/build/emscripten/caldril-vm.js", "components/caldril-vm/out/build/emscripten/caldril-vm.wasm", "bin/.dev/wasm-vm.manifest"]
+    },
+    "wasm-compiler": {
+      "description": "The compiler for the browser: dotnet publish of caldril-browser (Release, trimmed), written into bin/wasm without deleting it. Only with --browser-compiler. The commit id is a token because the SDK writes it into each assembly's informational version, and this step must give the bytes wasm.build gives.",
+      "inputs": ["components/caldril-compiler", "components/caldril-rdpg", "components/caldril-contracts", "scripts/dev/build.sh", "scripts/lib/common.sh"],
+      "tokens": [
+        ["dotnet", "--version"],
+        ["git", "rev-parse", "HEAD"],
+        ["bash", "-c", "ls -d \"$(dirname \"$(readlink -f \"$(command -v dotnet)\")\")\"/packs/Microsoft.NET.Runtime.Emscripten.*.Sdk.linux-x64/* | sort -V | tail -1"],
+        "=Release"
+      ],
+      "outputs": ["bin/.dev/wasm-compiler.manifest"]
+    },
+    "wasm-bundle": {
+      "description": "The rest of bin/wasm: bin/wasm/std (copied from bin/std, so it reruns when the std step changes its bytes) and the example the TypeScript page compiles.",
+      "needsOutputs": ["std"],
+      "inputs": ["examples", "scripts/dev/build.sh", "scripts/lib/common.sh"],
+      "outputs": ["bin/.dev/wasm-bundle.manifest"]
+    }
+  }
+}

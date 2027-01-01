@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Array methods inside generic code</title>
+<article id="PBRX7CAKAH" data-kind="log">
+<h1>Array methods inside generic code</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="HFKXSTTWD7" data-kind="section">
+<h2>Helper instantiation</h2>
+<p>The compiler emits a free helper template when an operand type mentions a class or function type parameter.
+The VM stamps it for each closed argument vector reached by the program.
+This works for a call in an exported generic function whose eventual callers are in other modules.
+Emitting a closed helper at each call site would require the defining module to know those callers.
+A call with closed operands continues to use the existing ordinary helper.</p>
+<p>The template and the ordinary function use the same IR builder for each method.
+The helper takes its array, values, bounds and callbacks as parameters.
+The caller evaluates the original operands once in source order.
+A callback's function type participates in helper selection, including when its return type is the only open type in the call.</p>
+<p>A free template numbers all its type parameters as function parameters.
+Lowering maps the caller's class parameters followed by its method parameters into that order, using the same view conversion as generic closures.
+Array element types, constructed types and callback signatures move with the view.
+Lowering interns the helpers by operation and normalized operand types within each vector length.
+Nested calls, including the recursive range helper for <code>join</code>, forward the vector.
+Array allocation uses the stamped element witness described in <a href="35-type-representations.html">35, section 3</a>. The result of <code>map</code> allocates with the callback result's witness, which can differ from the source element's. A callback that requires a representation conversion gets an adapter closure over the same vector.
+This also covers an explicit <code>map&lt;U&gt;</code> whose callback returns a subtype of U.</p>
+<p>Inside a template, <code>find</code>, <code>findLast</code> and <code>at</code> return <code>T | undefined</code> in the nullable object carrier of note 35. Reading its present value usually uses <code>@cast&lt;T&gt;</code>.
+When T itself instantiates at the object carrier of a union, the box is already the value to return.
+The emitter compares the exact witnesses and, in that branch, stores the handle with <code>@ok&lt;object&gt;</code> and reads it with <code>@result_get&lt;T&gt;</code>.
+The VM checks the payload witness and the verifier sees a T result in every stamped body.
+This needs no change to Caldril casting or to the VM's register checks.</p>
+</section>
+<section id="G2FN3JC7M0" data-kind="section">
+<h2>Equality</h2>
+<p>For an open element the search helper converts the needle and each candidate to the profile's nullable object carrier.
+The existing <code>@to_object&lt;T&gt;</code> uses T's stamped witness.
+It boxes a scalar, preserves a reference and passes through a box already carrying a union member.
+Equality on this carrier compares numbers, booleans and strings by value and objects by identity.
+This distinction matters for an instantiation such as <code>number | string</code>, where two distinct boxes can both hold the number 1.</p>
+<p><code>indexOf</code> and <code>lastIndexOf</code> use strict equality in forward and reverse order.
+<code>includes</code> uses the same key comparison as Map and Set, including the case where both operands contain NaN.
+Comparing elements this way requires no new VM intrinsic.</p>
+</section>
+<section id="GSB2HNW506" data-kind="section">
+<h2>Text and flattening</h2>
+<p>The checker establishes that every member of the element type, following type parameter constraints, is a number, string or boolean before allowing implicit element text.
+A union or constrained parameter goes through the shared text helper, which tests the element once held in a local and converts the matching primitive.
+The recursive join retains the profile's number formatter, including its negative zero spelling.
+The same conversion feeds the stable default sort.
+A supplied comparator takes the actual elements and needs no text.</p>
+<p>The section 6 flattening rule still requires a statically known array layer.
+For example, flattening a <code>T[][]</code> once or mapping each element to a <code>U[]</code> appends arrays with the appropriate stamped element witness.
+Flattening a parameter constrained to an array needs the element storage to be fixed by its constraint.
+A <code>number[]</code> satisfies a readonly <code>(string | number)[]</code> constraint, but one stores unboxed numbers and the other stores boxed values.
+Reading the former as the latter would fail VM verification.
+Section 6 explains how an explicit array layer carries the actual witness.
+The checker enforces readonly access on generic receivers.</p>
+</section>
+<section id="GXDYBM4WD0" data-kind="section">
+<h2>Corpus</h2>
+<p>All six programs that stopped on an array method at the start of the wave pass that operation.
+Three now run to completion.
+The corpus moves from 10 to 13 passing programs out of 30.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Result after array lowering</th></tr>
+</thead>
+<tbody>
+<tr><td>binary-search-tree</td><td>Passes, including mapping to a type parameter</td></tr>
+<tr><td>json-printer</td><td>Passes, including joining mixed primitive elements</td></tr>
+<tr><td>text-table</td><td>Passes, including mapping over rows of a type parameter</td></tr>
+<tr><td>priority-queue</td><td>Reaches the non-null assertion after <code>pop</code>, whose checker type is <code>NonNullable&lt;T&gt;</code></td></tr>
+<tr><td>sorting</td><td>Reaches the object member holding a generic sort function</td></tr>
+<tr><td>state-machine</td><td>Reaches the template literal substitution of the type parameter <code>E</code></td></tr>
+</tbody>
+</table>
+</section>
+</article>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Port delegation protocol</title>
+<article id="CONTRACT-PORT-DELEGATION" data-kind="specification">
+<h1>Port delegation protocol</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Port delegation protocol</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.4</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-PORTS</li><li>VM-CAPABILITIES</li></ul></td></tr>
+</table>
+<section id="TQJ6GVKDGG" data-kind="section">
+<h2>Purpose</h2>
+<p>Port delegation gives another isolate authority to address an endpoint without serializing a raw route or making port handles forgeable.
+The same protocol hands on an isolate's handle, the authority to join or cancel it, without serializing the isolate's number.</p>
+</section>
+<section id="S343TKTBVJ" data-kind="section">
+<h2>Scope</h2>
+<p>Delegation is defined for mailbox capabilities and isolate handles (<code>VM-ISO-010</code>) at spawn (closure capture) and dynamically (message attachments), and for world-service capabilities at spawn (closure capture; <code>CONTRACT-SERVICE-005</code>).
+Revocation separate from endpoint close is not defined by this version.</p>
+</section>
+<section id="835HE5K9PJ" data-kind="section">
+<h2>Rules</h2>
+<section id="CONTRACT-DELEGATE-001" data-kind="rule">
+<h3>CONTRACT-DELEGATE-001 — VM-mediated minting</h3>
+<ol>
+<li id="CONTRACT-DELEGATE-001(1)" data-kind="clause">
+<p>Delegation validates the source capability in the delegating isolate's authority table and mints a new binding in the receiving isolate's table.</p>
+</li>
+<li id="CONTRACT-DELEGATE-001(2)" data-kind="clause">
+<p>The source must carry the <code>delegate</code> right, or the operation traps <code>CapabilityWidening</code>.</p>
+</li>
+<li id="CONTRACT-DELEGATE-001(3)" data-kind="clause">
+<p>The minted binding carries the source's rights minus <code>receive</code> and <code>close</code>: those act on the owner's endpoint and never leave the owning isolate.
+It is therefore never wider than the source.
+An isolate handle has no such right, so its copy carries <code>join</code>, <code>cancel</code> and <code>delegate</code> as the source holds them (<code>VM-ISO-010(4)</code>).</p>
+</li>
+<li id="CONTRACT-DELEGATE-001(4)" data-kind="clause">
+<p>Delegation copies: the source keeps its binding.
+A holder that must not pass a binding on, or must pass on less, attenuates it first (<code>VM-PORT-008</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-DELEGATE-002" data-kind="rule">
+<h3>CONTRACT-DELEGATE-002 — no authority in byte payloads</h3>
+<p>Encoding a capability's scalar bits into application bytes does not delegate it: the bits name nothing in another isolate's table.
+Neither does an isolate's number: join and cancellation take a handle, never a number (<code>VM-ISO-010(3)</code>).
+The VM transfers authority only through explicit trusted metadata:</p>
+<ul>
+<li><strong>At spawn.</strong>
+A capability captured in the spawned closure's environment, or reachable from it, is not copied as bits.
+The closure-transfer encoder recognizes capability slots from the loader's class layout (RMOD field slot kind <code>capability</code>) and array element types, and the child's decoder mints a child-local binding in their place.</li>
+<li><strong>Dynamically.</strong>
+<code>@mailbox_send_with(mailbox, bytes, caps)</code> attaches capabilities as message metadata beside the payload.
+Every attachment is validated before anything is sent, so a failure delegates nothing.
+On receipt the owner scheduler mints them into the receiver's table, and <code>@mailbox_take_caps&lt;Cap&lt;Mailbox&gt;&gt;()</code> returns them to the fiber that received the message.
+A rejected send drops the attachments with the message.
+An attachment is a mailbox capability or an isolate handle: the compiler refuses an attachment array, or an attenuation, of any other capability type (the operations are generic over the marker, and the marker must be <code>Mailbox</code> or <code>Supervision</code>), and for bytecode that passes one anyway the VM traps <code>InvalidCapability</code>, a world-service binding included.
+The receiver names the kind it takes, <code>@mailbox_take_caps&lt;Cap&lt;Supervision&gt;&gt;()</code> for handles.
+The attachments' kind is the binding's, not the type's: a binding taken under the other marker is refused by the first operation it is given to (<code>VM-CAP-002(1)</code>).</li>
+</ul>
+</section>
+<section id="CONTRACT-DELEGATE-003" data-kind="rule">
+<h3>CONTRACT-DELEGATE-003 — revocation and lifetime</h3>
+<ol>
+<li id="CONTRACT-DELEGATE-003(1)" data-kind="clause">
+<p>Delegated bindings observe endpoint close and owner exit: the route is unpublished and sends return <code>false</code>.</p>
+</li>
+<li id="CONTRACT-DELEGATE-003(2)" data-kind="clause">
+<p>A binding lives as long as the isolate that holds it.</p>
+</li>
+<li id="CONTRACT-DELEGATE-003(3)" data-kind="clause">
+<p>Each table slot carries a generation reserved for future revocation, so a retired slot's old value can never alias its successor.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="Q8XFBSWZWN" data-kind="section">
+<h2>Interaction</h2>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant A as Isolate A
+    participant VM as VM authority tables
+    participant B as Isolate B
+
+    A-&gt;&gt;VM: send_with(mailbox, bytes, [cap])
+    VM-&gt;&gt;VM: resolve cap in A, require delegate, drop receive/close
+    VM-&gt;&gt;B: enqueue bytes + trusted attachment
+    B-&gt;&gt;VM: receive(mailbox)
+    VM-&gt;&gt;B: mint binding in B's table
+    B-&gt;&gt;VM: take_caps() -&gt; [cap']</code></pre>
+</section>
+<section id="XH1WVMKE04" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>When.</strong>
+Both at spawn (capture) and dynamically (message attachments).</li>
+<li><strong>How the receiver learns the handle.</strong>
+Attachments are minted on receipt and taken with <code>@mailbox_take_caps</code>; they never appear in application bytes.</li>
+<li><strong>Independent revocation.</strong>
+Not provided; lifetime follows endpoint close and owner exit.</li>
+<li><strong>Rights.</strong>
+Send and delegate survive delegation; receive and close never leave the owner.
+An isolate handle's join, cancel and delegate survive.</li>
+<li><strong>Failures.</strong>
+Delegating without the <code>delegate</code> right traps <code>CapabilityWidening</code>.
+Delegating to a closed or exited mailbox is an ordinary rejected send (<code>false</code>); the attachments are dropped.</li>
+</ol>
+</section>
+<section id="KMD3ETPGTD" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="BYZ8KXVB2T" data-kind="table-row"><td>CONTRACT-DELEGATE-001(1)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>IsolateAndServiceTests.CapturedMailboxCapabilityIsRemintedInTheChildAndCanDelegateBack</code></td><td>structural</td></tr>
+<tr id="Q9Y9G6QM3G" data-kind="table-row"><td>CONTRACT-DELEGATE-001(2)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>IsolateAndServiceTests.CapabilityMisuseTrapsWithANamedCode</code>, <code>IsolateAndServiceTests.Stage6IsolatePortsRouteOnlyThroughTheirOwningSchedulers</code>, <code>IsolateHandleProvenanceTests.AHandleWithoutDelegateCannotBeCaptured</code></td><td>structural</td></tr>
+<tr id="PX9WNN89B3" data-kind="table-row"><td>CONTRACT-DELEGATE-001(3)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code>, <code>IsolateAndServiceTests.CapabilityMisuseTrapsWithANamedCode</code></td><td>structural</td></tr>
+<tr id="FNW9RBFY37" data-kind="table-row"><td>CONTRACT-DELEGATE-001(4)</td><td><code>isolate_tests::bootstrap remints a captured isolate handle and rejects one that is not delegable or not held</code></td><td>structural</td></tr>
+<tr id="SN011H7M4N" data-kind="table-row"><td>CONTRACT-DELEGATE-002</td><td><code>isolate_tests::delegated capabilities travel beside the payload</code>, <code>IsolateAndServiceTests.ServiceCapabilitiesDelegateByCaptureWithoutAnAmbientGrant</code>, <code>IsolateHandleProvenanceTests.AMisusedHandleTrapsWithANamedCode</code></td><td>structural</td></tr>
+<tr id="MT1VSAN3ND" data-kind="table-row"><td>CONTRACT-DELEGATE-003(1)</td><td><code>isolate_tests::closing a route preserves delegated bindings while future sends fail</code></td><td>structural</td></tr>
+<tr id="1H4KS5XHBQ" data-kind="table-row"><td>CONTRACT-DELEGATE-003(2)</td><td><code>isolate_tests::closing a route preserves delegated bindings while future sends fail</code></td><td>structural</td></tr>
+<tr id="B35ZS8JH46" data-kind="table-row"><td>CONTRACT-DELEGATE-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

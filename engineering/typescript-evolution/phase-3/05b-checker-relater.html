@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the checker port, wave 2: the relater</title>
+<article id="W07PZ088WK" data-kind="log">
+<h1>Phase 3: the checker port, wave 2: the relater</h1>
+<p>History: the design note of wave 2, stream 2. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 2, stream 2 of <a href="05-checker-port.html">05</a> section 4. This note covers the translation of all of upstream's <code>tsc/internal/checker/relater.go</code> (revision <code>502a981</code>) in place of wave 1's simplified <code>Relater.cs</code>.
+Branch <code>ts-phase3-w2-relater</code>, based on <code>ts-phase3</code> at <code>b9e6b7a</code>.
+Date: 2026-11-26.</p>
+<section id="CZRTTNMQ4Z" data-kind="section">
+<h2>1. What is ported</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Upstream</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Checking/Relater.cs</code></td><td><code>relater.go</code> (the checker's part), with the relation helpers of <code>checker.go</code>, <code>utilities.go</code>, <code>exports.go</code>, <code>printer.go</code>; <code>ast/diagnostic.go</code></td><td>Relation entry points, <code>isSimpleTypeRelatedTo</code>, enum relations, <code>checkTypeRelatedTo</code> and its elaboration, weak types, excess property targets, recursion identity, best-match and discriminant search, key properties, variances, <code>compareSignaturesRelated</code>, template literal matching, <code>getNormalizedType</code>, <code>getRelationKey</code></td></tr>
+<tr><td><code>Checking/Relater.Worker.cs</code></td><td><code>relater.go</code> (the <code>Relater</code> struct)</td><td><code>isRelatedTo</code>, excess properties, unions and intersections, <code>recursiveTypeRelatedTo</code> with the maybe stack, <code>structuredTypeRelatedTo(Worker)</code>, variance-based type argument relations, mapped types, discriminated union targets, properties with private and protected origins, signatures, index signatures, error reporting and chain reduction</td></tr>
+<tr><td><code>Checking/Diagnostics.Relater.cs</code></td><td><code>diagnostics_generated.go</code></td><td>The 78 messages the relater reports that wave 1 did not have, with upstream codes and text; the elided-in-pyramid set</td></tr>
+</tbody>
+</table>
+<p>Every function of <code>relater.go</code> is translated, in upstream's order of checks, except those already translated in wave 1 (named in the file headers): the signature helpers (<code>getParameterCount</code> through <code>getTupleElementLabelFromBindingElement</code>, <code>getTypePredicateOfSignature</code> through <code>isResolvingReturnTypeOfSignature</code>) in <code>Checker.Signatures.cs</code>; <code>isTypeDerivedFrom</code>, <code>isMemberOfStringMapping</code>, <code>findMatchingSignature(s)</code> in <code>Checker.Seams.cs</code>; the recursion identity helpers in <code>Checker.TypeNodes.cs</code>.</p>
+<p>Shape of the translation:</p>
+<ul>
+<li><strong>Relations.</strong>
+The checker keeps one <code>Relation</code> object per <code>RelationKind</code> (identity, strict subtype, subtype, assignable, comparable).
+Each caches <code>RelationComparisonResult</code> by <code>RelationKey</code>: the two type ids and the intersection state, or, for type references with generic arguments, the text of <code>writeGenericTypeReferences</code>.
+Upstream hashes the same content.</li>
+<li><strong>The <code>Relater</code></strong> is a class nested in <code>Checker</code> (so it reads the checker's members as upstream's <code>r.c</code> does), pooled through <code>getRelater</code>/<code>putRelater</code> as upstream.</li>
+<li><strong>Variances</strong> are measured with the marker types (<code>markerSuperType</code>, <code>markerSubType</code>, <code>markerOtherType</code>), with <code>in</code>/<code>out</code> modifiers, the variance stack and restart for circular generic types, and the <code>Unmeasurable</code>/<code>Unreliable</code> flags propagated through <code>reliabilityFlags</code> and the relation cache.
+Arrays, readonly arrays and tuples are covariant without measurement, as upstream.</li>
+<li><strong>Diagnostics.</strong>
+<code>CheckerDiagnostic</code> gains upstream's message chain and related information (<code>MessageChain</code>, <code>RelatedInformation</code>, <code>AddRelatedInfo</code>, <code>SetRelatedInfo</code>).
+<code>checkTypeRelatedToEx</code> builds the chain from the error chain as <code>createDiagnosticChainFromErrorChain</code> does, skipping the four elided messages.
+Chain reduction follows <code>reportError</code> (<code>The types of 'a.b' are incompatible</code>, <code>The types returned by 'm()' ...</code>), and suppression follows <code>reportRelationError</code>.</li>
+<li><strong>Discriminants.</strong>
+<code>GetKeyPropertyName</code> and <code>GetConstituentTypeForKeyType</code> compute the key-property map for unions with ten or more object constituents.
+<code>discriminateTypeByDiscriminableItems</code> serves both <code>TypeDiscriminator</code> (relater) and <code>ObjectLiteralDiscriminator</code> (contextual typing): <code>DiscriminateContextualTypeByObjectMembers</code> in <code>Checker.Contextual.cs</code> is now upstream's.</li>
+</ul>
+</section>
+<section id="G11GH0Z9DH" data-kind="section">
+<h2>2. Measurement</h2>
+<p><code>.types</code> comparison, run on this branch before and after (the "before" figures are <code>ts-phase3</code> at <code>b9e6b7a</code>).</p>
+<table>
+<thead>
+<tr><th></th><th>Default sample, before</th><th>Default sample, after</th><th>Every eligible case, before</th><th>Every eligible case, after</th></tr>
+</thead>
+<tbody>
+<tr><td>Cases compared</td><td>277</td><td>277</td><td>8,640</td><td>8,641</td></tr>
+<tr><td>Cases fully matched</td><td>224</td><td>226</td><td>6,988</td><td>7,056</td></tr>
+<tr><td>Matched lines</td><td>10,237</td><td>10,249</td><td>433,445</td><td>435,054</td></tr>
+<tr><td>Attempted lines</td><td>10,690</td><td>10,690</td><td>467,511</td><td>468,481</td></tr>
+<tr><td>Agreement</td><td>95.8%</td><td>95.9%</td><td>92.7%</td><td>92.9%</td></tr>
+<tr><td>Time (shared machine)</td><td>6 s</td><td>5-7 s</td><td>100-107 s</td><td>100-110 s</td></tr>
+</tbody>
+</table>
+<p>The full run compares one more case: <code>promisePermutations.ts</code> timed out before and now finishes.</p>
+<p>Line by line on the full run (every mismatched line before and after, matched by case, line, source text and baseline type):</p>
+<ul>
+<li>656 distinct mismatched lines are fixed, across 123 cases.
+The largest gains: <code>promisePermutations2.ts</code> (37), <code>objectLiteralNormalization.ts</code> (30), <code>discriminantPropertyInference.ts</code> (29), <code>conditionalTypeDoesntSpinForever.ts</code> (27), <code>destructuringAssignmentWithDefault.ts</code> (26), <code>contextualTypeShouldBeLiteral.ts</code> (17), <code>correlatedUnions.ts</code> (16), <code>keyofAndIndexedAccess.ts</code> (14).</li>
+<li>The newly compared <code>promisePermutations.ts</code> contributes 12 differences: it timed out before, so it had no matches to lose.</li>
+<li>At most 18 lines that may have matched before no longer match, in four cases.
+Confirming a loss needs the same configuration, a completed comparison, the same source occurrence and the same expected record in both runs.
+Each one matched by accident of the simplified relater, and now exposes a gap elsewhere:
+<ul>
+<li><code>inferenceOptionalPropertiesToIndexSignatures.ts</code> (6): <code>cond ? {p} : {}</code> is now <code>{ p: string | null } | {}</code>, as upstream, instead of <code>{}</code>.
+The rest differs only by the truthiness narrowing of <code>p</code> (flow, stream 1).</li>
+<li><code>inferTypePredicates.ts</code> (4): a callback without a type predicate no longer matches the <code>filter&lt;S extends T&gt;(... =&gt; value is S)</code> overload (upstream's <code>Signature_0_must_be_a_type_predicate</code> path).
+The baseline needs inferred type predicates (flow).</li>
+<li><code>contextualTypeFunctionObjectPropertyIntersection.ts</code> (7): <code>Uppercase&lt;string&gt;</code> resolves to the error type, so <code>K extends Uppercase&lt;string&gt;</code> holds for every key (see section 5).</li>
+<li><code>templateLiteralTypes4.ts</code> (1): <code>infer N extends number</code> in a template literal is not inferred (inference to template literal types, stream 3), so <code>IndicesOf&lt;T&gt;</code> is <code>number</code>.</li>
+</ul>
+</li>
+</ul>
+<p>The regression floor in <code>TypeBaselineTests</code> for the default sample is raised from 94% to 95.5%.</p>
+<p><code>RelaterTests</code> (11 tests) checks variances (covariant, contravariant, invariant, independent, <code>in out</code>), variance-based type argument relations, relations to discriminated unions, key properties of a large union, contextual discrimination of an object literal, and the reported diagnostics: a missing property with its related <code>'y' is declared here.</code>, an excess property reported on the property, the dotted-name chain, a weak type, separate private declarations, and <code>The types returned by 'make()'</code>.</p>
+<p>The test suite passes, 254 of 254 (243 before).
+Runtime behaviour is unchanged: lowering still asks <code>StubTypes</code>, not the ported checker, so no RMOD changes and WASM parity was not rerun.</p>
+</section>
+<section id="CT334142R5" data-kind="section">
+<h2>3. Interfaces other streams rely on</h2>
+<p>Kept from wave 1, with the same signatures: <code>IsTypeRelatedTo(source, target, RelationKind)</code>, <code>IsTypeAssignableTo</code>, <code>IsTypeSubtypeOf</code>, <code>IsTypeStrictSubtypeOf</code>, <code>IsTypeComparableTo</code>, <code>IsTypeIdenticalTo</code>, <code>CompareTypesIdentical</code>, <code>CompareTypesAssignable</code> (the <code>TypeComparerFn</code> of inference), <code>CompareSignaturesIdentical</code>, <code>CompareTypeParametersIdentical</code>, <code>GetUnmatchedProperty</code>, <code>IsObjectTypeWithInferableIndex</code>, <code>IsDeeplyNestedType</code>.
+<code>GetKeyPropertyName</code>, <code>GetConstituentTypeForKeyType</code> and <code>GetVariances</code> are now instance methods, and <code>GetVariances</code> returns the measured variances (never null).</p>
+<p>New, for statements and diagnostics (stream 4):</p>
+<ul>
+<li><code>CheckTypeAssignableTo(source, target, errorNode, headMessage)</code>, <code>CheckTypeAssignableToEx(..., diagnosticOutput)</code>, <code>CheckTypeComparableTo</code>, <code>CheckTypeRelatedTo(source, target, RelationKind, errorNode)</code>, <code>CheckTypeRelatedToEx</code>, <code>CheckTypeAssignableToAndOptionallyElaborate</code>, <code>CheckTypeRelatedToAndOptionallyElaborate</code>.
+With an error node they report one diagnostic, with upstream's code, message chain and related information.</li>
+<li><code>NewDiagnosticForNode</code>, <code>NewDiagnosticChain</code>, and <code>CheckerDiagnostic.MessageChain</code> and <code>RelatedInformation</code>.
+An <code>.errors.txt</code> writer flattens the chain with two spaces per level.</li>
+<li><code>AreTypesComparable</code>, <code>CompareTypesSubtypeOf</code>, <code>CompareTypesAssignableSimple</code>, <code>IsSignatureAssignableTo</code>, <code>CompareSignaturesRelated</code>, <code>GetUnmatchedProperties</code>, <code>SignatureToString</code>, <code>TypePredicateToString</code>.</li>
+</ul>
+<p>New, for inference and contextual typing (stream 3):</p>
+<ul>
+<li><code>InstantiateSignatureInContextOf(signature, contextualSignature, inferenceContext = null, compareTypes = null)</code>: upstream's full signature, as <code>instantiateTypeWithSingleGenericCallSignature</code> needs.</li>
+<li><code>InferTypesFromTemplateLiteralType(source, target, compareTypes)</code> and <code>IsTypeMatchedByTemplateLiteralType(source, target, compareTypes = CompareTypesAssignable)</code>.</li>
+<li><code>DiscriminateTypeByDiscriminableItems(target, IDiscriminator)</code>, <code>IsDiscriminantProperty</code>, <code>GetMatchingUnionConstituentForType</code>, <code>GetNormalizedType(t, writing)</code>.</li>
+</ul>
+</section>
+<section id="WE4QMW3JW2" data-kind="section">
+<h2>4. Where the profile hooks in</h2>
+<p>Built as proposed here, with writable tuples invariant too (14, items 12 and 13): see <a href="21-profile-assignable.html">21</a>.</p>
+<p>The profile is stricter than TypeScript in two places (<a href="03-profile.html">03</a> section 3).
+Neither is built into the relater: it is upstream's relation.
+A profile layer should be a separate relation, not a change to the existing five.
+The checker's types (inference, overload choice, subtype reduction) then stay upstream's, and a program that relies on the unsound rule is refused where it does.</p>
+<p>Proposed: a sixth <code>Relation</code>, <code>ProfileAssignable</code>, used only by the profile check at the sites where <code>checkTypeAssignableTo</code> is called (initializers, arguments, returns, assignments), with its own cache.
+It behaves like <code>assignableRelation</code> with two flags.</p>
+<ol>
+<li><strong>No method parameter bivariance.</strong>
+In <code>CompareSignaturesRelated</code>, <code>strictVariance</code> is false when the target's declaration is a <code>MethodDeclaration</code>, <code>MethodSignature</code> or <code>Constructor</code>.
+Under the profile flag, the method kinds are not excepted, so method parameters relate contravariantly like function type parameters.
+The callback rule (<code>SignatureCheckMode.Callback</code>) is unchanged.</li>
+<li><strong>No writable array covariance.</strong>
+Three places decide it:
+<ul>
+<li><code>GetVariances</code>, which returns <code>arrayVariances</code> (covariant) for the global <code>Array</code> type.
+Under the profile, <code>Array</code> is invariant; <code>ReadonlyArray</code> and readonly tuples stay covariant.</li>
+<li>The branch of <code>StructuredTypeRelatedToWorker</code> that relates element types when the target is an array and the source a mutable tuple (<code>isArrayType(target) &amp;&amp; (... || everyType(source, isMutableTupleType))</code>).</li>
+<li><code>PropertiesRelatedTo</code> for tuple targets, which relates writable tuple elements covariantly.
+Whether writable tuples follow arrays is for the owner to decide.</li>
+</ul>
+</li>
+</ol>
+<p>Variances measured under the profile relation differ from upstream's: an interface whose type parameter appears in a method parameter becomes contravariant or invariant instead of bivariant.
+They need their own variance links, keyed by relation, and <code>TypeArgumentsRelatedTo</code> must read the profile variances when relating under <code>ProfileAssignable</code>.</p>
+</section>
+<section id="RRVJE16HB3" data-kind="section">
+<h2>5. Still stubbed, deferred, or found elsewhere</h2>
+<p>Deferred in the relater (named in the file headers):</p>
+<ul>
+<li>JSX: <code>elaborateJsxComponents</code>, the JSX attribute messages of <code>hasExcessProperties</code>, and the <code>IntrinsicAttributes</code> case of <code>reportErrorResults</code>.</li>
+<li>The spelling suggestions (<code>getSuggestionForNonexistentProperty</code>, <code>getSuggestedTypeForNonexistentStringLiteralType</code>).
+No "Did you mean" is offered.</li>
+<li>The "namespace-style import" retry of <code>checkTypeRelatedToEx</code>, which needs module resolution.</li>
+<li>Tracing.</li>
+<li>The lazy member layout: layout properties are the resolved properties.</li>
+<li><code>isSourceFileDefaultLibrary</code> is decided by the file name (a <code>lib.*.d.ts</code> declaration file), since there is no program.</li>
+<li><code>isValidBigIntString</code> checks the bigint literal grammar directly instead of running the scanner.</li>
+<li><code>recursiveTypeRelatedTo</code> also polls the checker's cancellation, for the harness's per-case limit.</li>
+</ul>
+<p>Found while measuring, outside this stream:</p>
+<ul>
+<li><strong><code>intrinsic</code> is not a keyword type in the adapter.</strong>
+<code>type Uppercase&lt;S extends string&gt; = intrinsic</code> in the libs builds a type reference to an unresolved name, so <code>Uppercase</code>, <code>Lowercase</code>, <code>Capitalize</code>, <code>Uncapitalize</code> and <code>NoInfer</code> resolve to the error type, which prints as <code>intrinsic</code>.
+At least 302 mismatched lines on the full run print <code>intrinsic</code> (<code>stringMappingOverPatternLiterals.ts</code>, <code>intrinsicTypes.ts</code>, <code>noInfer.ts</code>, ...).
+The fix belongs in <code>Ast/AstBuilder.cs</code>, like wave 1's fix for <code>symbol</code>: upstream parses <code>intrinsic</code> as <code>IntrinsicKeyword</code> when it is the whole type of a type alias.</li>
+<li>Flow narrowing and inferred type predicates (stream 1), and inference to template literal types (stream 3), are what the regressions of section 2 are waiting for.</li>
+</ul>
+</section>
+</article>

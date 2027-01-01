@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>WASM step profile</title>
+<article id="HOST-WASM-STEP" data-kind="specification">
+<h1>WASM step profile</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>WASM step profile</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>1.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-HOST-ABI</li></ul></td></tr>
+</table>
+<section id="F9VZTA1GNA" data-kind="section">
+<h2>Model</h2>
+<p>In the WASM step profile the host owns the event loop and cannot give the machine a thread of its own.
+The host therefore advances the machine rather than being blocked by it: it prepares a program with <code>rill_machine_begin</code>, calls <code>rill_machine_step</code> until a step reports that the program has ended, and collects the outcome with <code>rill_machine_exit</code>.</p>
+<p>An isolate the host has nowhere to put is not refused.
+The host answers <code>RILL_CONTEXT_DEFERRED</code>, and the machine time-slices that isolate inside its own drive, so a program that spawns behaves as it does where every isolate has a thread.</p>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant Browser as Host event loop
+    participant Machine as Caldril machine
+
+    Browser-&gt;&gt;Machine: rill_machine_step(budget)
+    alt runnable work remains
+        Machine--&gt;&gt;Browser: RILL_DRIVE_RUNNABLE
+        Browser-&gt;&gt;Machine: step(next budget)
+    else waiting on time
+        Machine--&gt;&gt;Browser: RILL_DRIVE_IDLE + deadline_ms
+        Browser-&gt;&gt;Browser: wait, then step again
+    else waiting on host work
+        Machine--&gt;&gt;Browser: RILL_DRIVE_BLOCKED
+        Browser-&gt;&gt;Machine: rill_request_complete, then step
+    else program ended
+        Machine--&gt;&gt;Browser: RILL_DRIVE_EXITED
+        Browser-&gt;&gt;Machine: rill_machine_exit
+    end</code></pre>
+</section>
+<section id="2WZQVHQBRT" data-kind="section">
+<h2>Execution model</h2>
+<p><code>caldril_host</code> is the library surface for this profile, as it is for the native one.
+The difference is which verb drives the machine and who supplies the isolates' execution contexts; everything between those two seams is the runtime the native profile runs.</p>
+</section>
+<section id="JTV04QPH53" data-kind="section">
+<h2>Rules</h2>
+<section id="HOST-STEP-001" data-kind="rule">
+<h3>HOST-STEP-001 — the host drives</h3>
+<ol>
+<li id="HOST-STEP-001(1)" data-kind="clause">
+<p><code>rill_machine_begin</code>, <code>rill_machine_begin_with_step_limit</code> and <code>rill_machine_begin_with_step_shares</code> prepare the selected entry without running it and leave the machine ready to be stepped.</p>
+</li>
+<li id="HOST-STEP-001(2)" data-kind="clause">
+<p><code>rill_machine_step</code> advances the machine and returns one of <code>RILL_DRIVE_RUNNABLE</code>, <code>RILL_DRIVE_IDLE</code>, <code>RILL_DRIVE_BLOCKED</code>, <code>RILL_DRIVE_EXITED</code>, or, for a drive begun with fixed shares, <code>RILL_DRIVE_EXHAUSTED</code>.</p>
+</li>
+<li id="HOST-STEP-001(3)" data-kind="clause">
+<p>A machine runs once under a single drive mode.</p>
+</li>
+<li id="HOST-STEP-001(4)" data-kind="clause">
+<p><code>rill_machine_exit</code> returns the exit record after a step or poll reports <code>RILL_DRIVE_EXITED</code> or <code>RILL_DRIVE_EXHAUSTED</code>.
+It returns <code>RILL_E_STATE</code> before then.
+After reporting <code>RILL_DRIVE_EXHAUSTED</code> once, both step and poll return <code>RILL_E_STATE</code> and the exit record is available to collect.</p>
+</li>
+<li id="HOST-STEP-001(5)" data-kind="clause">
+<p><code>rill_has_feature("step")</code> reports whether a library implements this profile.</p>
+</li>
+</ol>
+</section>
+<section id="HOST-STEP-002" data-kind="rule">
+<h3>HOST-STEP-002 — the step budget is charged units</h3>
+<ol>
+<li id="HOST-STEP-002(1)" data-kind="clause">
+<p>A step's budget is a count of units.
+It admits a dispatch while its slice has credit and, on a fixed-share drive, the context also has credit.
+Each dispatch costs a unit plus its work (OPCODE-006 and INTRINSIC-004(5)).
+Native and WebAssembly use the same units for a given execution.</p>
+</li>
+<li id="HOST-STEP-002(2)" data-kind="clause">
+<p>An admitted instruction runs to completion, suspension or trap.
+The stepped context stops at the first boundary with the slice spent, or earlier if it suspends or terminates.
+<code>steps_used</code> counts work on this call, including work in deferred isolates, overdraft, and work before a trap.
+A parked instruction's continuation has no flat dispatch charge.
+Ready continuations, native builders and fault delivery charge the work they perform.
+The debit cannot interrupt an instruction or continuation.</p>
+</li>
+<li id="HOST-STEP-002(3)" data-kind="clause">
+<p>A step budget of zero is treated as one unit.
+Allocation and frame checks apply independently of credit.</p>
+</li>
+<li id="HOST-STEP-002(4)" data-kind="clause">
+<p>A budget measures work.
+A host may change its budget between steps and check elapsed time at drive boundaries.</p>
+</li>
+<li id="HOST-STEP-002(5)" data-kind="clause">
+<p><code>rill_machine_poll</code>, where supported, admits owed continuations and fault delivery on the stepped context without dispatching an instruction.
+Independent contexts keep their own scheduling.
+A poll reports the same states as a step.
+RUNNABLE indicates the next progress needs a dispatch.
+An exit or trap reached on a crossing instruction or through owed work retains its ordinary outcome, including after deferred-isolate settlement.</p>
+</li>
+<li id="HOST-STEP-002(6)" data-kind="clause">
+<p>On a fixed-share drive, a context with spent credit settles ready work before it reports its outcome.
+It reports <code>BudgetExhausted</code> only at a boundary where it would otherwise dispatch.
+A suspended context may receive work it was already owed.
+A root or deferred isolate that would dispatch with the shared root credit spent stops the stepped drive and reports <code>RILL_DRIVE_EXHAUSTED</code>, unless the root already has a terminal outcome.
+The exhaustion diagnostic names the share and its actual charge.
+An independent context that exhausts its share ends with a <code>BudgetExhausted</code> trap through the ordinary isolate result.
+It does not change the root's share.</p>
+</li>
+<li id="HOST-STEP-002(7)" data-kind="clause">
+<p>A child's unit allowance (<code>VM-CAP-009</code>) is checked at the same dispatch boundary on native and WebAssembly.
+A child that reaches it exits with <code>BudgetExhausted</code> through its isolate result and does not stop the drive.
+The root's share is debited only for work actually charged; a spent root share still follows clause 6.</p>
+</li>
+</ol>
+<p>The browser runner returns the sum of <code>steps_used</code> in its result's <code>instructions</code> field as unsigned decimal text, preserving precision across the JavaScript boundary.
+The separate <code>steps</code> field counts calls to step.</p>
+</section>
+<section id="HOST-STEP-003" data-kind="rule">
+<h3>HOST-STEP-003 — deferred isolates share the drive</h3>
+<ol>
+<li id="HOST-STEP-003(1)" data-kind="clause">
+<p>When the context provider answers <code>RILL_CONTEXT_DEFERRED</code> for an isolate, the machine advances that isolate within its own drive.</p>
+</li>
+<li id="HOST-STEP-003(2)" data-kind="clause">
+<p>A step divides its budget evenly between the root and each isolate it is driving, and advances each in turn, so no runnable isolate is starved by another.</p>
+</li>
+<li id="HOST-STEP-003(3)" data-kind="clause">
+<p><code>isolates_driven</code> reports how many deferred isolates a step advanced in its slice, excluding the root.
+A poll reports its final round.
+Internal settlement after the crossing slice contributes to <code>steps_used</code>.</p>
+</li>
+<li id="HOST-STEP-003(4)" data-kind="clause">
+<p>A deferred isolate reaches the same prepare, drive and publish steps as one with a context of its own.
+Shared-nothing heaps, copied messages, traps and isolate results apply in either placement.
+When the root ends, the VM cancels unfinished deferred children while there is root credit for cleanup.
+At zero credit it settles ready continuations without starting new cancellation cleanup, then releases unfinished deferred children.
+Upon a fixed-share drive's termination, independent contexts are cancelled under their own shares.
+The drive can report BLOCKED while they settle.
+Destroying a suspended machine releases deferred children without dispatching further instructions.</p>
+</li>
+<li id="HOST-STEP-003(5)" data-kind="clause">
+<p>For a given execution path, the exhaustion boundary is independent of how much work other independent contexts have run.
+Message arrivals, timers and cancellation may still affect the path taken.
+The profiles do not promise identical unsynchronized interleavings.</p>
+</li>
+<li id="HOST-STEP-003(6)" data-kind="clause">
+<p>The host opts in with <code>rill_machine_begin_with_step_shares</code> (ABI 3.2), specifying the machine total and the root's fixed share.
+The root and all deferred isolates use that share.
+<code>rill_machine_begin_with_step_limit</code> reserves the full total for them.
+An independent context requires a host-supplied share.
+The VM reserves it from the unreserved total before starting the context.
+If it does not fit, the spawn traps <code>BudgetExhausted</code> and starts no context.
+If start refuses or defers, the reservation is returned.
+A finished child's unused credit becomes available when its spawner joins it or releases its handle.
+Unused credit still reserved at drive end becomes available when the drive ends.
+Publishing a child's result leaves its reservation in place.
+Overdraft is counted in full, and does not consume another context's credit or reduce the unreserved balance.
+A share of zero admits no dispatch.
+A provider without a share selector is refused at spawn on a fixed-share drive.</p>
+</li>
+</ol>
+</section>
+<section id="HOST-STEP-004" data-kind="rule">
+<h3>HOST-STEP-004 — what a pause means</h3>
+<ol>
+<li id="HOST-STEP-004(1)" data-kind="clause">
+<p><code>RILL_DRIVE_IDLE</code> means nothing is runnable and the machine is waiting on time.
+<code>deadline_ms</code> is the milliseconds until its earliest timer or service deadline, or -1 when it named none.
+While the root holds its turn (<code>VM-FIBER-013</code>), only the held request's deadline counts.</p>
+</li>
+<li id="HOST-STEP-004(2)" data-kind="clause">
+<p><code>RILL_DRIVE_BLOCKED</code> means the stepped context is waiting.
+A host request can complete through <code>rill_request_complete</code>, or an independent context can publish readiness or an outcome and make progress possible.
+A held request without a deadline is reported this way whether or not other fibers of the root are ready or their timers are due.</p>
+</li>
+<li id="HOST-STEP-004(3)" data-kind="clause">
+<p>The machine reports a duration rather than a time, so a host converts it into whatever clock its own loop uses, and no clock crosses the ABI.</p>
+</li>
+</ol>
+</section>
+<section id="HOST-STEP-005" data-kind="rule">
+<h3>HOST-STEP-005 — where isolates run is the host's answer</h3>
+<ol>
+<li id="HOST-STEP-005(1)" data-kind="clause">
+<p><code>rill_machine_set_contexts</code> supplies the provider before the drive starts, and reports <code>RILL_E_STATE</code> afterwards.</p>
+</li>
+<li id="HOST-STEP-005(2)" data-kind="clause">
+<p>A provider answers <code>RILL_CONTEXT_STARTED</code> when it has run the isolate's body in a context of its own, <code>RILL_CONTEXT_DEFERRED</code> when it has none to give, or <code>RILL_CONTEXT_REFUSED</code> when it will not start that isolate.
+<code>rill_machine_set_contexts_with_step_shares</code> adds a placement and share selector before start in an opt-in drive.
+The selector's STARTED answer requests a reservation before start receives an entry function.
+The output share starts at zero.
+DEFERRED or REFUSED skips start and reclaim.
+A deferred or refused start returns any reserved credit.
+With a selector installed, <code>rill_machine_run</code>, <code>rill_machine_begin</code> and <code>rill_debug_begin</code> return <code>RILL_E_STATE</code> and leave the machine ready for a fixed-share drive.</p>
+</li>
+<li id="HOST-STEP-005(3)" data-kind="clause">
+<p>A provider that answers <code>RILL_CONTEXT_STARTED</code> must not run the body on the thread that drives the machine.</p>
+</li>
+<li id="HOST-STEP-005(4)" data-kind="clause">
+<p>A refused spawn traps the spawning fiber where the spawn is made, rather than part-way through the child.</p>
+</li>
+<li id="HOST-STEP-005(5)" data-kind="clause">
+<p>A machine driven by <code>rill_machine_run</code> cannot defer: a provider that answers <code>RILL_CONTEXT_DEFERRED</code> there leaves the isolate with nothing to advance it, so such a host supplies threads or refuses.</p>
+</li>
+<li id="HOST-STEP-005(6)" data-kind="clause">
+<p>A stepped host that names no provider defers isolates to the machine.
+The blocking drive defaults to one thread per isolate where the platform has threads to give (<code>HOST-NATIVE-002</code>) and refuses a spawn where it does not.</p>
+</li>
+<li id="HOST-STEP-005(7)" data-kind="clause">
+<p>A child isolate inherits its parent's provider, so one host answer governs a whole execution.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A stepped host's driving thread must return control, advance the parent and schedule completions and deferred work.
+If a provider runs the child on that thread and the child waits for a message from the parent, the provider cannot return to let the parent run.
+A long-running child can also monopolize the drive.
+<code>STARTED</code> therefore requires an independently progressing context, and <code>DEFERRED</code> lets the step scheduler advance the child in slices.</p>
+</section>
+<section id="HOST-STEP-006" data-kind="rule">
+<h3>HOST-STEP-006 — a parallel profile is a different answer, not a different runtime</h3>
+<ol>
+<li id="HOST-STEP-006(1)" data-kind="clause">
+<p>Where WebAssembly threads are available, a host supplies a provider that answers <code>RILL_CONTEXT_STARTED</code> and is then running the native profile's execution model on a WebAssembly platform.</p>
+</li>
+<li id="HOST-STEP-006(2)" data-kind="clause">
+<p>Threading support therefore selects a provider rather than changing this profile.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="1RKKWWSFD6" data-kind="section">
+<h2>Page service bridge</h2>
+<p>The browser adapter registers service modules before opening the machine.
+Each run's <code>services</code> entries carry <code>{ module, rights }</code>; <code>rights</code> is the explicit Host ABI bitmask and defaults to zero.
+Declaring a service never grants its rights domain.
+The <code>allow</code> option controls only the standard services, even when it is <code>all</code>.
+Grants outside a page contract's domain are rejected.</p>
+<p>The <code>allow</code> option holds the <code>--allow</code> values of <code>SERVICE-IO-009</code>, read by the command-line hosts' own parser (<code>stdhost/allow.h</code>), so a value grants on this host exactly what it grants on <code>caldril-run</code>: a string is one value (<code>'console:write'</code>, <code>'fs:read,write'</code>, <code>'all'</code>), an array is several, which accumulate, and <code>''</code> or <code>[]</code> is none.
+A value the parser refuses is a usage error, found before the module is read, as the command line reads its options first: the run ends with exit code 2 and the error <code>error: &lt;message&gt;</code>, the message being the command line's. <code>rill_browser_allow</code> adds one value for the next <code>rill_browser_open</code>, whose own <code>allow</code> argument is one more value; both return 2 for a usage error.</p>
+<p>A module's <code>dispatch(op, request)</code> may return response bytes, <code>{ response }</code>, <code>{ error }</code>, or a promise for any of these.
+Request and response buffers are copied.
+A promise completion only publishes to a per-instance queue; the C++ host completes the request before its next step.
+Shutdown, cancellation and closing the machine release outstanding request handles.
+A late promise result is ignored and cannot affect a later run.</p>
+<p>Responses grow to their actual size, up to 64 MiB.
+Bridge failures are positive result error codes: <code>2147483647</code> (Unhandled: missing dispatcher, no answer, exception or rejected promise), <code>2147483646</code> (ResponseTooLarge), and <code>2147483645</code> (InvalidResponse: neither bytes nor a positive i32 error).
+Page contracts must leave these three codes to the bridge.
+No JavaScript exception is allowed to cross into wasm.</p>
+</section>
+<section id="6938YSFE2V" data-kind="section">
+<h2>Required grants before stepping</h2>
+<p>After a successful <code>rill_browser_open</code>, <code>rill_browser_current_machine</code> returns a borrowed pointer for Host ABI metadata queries.
+The pointer is valid until the next open or close.
+It is null when no machine is open.
+The browser module exports <code>rill_module_count</code>, <code>rill_module_required_grant_count</code> and <code>rill_module_required_grant</code> so the page can check the modules' required intrinsic grants before its first step (<code>INTRINSIC-004(4)</code>).</p>
+</section>
+<section id="W3VNWQ222G" data-kind="section">
+<h2>Services linked into the module</h2>
+<p>A module may also carry host services written in C or C++, linked with the browser host (the <code>rill_browser_host</code> CMake target, built into a module by <code>rill_vm_browser_module</code>).
+Such code calls <code>rill_browser_add_native_service(kind, contract, vtable, userdata, granted_rights)</code> from <code>caldril/caldril_browser_host.h</code> before the page opens a program.
+The machine calls that vtable directly through the Host ABI, as a native host's; nothing crosses to JavaScript, and a service may complete a request inside <code>on_request</code>.</p>
+<p>The contract, operations and vtable are copied.
+A kind already declared by the page or registered natively is refused, as are kind 0, a missing <code>on_request</code> or operations, and <code>granted_rights</code> outside the contract's rights domain; registration grants nothing unless <code>granted_rights</code> names rights, which each open grants the root isolate.
+The registration outlives each machine: a machine's teardown never calls the service's <code>release</code>, which <code>rill_browser_close</code> calls once as it forgets the registration.</p>
+<p><code>eng/test-browser.ps1 -Build</code> builds the prerequisites and runs both suites.
+Run the JavaScript protocol and shared wire vectors separately with <code>node --test components/caldril-vm/tests/browser/service-bridge.test.mjs</code>.
+After building the native compiler/toolchain and Emscripten VM, run the actual browser host with <code>node --test components/caldril-vm/tests/browser/service-wasm.test.mjs</code>.
+The latter exercises registration, authority, asynchronous responses, large responses, all bridge failures, shutdown and independent instances.
+<code>node --test components/caldril-vm/tests/browser/native-service-wasm.test.mjs</code> drives a module that links the host with a C++ service of its own.</p>
+</section>
+<section id="F5WKSDAT5D" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="GV6J5Z2WZH" data-kind="table-row"><td>HOST-STEP-001(1)</td><td>implemented at <code>components/caldril-vm/hosting/dotnet/Caldril.Hosting/RillMachine.cs</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="7C20EN9MFE" data-kind="table-row"><td>HOST-STEP-001(2)</td><td>implemented at <code>components/caldril-vm/src/host_abi/caldril_host.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="K3Q6G2P9RG" data-kind="table-row"><td>HOST-STEP-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GYXZ15GRSE" data-kind="table-row"><td>HOST-STEP-001(4)</td><td><code>native_interface_tests::exhaustion is reported once and the exit record stays accessible</code></td><td>structural</td></tr>
+<tr id="8SNZJDT7N8" data-kind="table-row"><td>HOST-STEP-001(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="W394FJRPBX" data-kind="table-row"><td>HOST-STEP-002</td><td><code>SteppedDriveTests.AHardStopEndsARunTheProgramWillNotEndAndCountsItsSteps</code></td><td>unattributed</td></tr>
+<tr id="P0TY3C0ZYX" data-kind="table-row"><td>HOST-STEP-002(1)</td><td><code>machine_drive_tests::a budgeted drive reaches the same answer as a run</code>, <code>machine_drive_tests::a spent step budget does not let a spawned fiber run first</code>, <code>metering_tests::a collection charges no units, however often the heap collects</code>, <code>metering_tests::string constants and concatenation charge the byte transfers they perform</code>, <code>module_initialization_tests::an initializer RET pays for the next initializer frame as it creates it</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
+<tr id="Z7DM70JA2M" data-kind="table-row"><td>HOST-STEP-002(2)</td><td><code>abi_fault_tests::a native string copy fits the heap before it can overdraw the slice</code>, <code>machine_drive_tests::a budgeted drive reaches the same answer as a run</code>, <code>machine_drive_tests::a drive takes no more boundaries than its budget allows</code>, <code>machine_drive_tests::a parked request is charged at its first dispatch and its response in the poll that completes it</code>, <code>machine_drive_tests::an instruction overdraws a partly spent step and completes in that step</code>, <code>machine_drive_tests::polling does not spend the first or last instruction credit</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
+<tr id="30V2HNTKVV" data-kind="table-row"><td>HOST-STEP-002(3)</td><td><code>machine_drive_tests::a zero budget still makes progress</code>, <code>machine_drive_tests::an instruction overdraws a partly spent step and completes in that step</code></td><td>structural</td></tr>
+<tr id="B58W036D7A" data-kind="table-row"><td>HOST-STEP-002(4)</td><td><code>machine_drive_tests::a drive takes no more boundaries than its budget allows</code></td><td>structural</td></tr>
+<tr id="V57MQCKRQ1" data-kind="table-row"><td>HOST-STEP-002(5)</td><td><code>machine_drive_tests::a parked request is charged at its first dispatch and its response in the poll that completes it</code>, <code>machine_drive_tests::polling does not spend the first or last instruction credit</code>, <code>native_interface_tests::a worker charges its ready service delivery before publishing share exhaustion</code>, <code>native_interface_tests::root return and trap stand at a spent share with deferred cleanup pending</code>, <code>ready_queue_tests::a poll delivers a finished request while jobs wait, and its fiber keeps its place</code></td><td>structural</td></tr>
+<tr id="89FXR1WX6Q" data-kind="table-row"><td>HOST-STEP-002(6)</td><td><code>native_interface_tests::exhaustion is reported once and the exit record stays accessible</code>, <code>native_interface_tests::root return and trap stand at a spent share with deferred cleanup pending</code>, <code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>ready_queue_tests::an instruction limit ends an endless chain of jobs</code></td><td>structural</td></tr>
+<tr id="NVEH2F39VE" data-kind="table-row"><td>HOST-STEP-002(7)</td><td><code>SteppedDriveTests.AChildAllowanceLeavesEnoughSharedCreditForTheSupervisorAndItsSibling</code></td><td>structural</td></tr>
+<tr id="1M3W5Y1JQ8" data-kind="table-row"><td>HOST-STEP-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="71ESWF833T" data-kind="table-row"><td>HOST-STEP-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PPFR8KY9JT" data-kind="table-row"><td>HOST-STEP-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="W8BWFJ697F" data-kind="table-row"><td>HOST-STEP-003(4)</td><td><code>native_interface_tests::root return and trap stand at a spent share with deferred cleanup pending</code></td><td>structural</td></tr>
+<tr id="4TEDW1AMPY" data-kind="table-row"><td>HOST-STEP-003(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1SEGZ2PMV2" data-kind="table-row"><td>HOST-STEP-003(6)</td><td><code>native_interface_tests::a finished unjoined context holds its credit until drive exit</code>, <code>native_interface_tests::a worker charges its ready service delivery before publishing share exhaustion</code>, <code>native_interface_tests::independent contexts reserve credit before start and return unused credit at join</code></td><td>structural</td></tr>
+<tr id="T800JQW2WM" data-kind="table-row"><td>HOST-STEP-004(1)</td><td><code>host_turn_tests::a hold reports its own deadline and never another fiber's timer</code>, <code>machine_drive_tests::a drive that parks on a timer reports when to come back</code></td><td>structural</td></tr>
+<tr id="FG6TJ5TV6Q" data-kind="table-row"><td>HOST-STEP-004(2)</td><td><code>host_turn_tests::a hold reports its own deadline and never another fiber's timer</code>, <code>host_turn_tests::a late answer gives the order and the units of an answer inside the call</code>, <code>machine_drive_tests::a parked request is charged at its first dispatch and its response in the poll that completes it</code></td><td>structural</td></tr>
+<tr id="GT94KTF30P" data-kind="table-row"><td>HOST-STEP-004(3)</td><td><code>machine_drive_tests::a drive that parks on a timer reports when to come back</code></td><td>structural</td></tr>
+<tr id="VKJV90XAQ6" data-kind="table-row"><td>HOST-STEP-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="37K4BYMEGZ" data-kind="table-row"><td>HOST-STEP-005(2)</td><td><code>native_interface_tests::a share selector requires a fixed-share drive</code>, <code>native_interface_tests::independent contexts reserve credit before start and return unused credit at join</code>, <code>native_service_module</code>, <code>SteppedDriveTests.AShareSelectorRefusesBothLegacyDrivesAndAllowsARetryWithLimits</code></td><td>structural and executable</td></tr>
+<tr id="T960F23RP2" data-kind="table-row"><td>HOST-STEP-005(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TWREJ0WD27" data-kind="table-row"><td>HOST-STEP-005(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ADFA4BBRB5" data-kind="table-row"><td>HOST-STEP-005(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="MVFYNXW2R5" data-kind="table-row"><td>HOST-STEP-005(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5Q2B8W898J" data-kind="table-row"><td>HOST-STEP-005(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AF02BVYQ03" data-kind="table-row"><td>HOST-STEP-006(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="C922S29NP2" data-kind="table-row"><td>HOST-STEP-006(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

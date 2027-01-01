@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Constraints and local functions in generic code</title>
+<article id="F2ZFS2CNZC" data-kind="log">
+<h1>Constraints and local functions in generic code</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="B4M14FE7TG" data-kind="section">
+<h2>Values at a constraint</h2>
+<p>The checker follows a type parameter’s bounds to its primitive or primitive union.
+An assignment, argument, result or conditional branch can then use the ordinary widening relation.
+Lowering moves a parameter with a fixed primitive representation into the destination slot.
+Injection into a union uses the stamped source type to box a number or boolean and pass a reference through.
+Each conversion evaluates the source once.</p>
+<p>For a structural bound, lowering records the source types at the class application, including applications in an extends clause.
+That is where the members of a union argument are still known.
+Each member supplies a conformance to the bound, and forwarded parameters carry the requirement to their own callers.
+A getter can then call through the bound on the object actually held in the union.
+The checker verifies the applied member types and preserves the exact type of a writable field, including a literal discriminant.
+No extra object is allocated at the view conversion.</p>
+</section>
+<section id="Q0P1S12E8Z" data-kind="section">
+<h2>Recursive local functions</h2>
+<p>A closure created in a generic method takes the class’s type arguments followed by the method’s.
+Its environment names them as class parameters and its body names them as function parameters.
+Block functions and named function expressions use the same translation as arrows.
+A generic local declaration also binds its own arguments when called.</p>
+<p>A captured binding’s cell is allocated at the declaration, before its first value is written.
+Two mutually recursive functions can therefore capture each other’s cells.
+Writing the closures into those cells completes their initialization.
+The existing block creation plan and definite-assignment checks govern early uses.
+An arbitrary initializer that might invoke a closure capturing its own open binding is refused at the initializer.
+A direct function initializer only creates the closure there.</p>
+</section>
+<section id="549014S0TQ" data-kind="section">
+<h2>Alias conversions and overloads</h2>
+<p>Removing absence from a type parameter leaves its stamped carrier intact.
+This also covers the checker’s distributed form of the narrowed type.
+Consequently a join of two applications of <code>Maybe</code> can retain the parameter’s slot.</p>
+<p>A union can widen a readonly scalar field of a generic alias when the corresponding arms come from the same declaration, the checker accepts each arm, and the runtime views have identical dispatch keys.
+For example, the success arm of <code>Either&lt;E, number&gt;</code> can enter <code>Either&lt;E, number | undefined&gt;</code> with the same boxed number.
+A writable field retains its exact type.</p>
+<p>On a direct call where the overload and implementation declare different binder counts, the checker infers an implementation vector from the instantiated public signature.
+It checks the paired input slots, constraints and result before lowering the call.
+The inferred implementation signature also supplies the types for checking nested carrier requirements.
+Rest parameters and additional dependent carrier arguments for a differing binder count remain gaps.</p>
+<p>The returned function of <code>compose</code> requires its argument to work as three independent parameters, <code>T2 &amp; T3 &amp; T4</code>.
+The compiler cannot prove a single stamped slot for that intersection.
+Some <code>pipe</code> overloads promise a narrower result from a returned closure than the inferred implementation supplies.
+At <code>main.ts:116:110</code> the implementation returns <code>(a: number) =&gt; string | number</code> and the overload promises <code>(a: number) =&gt; string</code>.
+The diagnostic prints both signatures.
+Other calls need the instantiated carrier for <code>(a: A) =&gt; C | D | E</code>, including the full-arity call at <code>main.ts:117:148</code>.</p>
+<p>The changes use the existing VM operations.
+No intrinsic or module-format number was allocated.</p>
+</section>
+<section id="ZNEVZJ8VQ2" data-kind="section">
+<h2>Corpus</h2>
+<p>The base at <code>7d3a91a7</code> passed 172 of 180 programs.
+This branch passes 175.
+<code>approval-workflow</code>, <code>interval-tree</code> and <code>poker-hands</code> compile and match their existing expected output.
+Node 24.22.3 also produced the expected bytes for all three.
+The corpus sources and their output fixtures are unchanged.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>First remaining cause on this branch</th></tr>
+</thead>
+<tbody>
+<tr><td>fp-toolkit</td><td><code>functions.ts:35:4</code>. The returned closure of <code>compose</code> takes <code>T2 &amp; T3 &amp; T4</code>, with no verified slot for the independent type parameters.</td></tr>
+<tr><td>async-circuit-breaker</td><td><code>main.ts:45:7</code>. The generic fallback takes <code>Object | null</code> where the instantiated callback takes <code>Shape | null</code>.</td></tr>
+<tr><td>codec-combinators</td><td><code>orders.ts:85:25</code>. The generic body carries <code>Codec&lt;Object | null&gt;</code> where the caller requires <code>Codec&lt;string | null&gt;</code>.</td></tr>
+<tr><td>collection-kit</td><td><code>maps.ts:153:34</code>. Equality between <code>K | undefined</code> and <code>K</code> has no implementation on this branch.</td></tr>
+<tr><td>parser-combinators</td><td><code>config.ts:87:15</code>. A nested parser needs <code>Parser&lt;string | null&gt;</code> where the generic body uses <code>Parser&lt;Object | null&gt;</code>.</td></tr>
+</tbody>
+</table>
+<p>The last four belong to carriers2.
+Normalizing the narrowed parameter in <code>Maybe&lt;T&gt;</code> also lets <code>collection-kit</code> get past its earlier comparison at line 113.
+Both streams use the same normalization.
+The integrator will re-record the corpus on the combined branch.</p>
+<p>The former refusal fixture for the recursive <code>go</code> closure now runs at a string instantiation.
+The new fixtures also cover mutual recursion, a named expression, a local with its own binders and independent evaluations at different types.</p>
+</section>
+<section id="DATJBX3ZXY" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td>0 warnings and 0 errors</td></tr>
+<tr><td>TypeScript frontend</td><td>1,813/1,813, including all 13 focused constraint and local-function cases</td></tr>
+<tr><td>Caldril compiler</td><td>2,334/2,334</td></tr>
+<tr><td>RMOD fragments</td><td>362/362</td></tr>
+<tr><td>Index</td><td>58/58</td></tr>
+<tr><td>Native VM</td><td>8/8</td></tr>
+<tr><td>WASM portable</td><td>180/180, with 3,088,479 assertions</td></tr>
+<tr><td>TypeScript and Node reference</td><td>All five executable fixtures passed TypeScript 5.9.3 in strict mode and matched Node 24.22.3 output</td></tr>
+<tr><td>Native and WASM replay</td><td>Identical stdout bytes and exit codes for all 923 modules, including all 175 passing corpus programs and 123 matching nonzero exits in other tests</td></tr>
+<tr><td>Corpus recording</td><td>181/181 checks. All 180 program outcomes were recorded, with 175 passes and five compile failures</td></tr>
+</tbody>
+</table>
+</section>
+</article>

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>MIR</title>
+<article id="CMP-MIR" data-kind="log">
+<h1>MIR</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>MIR</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies the MIR data model: the frozen, block-structured intermediate representation that HIR-to-MIR lowering (chapter 12) produces, that MIR verification (chapter 13) accepts or rejects, and that emission (chapter 16) eventually turns into an RMOD module.
+It defines what a MIR function body, basic block, statement, terminator, operand, place, and call site <em>are</em> — their shapes and invariants — not how they are built, checked, or lowered.</p>
+<p>Input is a typed program: one compilation's HIR, type-check result, and binding result, all drawn from the same compilation.
+Output is a <code>MirProgram</code> — frozen collections of functions, templates, imports, and closure bindings, each function or template body being an entry-anchored graph of basic blocks whose control-flow graph is derivable rather than stored — projected against the originating type-check result instead of duplicating its type facts.</p>
+<section id="F1ZVF27HEA" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart TD
+    Body["MirFunctionBody"] --&gt; Entry["entry block id"]
+    Body --&gt; Blocks["block arena (layout order)"]
+    Body --&gt; Locals["local arena"]
+    Body --&gt; Temps["temp arena"]
+    Body --&gt; Regions["exception regions"]
+    Blocks --&gt; Block["MirBasicBlock"]
+    Block --&gt; Stmts["statements (0..n)"]
+    Block --&gt; Term["terminator (exactly 1)"]
+    Regions --&gt; Handlers["catch / finally handler entries"]
+    Body -. "derived on demand, not stored" .-&gt; CFG["ControlFlowGraph\n(successors, predecessors, exceptional edges)"]</code></pre>
+<p>A function body is the unit of construction and freezing; the control-flow graph, exception protection, and identity spaces (blocks, locals, temps) are all facts <em>about</em> that body rather than separate top-level artifacts.</p>
+</section>
+<section id="8MHXQADCSS" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-MIR-001" data-kind="rule">
+<h3>CMP-MIR-001 — block graph with one entry</h3>
+<ol>
+<li id="CMP-MIR-001(1)" data-kind="clause">
+<p>A MIR function body names one designated entry block by id and holds all its basic blocks in a single per-body arena.</p>
+</li>
+<li id="CMP-MIR-001(2)" data-kind="clause">
+<p>Each block holds zero or more ordered statements followed by exactly one terminator.</p>
+</li>
+<li id="CMP-MIR-001(3)" data-kind="clause">
+<p>MIR has no implicit fall-through between blocks and no phi nodes — a block's shape is exhaustively (statements, terminator), nothing else.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-002" data-kind="rule">
+<h3>CMP-MIR-002 — closed terminator set</h3>
+<ol>
+<li id="CMP-MIR-002(1)" data-kind="clause">
+<p>A block's terminator is exactly one of seven forms: <code>goto</code> a single target, conditional <code>branch</code> between a then/else target, <code>return</code> an optional value, <code>throw</code> naming a trap identity, <code>rethrow</code> naming a catch entry, <code>end-finally</code>, or <code>unreachable</code> naming why the block cannot be reached.</p>
+</li>
+<li id="CMP-MIR-002(2)" data-kind="clause">
+<p>Each form names every target, trap, or value it needs to fully describe the control transfer, and every terminator carries a source span.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-003" data-kind="rule">
+<h3>CMP-MIR-003 — temp, constant, or poison operand</h3>
+<ol>
+<li id="CMP-MIR-003(1)" data-kind="clause">
+<p>Numeric operators take matching <code>I32</code>, <code>U8</code>, <code>F32</code>, <code>I64</code>, or <code>F64</code> operands, and a <code>NumericConvert</code> rvalue converts between those five representations, its operand's representation naming the source and its destination's the target.</p>
+</li>
+<li id="CMP-MIR-003(2)" data-kind="clause">
+<p>A value used as an rvalue input is exactly one of three kinds: a reference to a previously computed temporary, a constant, or a <code>poison</code> placeholder that carries only its expected type.</p>
+</li>
+<li id="CMP-MIR-003(3)" data-kind="clause">
+<p>Poison stands for a value that could not be produced after an error was already diagnosed; it is structurally well-formed MIR, not an omitted or missing operand.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-004" data-kind="rule">
+<h3>CMP-MIR-004 — representation and type are separate facts</h3>
+<ol>
+<li id="CMP-MIR-004(1)" data-kind="clause">
+<p>Every MIR value carries a physical representation — one of fourteen fixed runtime storage kinds (<code>I32</code>, <code>Bool</code>, <code>U8</code>, <code>F32</code>, <code>I64</code>, <code>F64</code>, <code>String</code>, <code>Array</code>, <code>Handle</code>, <code>Object</code>, <code>Address</code>, <code>TypeId</code>, <code>Token</code>, <code>Capability</code>) — and, separately, a semantic type reference back into the typed program's type system; the two are tracked independently, never merged into one fact.</p>
+</li>
+<li id="CMP-MIR-004(2)" data-kind="clause">
+<p>A type reference stays generic-parameter-aware: it can name an unresolved generic parameter position directly, so MIR is not required to be fully monomorphized before it is well-formed.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-005" data-kind="rule">
+<h3>CMP-MIR-005 — control-flow graph is derived, not stored</h3>
+<ol>
+<li id="CMP-MIR-005(1)" data-kind="clause">
+<p>The control-flow graph over a function body's blocks — normal successor/predecessor edges and exceptional-successor edges — is derived on demand from the body's terminators, statements, and exception regions; it is never itself part of the stored body.</p>
+</li>
+<li id="CMP-MIR-005(2)" data-kind="clause">
+<p>Normal edges come from a <code>goto</code> target, both targets of a <code>branch</code> (deduplicated when equal), and the resume block named by an in-block finally-enter statement, all folded into the same ordinary edge set.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-006" data-kind="rule">
+<h3>CMP-MIR-006 — exception protection as a side table</h3>
+<ol>
+<li id="CMP-MIR-006(1)" data-kind="clause">
+<p>Exception protection is recorded as a body-level side table of regions, each naming its protected blocks and its catch/finally handler entry blocks, kept separate from the terminators of the protected blocks themselves.</p>
+</li>
+<li id="CMP-MIR-006(2)" data-kind="clause">
+<p>Every protected block gets one exceptional edge to each handler entry in its region; a handler is either a <code>catch</code> naming a trap identity or a <code>finally</code>.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-007" data-kind="rule">
+<h3>CMP-MIR-007 — one-based arena identity</h3>
+<ol>
+<li id="CMP-MIR-007(1)" data-kind="clause">
+<p>Every arena-addressed entity in a MIR program or function body — block, temporary, local, function, template, signature, import — is identified by a 1-based index within its own table; index 0 is a reserved sentinel that never names a real entity.</p>
+</li>
+<li id="CMP-MIR-007(2)" data-kind="clause">
+<p>Locals (named, possibly-parameter storage) and temporaries (unnamed intermediate values) occupy distinct identity spaces, each held in its own table scoped to one function body.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-008" data-kind="rule">
+<h3>CMP-MIR-008 — freeze once, fully terminated</h3>
+<ol>
+<li id="CMP-MIR-008(1)" data-kind="clause">
+<p>A function body under construction refuses any further statement, and refuses a second terminator, once a block already carries a terminator.</p>
+</li>
+<li id="CMP-MIR-008(2)" data-kind="clause">
+<p>Freezing it requires a valid entry block that the body owns and requires every block to already carry a terminator; an incomplete or invalid body is refused rather than silently accepted.</p>
+</li>
+<li id="CMP-MIR-008(3)" data-kind="clause">
+<p>Block identity is assigned deterministically in creation order, and a body — like a whole program — can be frozen only once; a second freeze is refused.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-009" data-kind="rule">
+<h3>CMP-MIR-009 — uniform call-site shape</h3>
+<ol>
+<li id="CMP-MIR-009(1)" data-kind="clause">
+<p>A call site is represented the same way regardless of dispatch mechanism: one target descriptor selects among direct, virtual (vtable slot), interface (interface slot), imported, closure, or generic-template dispatch.</p>
+</li>
+<li id="CMP-MIR-009(2)" data-kind="clause">
+<p>Every call carries the same signature reference, argument list, and generic-argument list shape independent of how the callee is resolved.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-010" data-kind="rule">
+<h3>CMP-MIR-010 — cached constant callable</h3>
+<ol>
+<li id="CMP-MIR-010(1)" data-kind="clause">
+<p>A referenced module or class-scoped static constant has one generated zero-argument function, with an explicit origin identifying its declaration and a result of the constant's semantic type.
+A struct result returns by value, as the function's declared type says: the function unboxes the cache's rooted box into its own storage and returns it, and the return copies it into storage the reader owns (<code>VM-EXEC-008(2)</code>); an imported getter's result is read the same way.
+Constant functions follow existing callables in deterministic first lowering demand order.
+Exported class constants also demand a function even without a local read; these follow locally demanded constants in declaration order.
+Every read, including dependent initializers, calls the corresponding function.</p>
+</li>
+<li id="CMP-MIR-010(2)" data-kind="clause">
+<p>That function lowers the initializer once and retains the acquire, ready, publish, read and abort protocol.
+First-read evaluation, source initialization order, shared value identity and trap behavior are unchanged.
+Unreferenced private constants generate no function.
+A class constant function projects to a static callable owned by the declaring class, named <code>static const:Name</code>; the colon makes its identity distinct from every source identifier.
+Its exported contract reuses existing RMOD v6 static callables without a format change.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="TE1Q080GKQ" data-kind="section">
+<h2>Amendment notes</h2>
+<p>2026-11-27: <code>CMP-MIR-010(1)</code>: a struct constant's function returns the struct by value, as its declared type says, instead of the cache's box, and its readers no longer unbox.</p>
+<p>2026-10-01 (L-070): added non-generic class-scoped static constants, cached initializer reuse and TypeScript static readonly lowering.</p>
+</section>
+<section id="3XM3J0ZAS7" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="YF96QH1DEN" data-kind="table-row"><td>CMP-MIR-001(1)</td><td><code>MirBuilderClauseConformanceTests.FreezePreservesCreationOrderAndExplicitControlFlowAndCannotRepeat</code></td><td>structural</td></tr>
+<tr id="D30W5ARX6P" data-kind="table-row"><td>CMP-MIR-001(2)</td><td><code>MirBuilderClauseConformanceTests.FreezePreservesCreationOrderAndExplicitControlFlowAndCannotRepeat</code></td><td>structural</td></tr>
+<tr id="Q3TTJBVJP7" data-kind="table-row"><td>CMP-MIR-001(3)</td><td><code>MirBuilderClauseConformanceTests.FreezePreservesCreationOrderAndExplicitControlFlowAndCannotRepeat</code></td><td>structural</td></tr>
+<tr id="29J599JGZR" data-kind="table-row"><td>CMP-MIR-002(1)</td><td><code>ConstructionAndRuntimeLoweringTests.NeverCallsLowerWithoutDestinationsAndTerminateTheirControlFlow</code>, <code>MirVerifierTests.AcceptsThrowAndRecoveryUnreachableTerminators</code></td><td>structural</td></tr>
+<tr id="79WDGTKHEF" data-kind="table-row"><td>CMP-MIR-002(2)</td><td><code>ConstructionAndRuntimeLoweringTests.LoweredControlTransfersRetainSourceSpansAndExplicitTargets</code></td><td>structural</td></tr>
+<tr id="59PZVNHMSQ" data-kind="table-row"><td>CMP-MIR-003(1)</td><td><code>MirVerifierTests.AcceptsEveryBinaryOperatorWithItsRequiredType</code>, <code>MirVerifierTests.AcceptsEveryUnaryOperatorWithItsRequiredType</code>, <code>MirVerifierTests.RejectsBinaryOperatorWithWrongOperandKinds</code></td><td>structural</td></tr>
+<tr id="D05HEGNPGQ" data-kind="table-row"><td>CMP-MIR-003(2)</td><td><code>MirBuilderClauseConformanceTests.LocalsTempsAndPoisonPreserveSeparateSemanticAndPhysicalTypes</code></td><td>structural</td></tr>
+<tr id="JF69QPG2CD" data-kind="table-row"><td>CMP-MIR-003(3)</td><td><code>MirBuilderClauseConformanceTests.LocalsTempsAndPoisonPreserveSeparateSemanticAndPhysicalTypes</code></td><td>structural</td></tr>
+<tr id="NK5EQ631S8" data-kind="table-row"><td>CMP-MIR-004(1)</td><td><code>MirBuilderClauseConformanceTests.LocalsTempsAndPoisonPreserveSeparateSemanticAndPhysicalTypes</code></td><td>structural</td></tr>
+<tr id="3D4ZNKTYM9" data-kind="table-row"><td>CMP-MIR-004(2)</td><td><code>MirVerifierTests.AcceptsTemplateSignatureOverItsDeclaredGenericParameter</code></td><td>structural</td></tr>
+<tr id="C004213HCE" data-kind="table-row"><td>CMP-MIR-005(1)</td><td><code>MirBuilderClauseConformanceTests.FreezePreservesCreationOrderAndExplicitControlFlowAndCannotRepeat</code></td><td>structural</td></tr>
+<tr id="8V8MNCACJN" data-kind="table-row"><td>CMP-MIR-005(2)</td><td><code>ControlFlowGraphTests.DerivesNormalSuccessorsAndPredecessorsWithoutDuplicateEdges</code>, <code>ControlFlowGraphTests.RepresentsFinallyCleanupAndResumeAsNormalEdges</code></td><td>structural</td></tr>
+<tr id="R3P52XYW1C" data-kind="table-row"><td>CMP-MIR-006(1)</td><td><code>ControlFlowGraphTests.KeepsExceptionalSuccessorsSeparateAndDeduplicated</code></td><td>structural</td></tr>
+<tr id="BJTWVNJK41" data-kind="table-row"><td>CMP-MIR-006(2)</td><td><code>ControlFlowGraphTests.KeepsExceptionalSuccessorsSeparateAndDeduplicated</code></td><td>structural</td></tr>
+<tr id="5TXCSANDHK" data-kind="table-row"><td>CMP-MIR-007(1)</td><td><code>ControlFlowGraphTests.IgnoresMalformedTargetsWhileBuildingDiagnosticAnalysisView</code></td><td>structural</td></tr>
+<tr id="JJWB77FTAF" data-kind="table-row"><td>CMP-MIR-007(2)</td><td><code>MirBuilderClauseConformanceTests.LocalsTempsAndPoisonPreserveSeparateSemanticAndPhysicalTypes</code></td><td>structural</td></tr>
+<tr id="WTWK7HCE6B" data-kind="table-row"><td>CMP-MIR-008(1)</td><td><code>MirBuilderClauseConformanceTests.ATerminatedBlockRejectsMoreStatementsAndASecondTerminator</code></td><td>structural</td></tr>
+<tr id="J73QP9D5R1" data-kind="table-row"><td>CMP-MIR-008(2)</td><td><code>MirBuilderClauseConformanceTests.FreezeRequiresAnOwnedEntryAndATerminatorForEveryBlock</code></td><td>structural</td></tr>
+<tr id="SJBEV0KKTR" data-kind="table-row"><td>CMP-MIR-008(3)</td><td><code>MirBuilderClauseConformanceTests.FreezePreservesCreationOrderAndExplicitControlFlowAndCannotRepeat</code></td><td>structural</td></tr>
+<tr id="QANKB5ZWZG" data-kind="table-row"><td>CMP-MIR-009(1)</td><td><code>MirVerifierTests.AcceptsEveryCallTargetForm</code></td><td>structural</td></tr>
+<tr id="FHJ6KXCE8E" data-kind="table-row"><td>CMP-MIR-009(2)</td><td><code>ConstructionAndRuntimeLoweringTests.DirectTemplateAndClosureCallsCarryTheSameExplicitCallSiteFields</code></td><td>structural</td></tr>
+<tr id="SW57PTTFD8" data-kind="table-row"><td>CMP-MIR-010(1)</td><td><code>PipelineClauseConformanceTests.ConstantReadersShareOneGeneratedInitializer</code>, <code>StaticConstantTests.ExportedConstantsSurviveSeparateCompilation</code>, <code>StaticConstantTests.RillConstantsReadDependenciesAndInitializeOnceAcrossReaders</code>, <code>StructReturnRepresentationTests.StructConstantGettersReturnTheirStructByValue</code>, <code>StructReturnRepresentationTests.StructConstantsKeepTheirReferencesAcrossRepeatedReads</code></td><td>structural and executable</td></tr>
+<tr id="ERR2FBN0DW" data-kind="table-row"><td>CMP-MIR-010(2)</td><td><code>PipelineClauseConformanceTests.ConstantReadersShareOneGeneratedInitializer</code>, <code>PipelineClauseConformanceTests.UnreadConstantDependenciesGenerateNoFunctions</code>, <code>StaticConstantTests.FailedClassInitializersAbortAndDoNotRunAgain</code></td><td>structural and executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

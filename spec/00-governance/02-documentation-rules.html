@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Documentation rules</title>
+<article id="DOC-RULES" data-kind="governance">
+<h1>Documentation rules</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Documentation rules</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="F2MM2BMCY5" data-kind="section">
+<h2>Public voice</h2>
+<section id="DOC-RULES-001" data-kind="rule">
+<h3>DOC-RULES-001 — Specify the contract independently of implementation status</h3>
+<ol>
+<li id="DOC-RULES-001(1)" data-kind="clause">
+<p>Specification prose must state definitions, validity conditions, required behavior, permitted choices, and failure behavior directly.</p>
+</li>
+<li id="DOC-RULES-001(2)" data-kind="clause">
+<p>A requirement describes the contract an implementation must satisfy, regardless of whether implementation or verification is complete.</p>
+</li>
+<li id="DOC-RULES-001(3)" data-kind="clause">
+<p>Use present-tense definitions for terms and relations, <code>must</code> and <code>must not</code> for obligations and prohibitions, and <code>may</code> for permitted choices.</p>
+</li>
+<li id="DOC-RULES-001(4)" data-kind="clause">
+<p>An algorithm or representation is binding only to the extent the owning chapter specifies it as part of the contract.</p>
+</li>
+<li id="DOC-RULES-001(5)" data-kind="clause">
+<p>Implementation paths, helper names, test results, and implementation history must not serve as the authority for a rule.</p>
+</li>
+<li id="DOC-RULES-001(6)" data-kind="clause">
+<p>Place evidence and implementation status in conformance material.</p>
+</li>
+<li id="DOC-RULES-001(7)" data-kind="clause">
+<p>Explanations and examples must remain distinguishable from requirements.</p>
+</li>
+<li id="DOC-RULES-001(8)" data-kind="clause">
+<p>Public chapters must not depend on migration history, abandoned designs, or private decision records for their meaning.</p>
+</li>
+</ol>
+</section>
+<section id="DOC-RULES-002" data-kind="rule">
+<h3>DOC-RULES-002 — separate explanation from decision history</h3>
+<ol>
+<li id="DOC-RULES-002(1)" data-kind="clause">
+<p>Architecture prose may explain relationships that let a reader predict system behavior.
+For example, a shared-nothing heap implies a copied boundary.</p>
+</li>
+<li id="DOC-RULES-002(2)" data-kind="clause">
+<p>The rule that owns a decision states the decision's lasting reason where one explains the choice, in a closing paragraph beginning <strong>Why.</strong> that remains distinguishable from the requirement; not every rule needs one.
+A component README may own a component-local reason.
+Alternative analysis, experiments, and historical context belong in the project's version history (the engineering log) and are not required to understand the distributed specification.</p>
+</li>
+<li id="DOC-RULES-002(3)" data-kind="clause">
+<p>The engineering log is not authority.</p>
+</li>
+<li id="DOC-RULES-002(4)" data-kind="clause">
+<p>Public chapters remain complete when the log is unavailable.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A reader should be able to predict the system's behavior from the public chapter alone, so a decision's reason sits with the rule that owns it and not in a separate record.
+Version history can answer a historian's question without becoming a dependency of the specification.</p>
+</section>
+</section>
+<section id="Z5CVNFX92F" data-kind="section">
+<h2>Representation</h2>
+<section id="DOC-RULES-003" data-kind="rule">
+<h3>DOC-RULES-003 — use implementation-neutral notation</h3>
+<p>Technical structures and algorithms use:</p>
+<ul>
+<li>EBNF for source syntax;</li>
+<li>neutral record or schema notation for data structures;</li>
+<li>tables for exact mappings and layouts;</li>
+<li>pseudocode for algorithms;</li>
+<li>equations for evaluation rules; and</li>
+<li>diagrams for relationships, state, and interaction.</li>
+</ul>
+<p>C# and C++ listings are not the default documentation notation.
+Language- specific code is appropriate when defining source syntax, demonstrating a program, or documenting an operational command.</p>
+</section>
+<section id="DOC-RULES-004" data-kind="rule">
+<h3>DOC-RULES-004 — use the smallest useful diagram</h3>
+<p>Use diagrams when they materially clarify a relationship:</p>
+<ul>
+<li>flowcharts for pipelines and lowering;</li>
+<li>sequence diagrams for interactions;</li>
+<li>state diagrams for lifecycles;</li>
+<li>class or entity diagrams for conceptual structure; and</li>
+<li>byte-layout tables or diagrams for wire formats.</li>
+</ul>
+<p>A diagram is never the sole definition of a normative rule.
+Adjacent prose or a table defines exact behavior.
+Every diagram uses meaningful labels and is understandable without color.</p>
+</section>
+</section>
+<section id="68PPSSM3CH" data-kind="section">
+<h2>Rule construction</h2>
+<section id="DOC-RULES-005" data-kind="rule">
+<h3>DOC-RULES-005 — Rule ownership and numbered clauses</h3>
+<ol>
+<li id="DOC-RULES-005(1)" data-kind="clause">
+<p>Every normative rule must have one stable identifier and one owning chapter.</p>
+</li>
+<li id="DOC-RULES-005(2)" data-kind="clause">
+<p>Other chapters must reference that rule instead of duplicating its requirements.</p>
+</li>
+<li id="DOC-RULES-005(3)" data-kind="clause">
+<p>A rule containing independently applicable obligations must separate them into numbered clauses.</p>
+</li>
+<li id="DOC-RULES-005(4)" data-kind="clause">
+<p>Conditions and exceptions must remain attached to the requirement they qualify.</p>
+</li>
+<li id="DOC-RULES-005(5)" data-kind="clause">
+<p>A definition, required result, failure case, and ordering constraint may be separate clauses within the same rule when they form one contract.</p>
+</li>
+<li id="DOC-RULES-005(6)" data-kind="clause">
+<p>A numbered clause is cited as the parent rule identifier followed by its number in parentheses, for example VM-LOAD-012(2).</p>
+</li>
+<li id="DOC-RULES-005(7)" data-kind="clause">
+<p>The parent identifier continues to identify the complete rule; numbered clauses do not create additional top-level rule identifiers.</p>
+</li>
+</ol>
+</section>
+<section id="DOC-RULES-006" data-kind="rule">
+<h3>DOC-RULES-006 — define failures with success</h3>
+<p>An operation defines its successful result and every relevant failure channel together, including invalid input, unavailable resources, authority failure, cancellation, and peer termination.</p>
+</section>
+<section id="DOC-RULES-007" data-kind="rule">
+<h3>DOC-RULES-007 — examples are subordinate</h3>
+<ol>
+<li id="DOC-RULES-007(1)" data-kind="clause">
+<p>Examples demonstrate identified rules.
+They do not establish semantics.</p>
+</li>
+<li id="DOC-RULES-007(2)" data-kind="clause">
+<p>An example that conflicts with its owning rule is defective.</p>
+</li>
+</ol>
+</section>
+<section id="DOC-RULES-008" data-kind="rule">
+<h3>DOC-RULES-008 — open decisions are explicit</h3>
+<ol>
+<li id="DOC-RULES-008(1)" data-kind="clause">
+<p>Only draft chapters contain an <code>Open decisions</code> section.</p>
+</li>
+<li id="DOC-RULES-008(2)" data-kind="clause">
+<p>Each item is phrased so that one ruling closes it.</p>
+</li>
+<li id="DOC-RULES-008(3)" data-kind="clause">
+<p>Approved and normative chapters contain no open decisions.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="MA5G6WHH1G" data-kind="section">
+<h2>Language and style</h2>
+<ul>
+<li>Use <code>Caldril</code>, <code>Rdpg</code>, <code>RMOD</code>, <code>CST</code>, <code>HIL</code>, and <code>VM</code> consistently.</li>
+<li>Define a term before relying on it.</li>
+<li>Prefer precise short sentences to slogans.</li>
+<li>Use <code>must</code> for requirements, <code>must not</code> for prohibitions, and <code>may</code> for permission.
+A present-tense definition also constrains conformance.
+Use <code>should</code> only for an explicitly recommended (<code>SHOULD</code>) rule.</li>
+<li>Do not use a code symbol as the only explanation of a concept.</li>
+<li>Keep operational commands in component READMEs or explicitly operational appendices.</li>
+<li>Documents follow kn's writing guideline (<code>docs/writing.md</code> in the knowledge repository), so that kn links them exactly.</li>
+</ul>
+</section>
+<section id="C6Q8WZ37A7" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr><td>DOC-RULES-001, DOC-RULES-002</td><td><code>eng/check-docs.ps1</code> rejects prohibited implementation-history framing in distributed documentation</td><td>structural</td></tr>
+<tr><td>DOC-RULES-003, DOC-RULES-004</td><td>promotion review uses this chapter and <code>chapter-template.html</code>; Mermaid and code fences are checked structurally</td><td>structural</td></tr>
+<tr><td>DOC-RULES-005, DOC-RULES-006, DOC-RULES-007, DOC-RULES-008</td><td><code>eng/check-docs.ps1</code> validates unique rule IDs, part indexes, links, authority, and open-decision placement</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

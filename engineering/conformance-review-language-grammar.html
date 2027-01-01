@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Language grammar ownership review log</title>
+<article id="53369XNYG7" data-kind="log">
+<h1>Language grammar ownership review log</h1>
+<p><code>GrammarBoundaryConformanceTests</code> tests the executable syntax portions of the concordance.
+Chapter ownership is editorial authority, not something that parsing, binding or running a program can establish.</p>
+<table>
+<thead>
+<tr><th>Clause</th><th>Justification</th></tr>
+</thead>
+<tbody>
+<tr id="0B4PW4F7S0" data-kind="table-row"><td>LANG-GRAM-005(2), ownership portion</td><td>The new intrinsic declaration test checks actual contract/tier/failure syntax. Which part owns contract ids and operand recipes is a normative carve-out, requiring document review rather than another parser assertion.</td></tr>
+<tr id="KB78VDXWPG" data-kind="table-row"><td>LANG-GRAM-006(2), ownership portion</td><td>The new base-class test accepts a qualified name and rejects type arguments, establishing the executable syntax boundary. Assignment to LANG-OBJECTS remains an editorial ownership rule.</td></tr>
+<tr id="8FN84V4RWN" data-kind="table-row"><td>LANG-GRAM-007(2), ownership portion</td><td>The new try/catch/throw fixture checks the syntax forms. Their assignment to LANG-TRAPS cannot be proved by the runtime's handling of a trap.</td></tr>
+<tr id="HH7KZ0YH1P" data-kind="table-row"><td>LANG-GRAM-009(1), ownership portion</td><td>The new async function/method/interface/lambda fixture checks embedded syntax. No top-level production ownership for LANG-FUNCTIONS/LANG-ASYNC is an allocation of document responsibility, not a separate executable rule.</td></tr>
+<tr id="C6ZNB38KMZ" data-kind="table-row"><td>LANG-GRAM-009(2), ownership portion</td><td>Both dispatch modifier spellings are tested in their actual class-behavior grammar slot. Assignment of that slot to LANG-DECL rather than LANG-FUNCTIONS requires document review.</td></tr>
+</tbody>
+</table>
+</article>

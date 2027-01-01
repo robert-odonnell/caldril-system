@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Host natives ABI</title>
+<article id="CONTRACT-HOST-NATIVES" data-kind="specification">
+<h1>Host natives ABI</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Host natives ABI</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-HOST-ABI</li><li>CONTRACT-RMOD</li><li>VM-NATIVE</li></ul></td></tr>
+</table>
+<section id="BWZ634MPBE" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter owns the C boundary through which a host implements native interfaces (section 8.9 of the TypeScript profile): registering libraries, granting rights, learning the program's bindings and type witnesses, reading arguments and building results in a call, and reading the run's typed result.
+The declarations are <code>components/caldril-vm/include/caldril/caldril_native.h</code>.
+Native interfaces stand beside world services (<code>CONTRACT-WORLD-SERVICES</code>) for a host with a rich API: a service is a request-and-completion protocol whose generated adapters would dominate such a program's compile time and module size, while a native interface is one only the host implements, called directly, and bound and checked when the program loads.
+They belong to the Host ABI and follow its version (<code>CONTRACT-HOST-ABI</code>).</p>
+</section>
+<section id="9BDV9XMFAM" data-kind="section">
+<h2>Model</h2>
+<p>A host registers each library on the machine before entry selection, or on the program builder before preparation.
+Entry selection or preparation binds every native the program names (<code>VM-NATIVE-001</code>) and calls the bind callbacks, where the host resolves the witnesses it needs.
+Native grants belong to each machine.
+A call reaches the host's callback with a call context and cells valid for that call.
+After the run, the host reads the entry's result.
+Destroying the machine finalises every live host object.</p>
+</section>
+<section id="C120MF2Y0Z" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CONTRACT-NATIVES-001" data-kind="rule">
+<h3>CONTRACT-NATIVES-001 — Registration</h3>
+<ol>
+<li id="CONTRACT-NATIVES-001(1)" data-kind="clause"><code>rill_native_register</code> copies a <code>rill_native_library</code> (its <code>struct_size</code>, name, version, rights domain of at most 32 named rights where right <code>i</code> is bit <code>i</code>, interfaces, optional finaliser and bind callback, and userdata) into a machine before <code>rill_machine_select_entry</code>.
+<code>rill_program_native_register</code> copies the same registration into a program builder before <code>rill_program_prepare</code> (Host ABI 2.5, <code>CONTRACT-HOST-011(1)</code>).
+Both refuse a second library of the same name.</li>
+<li id="CONTRACT-NATIVES-001(2)" data-kind="clause">An interface names its required rights, its optional factory and its methods; a method names its symbol, its optional slot kinds (<code>&lt;result&gt;:&lt;arguments&gt;</code>, the receiver included, one letter each: <code>v</code> void, <code>z</code> bool, <code>i</code> i32, <code>b</code> u8, <code>l</code> i64, <code>f</code> f32, <code>d</code> f64, <code>s</code> string or string choice, <code>a</code> array, <code>o</code> any other reference, a nullable scalar included, and <code>S</code> for a string array result as specified in <code>CONTRACT-NATIVES-008</code>), its required rights and its callback.</li>
+<li id="CONTRACT-NATIVES-001(3)" data-kind="clause"><code>rill_native_grant</code> grants the machine rights of a registered library, replacing an earlier grant, and refuses rights outside the library's domain.
+A fresh machine checks its grants at entry selection.
+A machine created from a prepared program checks its own grants before its drive starts.
+The host can use <code>rill_native_set_userdata</code> before that drive to replace the library's default userdata on that machine for calls, factories and finalisers (<code>CONTRACT-HOST-011(3)</code>).
+This grant is the root isolate's; a child holds only the grants its spawn manifest names (<code>VM-NATIVE-004(1)</code>).</li>
+<li id="CONTRACT-NATIVES-001(4)" data-kind="clause">A library's methods, factories, finalisers and lifecycle callbacks must be safe for concurrent calls from every execution context of the machine, contexts sharing callback userdata included: natives run in the calling isolate's context (<code>VM-NATIVE-004(1)</code>).
+Host ABI 3.4 extends the size-versioned <code>rill_native_library</code> with optional <code>isolate_open(userdata, isolate, instance_out)</code>, <code>isolate_close(userdata, isolate, instance)</code> and <code>isolate_finalize(userdata, instance, host_id)</code>.
+Registration accepts the earlier layouts and reads a tail field only when it is present in full.
+Open returning zero records an instance, which may be null; any other return refuses the open.
+Close receives that instance and the isolate's id.
+When supplied, the instance-aware finaliser replaces the legacy one and receives the object's owning instance, or null for a library without an opener.</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-002" data-kind="rule">
+<h3>CONTRACT-NATIVES-002 — Binding and the bind callback</h3>
+<ol>
+<li id="CONTRACT-NATIVES-002(1)" data-kind="clause"><code>rill_machine_select_entry</code> and <code>rill_program_prepare</code> refuse a program whose natives do not bind, with <code>RILL_E_MODULE</code> and the diagnostic <code>VM-NATIVE-001</code> describes.</li>
+<li id="CONTRACT-NATIVES-002(2)" data-kind="clause">When the program imports natives, each registered library's bind callback runs once after binding, with the machine and the library's registration index.
+At preparation that machine argument is a read-only view for binding and witness queries, valid for the callback.
+Machines subsequently created from the program reuse the bindings.
+A callback can refuse the program by returning text, prefixed in the diagnostic with the library's name.</li>
+<li id="CONTRACT-NATIVES-002(3)" data-kind="clause">In the bind callback and on the resulting machine until destruction, <code>rill_native_binding_count</code>, <code>rill_native_binding_get</code> and <code>rill_native_binding_arg</code> report the library, interface, symbol (empty for a factory), flags (<code>RILL_NATIVE_CREATE</code>, <code>RILL_NATIVE_STATIC</code>), arity, result witness and argument witnesses, a method's receiver first.
+Identical signatures share one binding across imports.
+Structurally different arities, result witnesses or argument witnesses for the same library, interface, symbol and flags refuse entry selection or preparation with <code>RILL_E_MODULE</code> and <code>NativeSignatureMismatch</code>, naming the symbol and both signatures (<code>VM-NATIVE-001(5)</code>).</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-003" data-kind="rule">
+<h3>CONTRACT-NATIVES-003 — Type witnesses</h3>
+<ol>
+<li id="CONTRACT-NATIVES-003(1)" data-kind="clause">A <code>rill_type</code> is a witness (<code>VM-NATIVE-002</code>), 0 being none; witnesses are 1 to <code>rill_native_type_count() - 1</code> and stay valid until the machine is destroyed.</li>
+<li id="CONTRACT-NATIVES-003(2)" data-kind="clause"><code>rill_native_type_kind</code>, <code>_nullable</code>, <code>_name</code> (a record's, class's or native interface's qualified name), <code>_items</code> and <code>_item</code> (union members, fields, tuple elements, type arguments, an array's element), <code>_field</code> (a record's or class's field name by the same index) and <code>_choices</code> and <code>_choice</code> describe a witness.</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-004" data-kind="rule">
+<h3>CONTRACT-NATIVES-004 — The call</h3>
+<ol>
+<li id="CONTRACT-NATIVES-004(1)" data-kind="clause">
+<p>A callback returns 0 on success; any other value traps <code>NativeFailed</code> (<code>RILL_TRAP_NATIVE_FAILED</code>, 29) with the message it set through <code>rill_native_fail</code>.
+If host allocation prevents copying that message, the trap reports <code>native failed</code>.
+A host allocation failure during a native call or its trap reporting uses a fixed diagnostic and zero stack frames (VM-GC-003(6)).
+A builder's recorded trap takes precedence over a later callback exception.
+If allocation fails while reporting a recorded trap, the fixed diagnostic retains its trap code.
+An exception must not cross the boundary.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(2)" data-kind="clause">
+<p><code>rill_native_arg_count</code>, <code>rill_native_arg</code>, <code>rill_native_arg_type</code>, <code>rill_native_result_type</code>, <code>rill_native_call_binding</code> and <code>rill_native_call_machine</code> describe the call; <code>rill_native_return</code> sets its result.
+With the <code>native-isolates</code> feature (Host ABI 3.4), <code>rill_native_call_isolate</code> returns the calling isolate's id, local to the machine's execution: 1 for the root, 0 for an invalid context.
+The machine and the isolate id together identify the caller.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(3)" data-kind="clause">
+<p>A value is a cell: a scalar's bits (an <code>i64</code> or <code>f64</code> whole), or a reference in the low 32 bits with 0 for an absent one; a nullable scalar is a box.
+A host has one absent value: null and undefined both reach it as 0, as an argument, element, field or map entry, by the cell's type, so a scalar 4 is unchanged.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(4)" data-kind="clause">
+<p>The reading verbs (<code>rill_value_is_null</code>, <code>_unbox</code>, <code>_string</code>, <code>_length</code>, <code>_element</code>, <code>_field</code>, <code>_member</code>, <code>_type</code>, <code>_host_id</code>) and building verbs (<code>rill_new_string</code>, <code>rill_new_array</code>, <code>rill_array_set</code>, <code>rill_new_record</code>, <code>rill_record_set</code>, <code>rill_box</code>, <code>rill_new_host</code>) take witnesses; <code>rill_value_member</code> names a union value's arm and <code>rill_value_type</code> the exact witness of a record, class instance or host object.
+<code>rill_new_string</code> validates the lent bytes before allocating.
+It accepts empty strings and embedded zero bytes and copies the bytes verbatim on success.
+A byte length above 2,147,483,647 or ill-formed UTF-8 returns nonzero, leaves the output cell and heap unchanged, and traps <code>NativeFailed</code> even if the callback reports success.
+A string accounts for <code>32 + length</code> heap bytes and one live allocation.
+Before reading the lent bytes, the builder checks the single allocation and remaining heap and live-allocation limits.
+Exceeding a limit traps <code>BudgetExhausted</code>.
+After those checks, a counted drive charges the creating validation and copy as one logical byte walk and adds eight units on successful allocation.
+An invalid string pays for the examined prefix.
+The copy caches its text facts.
+<code>rill_native_return</code> refuses ill-formed UTF-8 in a string returned directly, as a string choice, as a present optional, or as the active arm of a union.
+The same check applies to strings reached through a result's reference fields and array elements, after the callback has finished and before the result is published.
+Ill-formed UTF-8 traps <code>NativeFailed</code>.
+A counted drive charges one unit per slot of each class layout, reference offset of each boxed aggregate, element of each reference array, and reference payload of each interface or result wrapper it visits.
+The walk examines each container at most once and can overdraw the slice.
+String classification uses the creating copy's validation charge.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(5)" data-kind="clause">
+<p><code>rill_new_host</code> with a witness of a native interface and an id makes a host object, or returns the live one for that id (<code>VM-NATIVE-005</code>).
+<code>rill_new_host_in_library</code> does the same for an object that another registered library owns, named by its registration index; that library must register the interface, and the object's identity and finalisation are its own.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(6)" data-kind="clause">
+<p>A class a template stamps is read and built like any class through its witness's fields; an instance of a class of the role <code>Map</code> (<code>VM-LOAD-009(6)</code>), such as TypeScript's <code>Map&lt;K, V&gt;</code> (kind <code>RILL_TYPE_MAP</code>), through <code>rill_value_map_length</code> and <code>rill_value_map_entry</code> (live entries in insertion order) and <code>rill_new_map</code> and <code>rill_map_add</code> (an entry appended).
+In the layout of keys and values in an array each, a string key already present is refused.
+In the layout of an object for each entry, any key already present is refused, a key of <code>-0</code> is stored as <code>0</code>, and the map is built without its bucket index (<code>slots</code> is empty), which its class makes on first use.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(7)" data-kind="clause">
+<p>A callback receives an opaque <code>rill_native_call</code> (<code>uint64_t</code>) by value, with the machine generation in the high 32 bits and the machine's callback counter in the low 32 bits.
+Both fields start at one.
+The loaded runtime assigns a never-reused generation at machine creation, including for machines created from prepared programs.
+Program builders are binding views and consume no generations.
+Each runtime instance can admit 4,294,967,295 machines over its lifetime.
+At generation exhaustion, both machine creation verbs return <code>RILL_E_STATE</code> with a null output.
+Admission and counter limits are identical on native and WebAssembly.</p>
+<p>Call verbs accept only the context of the current callback on the thread running that callback: the driving thread for the root, the isolate's own execution context for a child (<code>HOST-NATIVE-003(2)</code>).
+If a callback drives another machine on that thread, the nested callback is current until it returns.
+Zero, stale, foreign-thread and other-machine contexts are refused before any machine state or output is touched.
+Invalid calls return zero or null from value queries, nonzero from fallible verbs, or do nothing from the void return verb.
+A context expires when its callback returns, including on failure.
+Contexts are scoped to the loaded runtime instance.</p>
+<p>A machine issues at most 4,294,967,295 contexts during its lifetime.
+The counter is spent once per callback invocation, even on callback failure.
+After issuing the final context, the next attempted dispatch traps <code>BudgetExhausted</code> without calling the host.
+Other machines retain their own counter capacity.
+The counter is machine-wide and issues unique contexts across the machine's concurrent execution contexts.
+A borrowed reference cell belongs to the calling isolate's heap and is valid only for the current callback in that execution context.
+The VM may borrow the calling fiber's invocation ancestry while the fiber is suspended for the callback.
+Any API that can resume the calling fiber, or invalidate the fiber or its borrowed storage, during the callback must first copy the complete invocation ancestry into call-owned storage: the fiber ID and frame ID pairs, in their original order.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(8)" data-kind="clause">
+<p>With the <code>native-isolates</code> feature, <code>rill_native_call_instance</code> returns the called library's instance in the calling isolate, or null for an invalid context or a library without an opener.
+The instance is valid for as long as it is open, within the call-context scope of clause 7. Caldril.Hosting exposes it as <code>RillNativeCall.Instance</code> and keeps a managed instance rooted until its close.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(9)" data-kind="clause">
+<p>A method or factory that returns or unwinds with non-default floating-point controls traps the calling fiber <code>FloatingPointEnvironment</code> (32); the VM restores the canonical controls first (<code>VM-EXEC-018(1)</code>).
+Accrued exception flags are not controls.
+The trap code is runtime-only: no module names it.</p>
+</li>
+<li id="CONTRACT-NATIVES-004(10)" data-kind="clause">A value that a host hands back is checked against the type that the program declares for it.
+A present value declared as a native interface must be a live host object of the calling isolate, made as that interface or as one derived from it.
+A host object is refused where another type is declared, except as a member of a union that has its interface, or where the type is one that holds any object.
+A string and an array must be one.
+A returned value that does not fit traps <code>TypeMismatch</code>, naming the native and the declared type.
+In <code>rill_array_set</code>, <code>rill_record_set</code> and <code>rill_map_add</code> it returns nonzero and leaves the container unchanged.</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-005" data-kind="rule">
+<h3>CONTRACT-NATIVES-005 — The run's result</h3>
+<ol>
+<li id="CONTRACT-NATIVES-005(1)" data-kind="clause"><code>rill_machine_result</code> fills a <code>rill_exit_result</code> once the machine has exited and until it is destroyed, and answers <code>RILL_E_STATE</code> before.</li>
+<li id="CONTRACT-NATIVES-005(2)" data-kind="clause">Its kind is <code>RILL_RESULT_HOST_OBJECT</code> for a returned host object, with its library, id and interface witness; <code>RILL_RESULT_SCALAR</code> for a scalar, with the whole cell; <code>RILL_RESULT_REFERENCE</code> for any other non-null reference, which is not readable after the run; and <code>RILL_RESULT_NONE</code> otherwise.
+<code>value_kind</code> is the entry's declared return kind.</li>
+<li id="CONTRACT-NATIVES-005(3)" data-kind="clause">The machine's destruction finalises the returned host object with the others: a host that keeps it holds its own reference first.</li>
+</ol>
+<p><strong>Why.</strong>
+The host can read a returned host object's library, ID and interface witness without traversing guest memory.
+A scalar fits in a copied cell.
+A guest string, array or record is a handle into the isolate heap, so reading it after exit would require a defined lifetime and a copy or traversal protocol.</p>
+</section>
+<section id="CONTRACT-NATIVES-007" data-kind="rule">
+<h3>CONTRACT-NATIVES-007 — Retired source generator metadata</h3>
+<ol>
+<li id="CONTRACT-NATIVES-007(1)" data-kind="clause">
+<p>Reference: Retired with the product ABI.
+The ABI 1.6 inspection, lookup and logical-selection verbs this rule described were removed in ABI 2.0 (<code>HOST-ABI-020(1)</code>), and schema 1 of generator export conformance is refused (<code>RMOD-GENERATOR-001</code>).
+The identifier is not reused.</p>
+</li>
+<li id="CONTRACT-NATIVES-007(2)" data-kind="clause">
+<p>Reference: What the rule also said stays true and is owned elsewhere.
+Before any code runs, every program's natives are bound, their rights checked against what was granted and their signatures compared (<code>VM-NATIVE-001</code>, <code>CONTRACT-NATIVES-001</code>, <code>CONTRACT-NATIVES-002</code>), with no exception for a program that carries a witness.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-008" data-kind="rule">
+<h3>CONTRACT-NATIVES-008 — Native string array results</h3>
+<ol>
+<li id="CONTRACT-NATIVES-008(1)" data-kind="clause">With the Host ABI feature <code>native-string-array</code>, a method registration may declare the result slot <code>S</code>. Its module declaration must return a present <code>array&lt;string&gt;</code> with present string elements.
+A different result witness refuses entry selection or preparation with <code>NativeSignatureMismatch</code> (VM-NATIVE-001).
+<code>S</code> is valid only in the result position.</li>
+<li id="CONTRACT-NATIVES-008(2)" data-kind="clause">An <code>S</code> callback sets its result once with <code>rill_native_return_string_array(call, bytes, byte_count, lengths, count)</code>.
+The host lends a byte buffer and an ordered table of byte lengths until the verb returns.
+The lengths must sum to <code>byte_count</code>.
+The pointers may be null when their respective sizes are zero.
+The verb validates each element as a separate well-formed UTF-8 sequence, preserving byte contents including zero bytes.
+Empty arrays and empty strings are allowed.
+The verb returns zero on success and nonzero on failure.</li>
+<li id="CONTRACT-NATIVES-008(3)" data-kind="clause">The heap accounts for <code>32 + 4·count</code> bytes for the array and <code>32 + length</code> bytes per string.
+The whole result must fit the remaining heap and live-allocation budgets, and each allocation must fit the single-allocation limit.
+After the aggregate checks, a counted drive pays one unit per length examined and one per 16 text bytes examined, rounded over the batch.
+The creating validation covers the string copies.
+The backing array's fill and handle writes are two four-byte-cell passes.
+A successful batch charges eight units for each published string and eight for the array.
+A failed batch retains the work done before refusal.
+Each published string carries its validation facts.</li>
+<li id="CONTRACT-NATIVES-008(4)" data-kind="clause">The verb creates one array and one string per element in the calling isolate's heap.
+A failed allocation traps and leaves heap contents, heap accounting and the result unchanged.
+Inconsistent lengths trap <code>InvalidArray</code>, and invalid UTF-8 traps <code>InvalidString</code>.
+These traps hold even if the callback returns success after the verb reports failure.
+Only the array verb sets an <code>S</code> result.</li>
+</ol>
+</section>
+<section id="CONTRACT-NATIVES-009" data-kind="rule">
+<h3>CONTRACT-NATIVES-009 — What crosses between a program and its host</h3>
+<ol>
+<li id="CONTRACT-NATIVES-009(1)" data-kind="clause">
+<p>Only these types cross a native interface, as a parameter, a result or a property:</p>
+<ul>
+<li><code>number</code>, <code>string</code> and <code>boolean</code>, and unions of their literals;</li>
+<li>an interface or object type of the project, copied field by field;</li>
+<li>an array, a tuple of fixed length and a dictionary with text keys, copied with everything in them;</li>
+<li>a native interface, as a native reference (clause 3);</li>
+<li>a union of these, and any of them with one absent value, <code>undefined</code> or <code>null</code>.</li>
+</ul>
+<p>A parameter may also be <code>object</code>, which the host can only read during the call.
+The compiler refuses every other type, functions, classes, enums and type parameters among them, and names the type.</p>
+</li>
+<li id="CONTRACT-NATIVES-009(2)" data-kind="clause">
+<p>Everything but a native reference is a copy, made in both directions.
+The program and its host never share an object that either can change.</p>
+</li>
+<li id="CONTRACT-NATIVES-009(3)" data-kind="clause">
+<p>A native reference stands for something that the host has: a file, a window, a document.
+In the program it is an ordinary reference of its interface, which says what it is for, and whose tags name its library and the grants that it needs.
+The program never sees the host's id and cannot make a native reference from a number, a string or another object.
+It belongs to one isolate (<code>VM-NATIVE-005</code>) and cannot be sent to another.</p>
+</li>
+<li id="CONTRACT-NATIVES-009(4)" data-kind="clause">
+<p>A host never gives a program a pointer, a descriptor or a number that stands for such a thing.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A number can be guessed, mixed up with another or kept after the thing is gone, and it says nothing about the grant that it needs.
+A reference of a declared type can be checked each time that it crosses.</p>
+</section>
+</section>
+<section id="8RRQ79HYYH" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="R12ZVHS9EW" data-kind="table-row"><td>CONTRACT-NATIVES-001(1)</td><td><code>native_interface_tests::natives: registration refuses a second library, rights outside the domain, and other slot kinds</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code>, <code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code></td><td>structural</td></tr>
+<tr id="6A8ZHJAK7W" data-kind="table-row"><td>CONTRACT-NATIVES-001(2)</td><td><code>native_interface_tests::natives: registration refuses a second library, rights outside the domain, and other slot kinds</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="X8S7SJ9J7S" data-kind="table-row"><td>CONTRACT-NATIVES-001(3)</td><td><code>native_interface_tests::natives: registration refuses a second library, rights outside the domain, and other slot kinds</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="R9YD2DBGF6" data-kind="table-row"><td>CONTRACT-NATIVES-001(4)</td><td><code>native_interface_tests::natives: each child closes its own plugin after finalization</code>, <code>NativesTests.NativeIsolatesOwnAndFinalizeTheirLibraryInstances</code></td><td>structural</td></tr>
+<tr id="J3FHMP7AP7" data-kind="table-row"><td>CONTRACT-NATIVES-002(1)</td><td><code>native_interface_tests::natives: refusal at load names everything missing</code></td><td>structural</td></tr>
+<tr id="ZSNVY3RGKT" data-kind="table-row"><td>CONTRACT-NATIVES-002(2)</td><td><code>native_interface_tests::natives: a bind callback refuses the program with its own text</code>, <code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code></td><td>structural</td></tr>
+<tr id="DP00EKM8SM" data-kind="table-row"><td>CONTRACT-NATIVES-002(3)</td><td><code>module_loader_tests::conflicting native signatures are refused in either module order</code>, <code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code></td><td>structural</td></tr>
+<tr id="FBTFWFTZ1Y" data-kind="table-row"><td>CONTRACT-NATIVES-003(1)</td><td><code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code></td><td>structural</td></tr>
+<tr id="3B1SX7BFNT" data-kind="table-row"><td>CONTRACT-NATIVES-003(2)</td><td><code>native_interface_tests::natives: a host makes tuples and arrays of nullable scalars</code>, <code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code></td><td>structural</td></tr>
+<tr id="AJR02NW2KY" data-kind="table-row"><td>CONTRACT-NATIVES-004(1)</td><td><code>abi_fault_tests::a callback exception preserves the builder trap under continued allocation failure</code>, <code>native_interface_tests::natives: a failing native traps NativeFailed with its message</code>, <code>NativeStringArrayTests.ManagedFailuresTrapTheNativeCall</code></td><td>structural</td></tr>
+<tr id="KRY2QDXX6J" data-kind="table-row"><td>CONTRACT-NATIVES-004(2)</td><td><code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="DYT9P193P9" data-kind="table-row"><td>CONTRACT-NATIVES-004(3)</td><td><code>host_absent_tests::a host reads null and undefined as 0 wherever a reference leaves the VM</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code>, <code>NativesTests.EitherAbsentReferenceIsNullToAHost</code></td><td>structural</td></tr>
+<tr id="3QV6HS3CS2" data-kind="table-row"><td>CONTRACT-NATIVES-004(4)</td><td><code>abi_fault_tests::a native cannot return malformed UTF-8 as a single string</code>, <code>abi_fault_tests::a native string copy fits the heap before it can overdraw the slice</code>, <code>native_interface_tests::natives: a union's arms and a class's exact subclass, none of them exported</code>, <code>native_interface_tests::natives: malformed borrowed strings cannot return through a union or record</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="ADNC3E7FDF" data-kind="table-row"><td>CONTRACT-NATIVES-004(5)</td><td><code>native_interface_tests::natives: a host id handed out twice is the same reference</code></td><td>structural</td></tr>
+<tr id="M2BHGE5820" data-kind="table-row"><td>CONTRACT-NATIVES-004(6)</td><td><code>IntrinsicRoleTests.TheRuntimeLibraryStatesTheRolesOfItsTypes</code>, <code>native_interface_tests::natives: a host makes tuples and arrays of nullable scalars</code>, <code>native_interface_tests::natives: a map laid out as TypeScript's is read and built</code></td><td>structural</td></tr>
+<tr id="3TRZNG372V" data-kind="table-row"><td>CONTRACT-NATIVES-004(7)</td><td><code>abi_fault_tests::native callback contexts expire and their counters saturate per machine</code></td><td>structural</td></tr>
+<tr id="ZRN3TBAZE5" data-kind="table-row"><td>CONTRACT-NATIVES-004(8)</td><td><code>native_interface_tests::natives: each child closes its own plugin after finalization</code>, <code>NativesTests.NativeIsolatesOwnAndFinalizeTheirLibraryInstances</code></td><td>structural</td></tr>
+<tr id="ZJPKGW454N" data-kind="table-row"><td>CONTRACT-NATIVES-004(9)</td><td><code>native_interface_tests::natives: non-default floating-point controls refuse a drive or trap a native</code></td><td>structural</td></tr>
+<tr id="QZQVNDMQX3" data-kind="table-row"><td>CONTRACT-NATIVES-005(1)</td><td><code>native_interface_tests::natives: an entry's host object is the run's result</code></td><td>structural</td></tr>
+<tr id="TJ0QW2CVX4" data-kind="table-row"><td>CONTRACT-NATIVES-005(2)</td><td><code>native_interface_tests::natives: an entry's host object is the run's result</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="J1XPM4SAV0" data-kind="table-row"><td>CONTRACT-NATIVES-005(3)</td><td><code>native_interface_tests::natives: an entry's host object is the run's result</code></td><td>structural</td></tr>
+<tr id="TP3F1V226E" data-kind="table-row"><td>CONTRACT-NATIVES-007(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="CEF1D0RA0R" data-kind="table-row"><td>CONTRACT-NATIVES-007(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="5A5V4WYY4V" data-kind="table-row"><td>CONTRACT-NATIVES-008(1)</td><td><code>NativeStringArrayTests.AnArrayOfAnotherElementTypeIsRefusedAtLoad</code>, <code>NativeStringArrayTests.ManagedFailuresTrapTheNativeCall</code></td><td>structural</td></tr>
+<tr id="ZQ7HDD65QG" data-kind="table-row"><td>CONTRACT-NATIVES-008(2)</td><td><code>native_service_module</code>, <code>NativeStringArrayTests.RillReadsTheStringArrayReturnedByDotNet</code></td><td>structural and executable</td></tr>
+<tr id="1N1A0FCRDB" data-kind="table-row"><td>CONTRACT-NATIVES-008(3)</td><td><code>abi_fault_tests::malformed native batches and staging faults trap without publishing a result</code>, <code>code_point_tests::a native string array publishes validated text facts with its bytes</code>, <code>NativeStringArrayTests.NativeStringArrayCopyOverdrawsAndAnUnfundedBatchLeavesTheHeapAlone</code></td><td>structural</td></tr>
+<tr id="BEQTN6RNXM" data-kind="table-row"><td>CONTRACT-NATIVES-008(4)</td><td><code>abi_fault_tests::a callback exception preserves the builder trap under continued allocation failure</code>, <code>abi_fault_tests::malformed native batches and staging faults trap without publishing a result</code>, <code>NativeStringArrayTests.NativeStringArrayCopyOverdrawsAndAnUnfundedBatchLeavesTheHeapAlone</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

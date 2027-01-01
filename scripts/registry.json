@@ -1,0 +1,1056 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Cloud-Disruptor/caldril-launcher/main/registry.schema.json",
+  "schemaVersion": 1,
+  "name": "caldril-system",
+  "description": "The Caldril compiler (C#/.NET 10), rdpg, the VM (C++20: Visual C++ on Windows, GCC 15 on Linux, Emscripten 3.1.56 for the browser) and its hosts.",
+  "root": "..",
+  "scripts": [
+    {
+      "id": "compiler.fuzz",
+      "platforms": ["windows", "linux"],
+      "title": "Fuzz compiler inputs at idle",
+      "description": "Mutate source/type-checker or RMOD inputs in bounded child processes; deterministic seeds and saved failures. Not part of fast check-in tests.",
+      "sh": "scripts/compiler/fuzz.sh",
+      "ps1": "scripts/compiler/fuzz.ps1",
+      "requires": [
+        "dotnet"
+      ],
+      "longRunning": true,
+      "tags": [
+        "compiler",
+        "security"
+      ],
+      "options": [
+        {
+          "name": "target",
+          "type": "enum",
+          "values": [
+            "source",
+            "module"
+          ],
+          "description": "Target (default: source)."
+        },
+        { "name": "level", "type": "enum", "values": ["2", "3", "4"], "description": "Source compilation level (default: 4)." },
+        {
+          "name": "iterations",
+          "type": "int",
+          "description": "Number of mutations (default: 1000)."
+        },
+        {
+          "name": "seed",
+          "type": "int",
+          "description": "Random seed (default: 1)."
+        },
+        {
+          "name": "output",
+          "type": "path",
+          "description": "Failure directory (default: artifacts/compiler-fuzz)."
+        }
+      ]
+    },
+    {
+      "id": "setup.linux",
+      "title": "Install the Linux toolchain",
+      "description": "Installs what is missing, idempotently, on Ubuntu 24.04: GCC 15, CMake, Ninja and build essentials (apt), PowerShell 7 (Microsoft's feed), Node 24 (NodeSource), the .NET 10 SDK components/caldril-compiler/global.json accepts (dotnet-install.sh into /usr/share/dotnet) and the wasm-tools workload (Emscripten 3.1.56). Uses sudo when not root.",
+      "sh": "scripts/setup/linux.sh",
+      "platforms": ["linux"],
+      "requires": ["apt", "sudo", "curl"],
+      "longRunning": true,
+      "tags": ["setup"],
+      "options": [
+        { "name": "check", "type": "switch", "description": "Only report what is installed and what is missing; change nothing." },
+        { "name": "skip-dotnet", "type": "switch", "description": "Leave the .NET SDK alone (for example when actions/setup-dotnet installed it); the workload is still checked." }
+      ],
+      "examples": [
+        { "title": "Report the toolchain", "args": { "check": true } }
+      ]
+    },
+    {
+      "id": "setup.windows",
+      "title": "Check the Windows toolchain",
+      "description": "Checks Visual Studio 18 with the x64 Visual C++ tools and its CMake and Ninja, the .NET SDK components/caldril-compiler/global.json accepts, the wasm-tools workload (Emscripten), Node 24 and PowerShell 7. Visual Studio and the SDK come from their own installers, so it reports rather than installs them.",
+      "ps1": "scripts/setup/windows.ps1",
+      "platforms": ["windows"],
+      "requires": ["msvc", "dotnet", "node"],
+      "tags": ["setup"],
+      "options": [
+        { "name": "install-workload", "type": "switch", "description": "Install the wasm-tools workload when it is missing (needs an elevated shell when .NET is under Program Files)." }
+      ]
+    },
+    {
+      "id": "vm.build",
+      "title": "Build the VM",
+      "description": "Configures components/caldril-vm/ with a CMake preset (components/caldril-vm/CMakePresets.json) and builds it: the runtime, caldril_host (a DLL or a .so), rill_stdhost, caldril-disassemble, caldril-run, caldril-trace, caldril-debug and the tests, warning-free as errors.",
+      "ps1": "scripts/vm/build.ps1",
+      "sh": "scripts/vm/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15"],
+      "tags": ["vm", "build"],
+      "options": [
+        { "name": "preset", "type": "enum", "values": ["windows-msvc", "linux-gcc", "linux-gcc-asan"], "description": "CMake configure preset; by default windows-msvc on Windows and linux-gcc on Linux. linux-gcc-asan is the sanitizer build (AddressSanitizer and UndefinedBehaviorSanitizer, engineering/vm-loader-hardening.html)." },
+        { "name": "config", "type": "enum", "values": ["debug", "release", "relwithdebinfo"], "default": "debug" },
+        { "name": "target", "type": "string", "multiple": true, "description": "Build only these targets (caldril-disassemble, caldril-run, caldril-trace, caldril-debug, caldril_host, rill_vm_native_tests, ...)." },
+        { "name": "tools", "type": "switch", "description": "Build only the tools that the compiler's tests run: caldril-run, caldril-trace, caldril-debug, caldril-disassemble, caldril_host and the host probes. The tests use the Release ones (--config release --tools)." },
+        { "name": "clean", "type": "switch", "description": "Reconfigure from scratch and rebuild everything." }
+      ],
+      "examples": [
+        { "title": "Release tools only", "args": { "config": "release", "target": ["caldril-run", "caldril-disassemble"] } }
+      ]
+    },
+    {
+      "id": "vm.test",
+      "title": "Test the VM",
+      "description": "Builds components/caldril-vm/ with a CMake preset, then runs CTest: native-runtime, runtime-smoke, host-services, host-natives, host-abi-conformance, host-abi-faults, portable-math (the recorded f64 math fixture, bit for bit), loader-fuzz (a short deterministic pass of the module loader's mutation fuzzer; vm.fuzz runs longer ones), interp-fuzz (a short pass of its interpreter-directed mutator; vm.fuzz-campaign runs both for longer) and caldril-run-usage.",
+      "ps1": "scripts/vm/test.ps1",
+      "sh": "scripts/vm/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15"],
+      "tags": ["vm", "test"],
+      "options": [
+        { "name": "preset", "type": "enum", "values": ["windows-msvc", "linux-gcc", "linux-gcc-asan"], "description": "CMake configure preset; by default windows-msvc on Windows and linux-gcc on Linux. linux-gcc-asan is the sanitizer build (AddressSanitizer and UndefinedBehaviorSanitizer, engineering/vm-loader-hardening.html)." },
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" },
+        { "name": "filter", "type": "string", "description": "Run only tests whose name matches this regular expression (ctest -R)." },
+        { "name": "no-build", "type": "switch", "description": "Run the tests of the existing build without building." }
+      ],
+      "examples": [
+        { "title": "The f64 math fixture in Release", "args": { "config": "release", "filter": "portable-math" } }
+      ]
+    },
+    {
+      "id": "vm.fuzz",
+      "title": "Fuzz the module loader",
+      "description": "Builds rill_vm_loader_fuzz with a CMake preset and runs it: seeded, deterministic mutations of real modules (components/caldril-vm/tests/fuzz/seeds, or directories of modules such as the ones RILL_TS_KEEP_DIR keeps) given to a machine through the Host ABI. Every mutant must be refused with a reason, or verified and run under an instruction budget without a host-level failure; a crash, a sanitizer report, a hang or a refusal without a reason fails the run and leaves the mutant in the output directory. Not part of the check-in tests beyond the short pass vm.test runs (engineering/vm-loader-hardening.html).",
+      "ps1": "scripts/vm/fuzz.ps1",
+      "sh": "scripts/vm/fuzz.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15"],
+      "longRunning": true,
+      "tags": ["vm", "test", "security"],
+      "options": [
+        { "name": "preset", "type": "enum", "values": ["windows-msvc", "linux-gcc", "linux-gcc-asan"], "description": "CMake configure preset; by default windows-msvc on Windows and linux-gcc on Linux. linux-gcc-asan is the sanitizer build." },
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug", "description": "Debug keeps the runtime's assertions." },
+        { "name": "seed", "type": "int", "default": 1, "description": "The generator's seed." },
+        { "name": "iterations", "type": "int", "default": 100000, "description": "Mutants to run." },
+        { "name": "first", "type": "int", "default": 0, "description": "The first iteration." },
+        { "name": "sweep", "type": "int", "default": 1500, "description": "First, for every seed of at most this many bytes: each byte set to each of a few values, and the module cut at every length. 0 for no sweep." },
+        { "name": "budget", "type": "int", "description": "Instructions a verified mutant may run (default: 20000)." },
+        { "name": "seeds", "type": "path", "pathKind": "directory", "multiple": true, "description": "A directory of seed modules; their references are found in its lib directory, in <seed>.refs beside a seed, or in --lib (default: components/caldril-vm/tests/fuzz/seeds)." },
+        { "name": "lib", "type": "path", "pathKind": "directory", "multiple": true, "description": "A directory of libraries, named after their module (Std.rmod)." },
+        { "name": "max-seed-bytes", "type": "int", "description": "Leave out seeds larger than this, their libraries included." },
+        { "name": "allow-stale-seeds", "type": "switch", "description": "Leave out seeds this VM refuses instead of failing." },
+        { "name": "output", "type": "path", "pathKind": "directory", "default": "artifacts/vm-fuzz", "description": "Where a failing mutant is written." },
+        { "name": "replay", "type": "int", "description": "Run this iteration alone, verbosely." },
+        { "name": "run", "type": "path", "pathKind": "file", "description": "Judge one module from a file, such as a failure's mutant." },
+        { "name": "progress", "type": "int", "description": "Print a line every this many cases." },
+        { "name": "mutator", "type": "enum", "values": ["loader", "interp"], "default": "loader", "description": "loader: bytes of any section, mostly refused by the reader; interp: code only, in place, guided by the seed's frame tables and the instructions its own run executes, so that most mutants verify and execute (threat-model.md, W3)." },
+        { "name": "drop", "type": "string", "description": "With replay: leave out these mutations or patches (i,j,..., counted from 0), as a campaign's replay command does." },
+        { "name": "time-limit", "type": "int", "description": "Start no iteration after this many seconds." },
+        { "name": "no-build", "type": "switch", "description": "Run the existing build without building." }
+      ],
+      "examples": [
+        { "title": "A long run under the sanitizers", "args": { "preset": "linux-gcc-asan", "iterations": 200000, "seed": 7 } },
+        { "title": "The interpreter-directed mutator", "args": { "mutator": "interp", "iterations": 2000, "budget": 30000, "seeds": ["components/caldril-vm/tests/fuzz/seeds", "components/caldril-vm/tests/fuzz/seeds/programs"] } },
+        { "title": "Replay one iteration", "args": { "replay": 4711, "no-build": true } }
+      ]
+    },
+    {
+      "id": "vm.fuzz-campaign",
+      "title": "Run the fuzz campaign under the sanitizers",
+      "description": "The standing campaign (threat-model.md, W3): builds rill_vm_loader_fuzz with AddressSanitizer and UndefinedBehaviorSanitizer (linux-gcc-asan, Release) and runs the loader mutator and the interpreter-directed mutator over components/caldril-vm/tests/fuzz/seeds and its programs for a time budget, each under a supervisor that restarts it after a crash or a hang. A sanitizer report, a crash, a hang past the timeout, an internal error or an abort is a finding; a trap or a refusal is not. Each finding is minimised and saved with its replay command under <reports>/<date>. One summary line is printed last and appended to <reports>/summary.log. Exits 1 on a finding and 2 when the campaign itself failed (engineering/vm-loader-hardening.html, The nightly campaign).",
+      "ps1": "scripts/vm/fuzz-campaign.ps1",
+      "sh": "scripts/vm/fuzz-campaign.sh",
+      "platforms": ["linux"],
+      "requires": ["cmake", "ninja", "gcc-15"],
+      "longRunning": true,
+      "tags": ["vm", "test", "security"],
+      "options": [
+        { "name": "minutes", "type": "int", "default": 75, "description": "How long the campaign fuzzes." },
+        { "name": "jobs", "type": "int", "default": 2, "description": "2: the two mutators side by side, each for the whole time; 1: one after the other, each for half of it." },
+        { "name": "seed", "type": "int", "description": "The generators' seed (default: today's date as YYYYMMDD, UTC)." },
+        { "name": "budget", "type": "int", "default": 30000, "description": "Instructions an interpreter mutant may run." },
+        { "name": "reports", "type": "path", "pathKind": "directory", "default": "artifacts/fuzz-campaign", "description": "Where the dated report directories go." },
+        { "name": "no-build", "type": "switch", "description": "Run the existing sanitizer build without building." }
+      ],
+      "examples": [
+        { "title": "The nightly run", "args": { "reports": "/work/caldril/verify-reports/fuzz" } },
+        { "title": "A five-minute check", "args": { "minutes": 5, "jobs": 1 } }
+      ]
+    },
+    {
+      "id": "vm.fuzz-seeds",
+      "title": "Recompile the loader fuzzer's seeds",
+      "description": "Compiles the TypeScript projects of components/caldril-vm/tests/fuzz/seeds/src with the packaged caldril-compile into components/caldril-vm/tests/fuzz/seeds, and the interpreter-directed mutator's programs (TypeScript frontend test programs) into its programs directory, and copies Caldril.TypeScript.Runtime, which they were compiled against, into its lib directory. The seeds compiled from Caldril, and their Std and Prelude, are kept as they are. Run it after package.build when the loader refuses a checked-in seed (engineering/vm-loader-hardening.html).",
+      "ps1": "scripts/vm/fuzz-seeds.ps1",
+      "sh": "scripts/vm/fuzz-seeds.sh",
+      "platforms": ["windows", "linux"],
+      "tags": ["vm", "test"],
+      "options": [
+        { "name": "compiler", "type": "path", "pathKind": "file", "description": "The compiler to use (default: bin/caldril-compile; its std directory supplies the libraries)." }
+      ]
+    },
+    {
+      "id": "vm.generate-math-fixture",
+      "title": "Regenerate the f64 math fixture",
+      "description": "Records the VM's f64 math and number formatting as block digests. Requires a native vm.build with the rill_generate_math_fixture target.",
+      "ps1": "scripts/vm/generate-math-fixture.ps1",
+      "sh": "scripts/vm/generate-math-fixture.sh",
+      "platforms": ["windows", "linux"],
+      "tags": ["vm"],
+      "options": [
+        { "name": "build", "type": "path", "pathKind": "directory", "description": "Directory containing rill_generate_math_fixture (default: the native preset's Debug directory)." },
+        { "name": "output", "type": "path", "pathKind": "file", "default": "components/caldril-vm/tests/portable/fixtures/f64-math.bin" }
+      ]
+    },
+    {
+      "id": "compiler.build",
+      "title": "Build the compiler",
+      "description": "Restores and builds components/caldril-compiler/Caldril.Compiler.slnx: caldril-compile, caldril-index, the compiler libraries, the RMOD assembler and their tests; with --project, one project by name and what it references. It does not touch bin/: rl run dev.build refreshes the dev layout incrementally, package.build the packaged one.",
+      "ps1": "scripts/compiler/build.ps1",
+      "sh": "scripts/compiler/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["compiler", "build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" },
+        { "name": "project", "type": "string", "description": "Build only this project, by name (the .csproj file name without its extension: Caldril.Compiler.Tests, Caldril.TypeScript.Frontend, caldril-compile, ...) and the projects it references." }
+      ],
+      "examples": [
+        { "title": "One project and its references", "args": { "project": "Caldril.TypeScript.Frontend" } }
+      ]
+    },
+    {
+      "id": "compiler.test",
+      "title": "Test the compiler",
+      "description": "Runs the everyday tier of the compiler's test projects; verify.affected picks the tests a change reaches. A test that already passed on the same inputs is skipped, a run of more than 1,000 tests holds the machine-wide lock on heavy work, and the execution tests run the VM's Release tools (vm.build --config release --tools).",
+      "ps1": "scripts/compiler/test.ps1",
+      "sh": "scripts/compiler/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "longRunning": true,
+      "tags": ["compiler", "test"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" },
+        { "name": "project", "type": "enum", "values": ["all", "compiler", "backend", "rmod", "guard", "typescript", "grammarcheck"], "default": "all", "description": "Every test project in the solution, or one of them." },
+        { "name": "filter", "type": "string", "description": "A dotnet test --filter expression." },
+        { "name": "tier", "type": "enum", "values": ["everyday", "weekly", "all"], "default": "everyday", "description": "weekly holds the sweeps: the corpora, the upstream baselines and the cross-project matrix." },
+        { "name": "force", "type": "switch", "description": "Run the tests that already passed on the same inputs too." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing build without restoring or building." }
+      ],
+      "examples": [
+        { "title": "The caldril-compile application tests only", "args": { "project": "compiler", "filter": "FullyQualifiedName~CompileToolApplicationTests" } }
+      ]
+    },
+    {
+      "id": "compiler.pack",
+      "title": "Pack the .NET compiler libraries",
+      "description": "Builds and packs Caldril.TypeScript.Frontend, Caldril.Backend, Caldril.Rmod.Assembler, Caldril.Hil, Caldril.Shapes and Rdpg.Runtime in Release into bin/sdk/nuget. Consumers use the matching bin/std from package.build.",
+      "ps1": "scripts/compiler/pack.ps1",
+      "sh": "scripts/compiler/pack.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet", "git"],
+      "longRunning": true,
+      "tags": ["compiler", "build"],
+      "options": [
+        { "name": "output", "type": "path", "pathKind": "directory", "description": "Directory for the .nupkg files (default: bin/sdk/nuget)." }
+      ]
+    },
+    {
+      "id": "rdpg.build",
+      "title": "Build rdpg",
+      "description": "Builds components/caldril-rdpg/Rdpg.sln: the lexer and parser generator, its runtime and source generator, the tiny-language example and the tests.",
+      "ps1": "scripts/rdpg/build.ps1",
+      "sh": "scripts/rdpg/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["rdpg", "build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" }
+      ]
+    },
+    {
+      "id": "rdpg.test",
+      "title": "Test rdpg",
+      "description": "Runs rdpg's test projects. Rdpg.Framework.Tests (net48) runs on Windows only.",
+      "ps1": "scripts/rdpg/test.ps1",
+      "sh": "scripts/rdpg/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["rdpg", "test"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" },
+        { "name": "filter", "type": "string", "description": "A dotnet test --filter expression." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing build without restoring or building." }
+      ]
+    },
+    {
+      "id": "shapes.build",
+      "title": "Build the shape algebra",
+      "description": "Builds components/caldril-shapes/Caldril.Shapes.slnx: the algebra of object shapes, its reference model and the test runner.",
+      "ps1": "scripts/shapes/build.ps1",
+      "sh": "scripts/shapes/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["shapes", "build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release" }
+      ]
+    },
+    {
+      "id": "shapes.test",
+      "title": "Test the shape algebra",
+      "description": "Runs the examples, the laws and the comparison with the reference model.",
+      "ps1": "scripts/shapes/test.ps1",
+      "sh": "scripts/shapes/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["shapes", "test"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release" },
+        { "name": "extended", "type": "switch", "description": "Run the extended profile." },
+        { "name": "seed", "type": "string", "description": "The seed of the generated cases." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing build without restoring or building." }
+      ]
+    },
+    {
+      "id": "hosting.build",
+      "title": "Build the .NET hosting library",
+      "description": "Restores and builds components/caldril-vm/hosting/dotnet/Caldril.Hosting.slnx: Caldril.Hosting, its tests and the Greeter example host.",
+      "ps1": "scripts/hosting/build.ps1",
+      "sh": "scripts/hosting/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["hosting", "build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" }
+      ]
+    },
+    {
+      "id": "hosting.test",
+      "title": "Test the .NET hosting library",
+      "description": "Runs Caldril.Hosting.Tests. The Greeter example drives the packaged caldril-compile and caldril_host (caldril_host.dll or libcaldril_host.so) from bin/ (package.build) and skips when they are absent.",
+      "ps1": "scripts/hosting/test.ps1",
+      "sh": "scripts/hosting/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["hosting", "test"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "debug" },
+        { "name": "filter", "type": "string", "description": "A dotnet test --filter expression." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing build without restoring or building." }
+      ]
+    },
+    {
+      "id": "hosting.pack",
+      "title": "Pack the .NET hosting library",
+      "description": "Packs components/caldril-vm/hosting/dotnet/Caldril.Hosting as a NuGet package (Release) carrying the native caldril_host from bin/ under runtimes/<rid>/native, versioned <Host ABI major.minor>.<patch>-g<caldril-vm commit>; refuses when bin/ has none (run package.build first) or when caldril-vm has uncommitted changes.",
+      "ps1": "scripts/hosting/pack.ps1",
+      "sh": "scripts/hosting/pack.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["hosting", "build"],
+      "options": [
+        { "name": "output", "type": "path", "pathKind": "directory", "description": "Directory for the .nupkg (default: .scratch/hosting/package)." }
+      ]
+    },
+    {
+      "id": "vscode.build",
+      "title": "Build the VS Code extension",
+      "description": "Installs the locked npm packages of components/caldril-compiler/editors/vscode and compiles the extension into its out/ directory. Needs no Caldril toolchain.",
+      "ps1": "scripts/vscode/build.ps1",
+      "sh": "scripts/vscode/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["node"],
+      "tags": ["build"]
+    },
+    {
+      "id": "vscode.package",
+      "title": "Package the VS Code extension",
+      "description": "Builds the extension from its locked npm packages and writes caldril-<version>.vsix, with the version in its package.json, for Extensions: Install from VSIX. Nothing is published.",
+      "ps1": "scripts/vscode/package.ps1",
+      "sh": "scripts/vscode/package.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["node"],
+      "tags": ["build", "package"],
+      "options": [
+        { "name": "output", "type": "path", "pathKind": "directory", "description": "Directory for the .vsix (default: artifacts/packages)." }
+      ]
+    },
+    {
+      "id": "package.build",
+      "title": "Build the packaged toolchain into bin/",
+      "description": "Replaces bin/ with caldril-compile and caldril-index (self-contained single files), caldril-disassemble, caldril-run, caldril-trace, caldril-debug, the caldril_host shared library and bin/std (the TypeScript runtime library, Caldril.TypeScript.Runtime.rhil): eng/build-windows.ps1 on Windows, eng/build-linux.sh on Linux. Build the browser bundle after it, not before. This is the CI path (the fresh-clone gate, repo.build and repo.verify run it): it rebuilds everything in Release and replaces bin/. For the edit-build-test loop use dev.build. Both platforms pack the compiler libraries, including Caldril.Hil, Caldril.Shapes and Rdpg.Runtime, and Caldril.Hosting into bin/sdk/nuget. Linux also packages the native and Emscripten CMake host SDKs and their provenance in bin/sdk. The Release Emscripten SDK built on Linux requires the wasm-tools workload.",
+      "ps1": "scripts/package/build.ps1",
+      "sh": "scripts/package/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15", "dotnet", "git"],
+      "longRunning": true,
+      "tags": ["build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release" }
+      ]
+    },
+    {
+      "id": "toolchain.install",
+      "title": "Install the Release Caldril toolchain",
+      "description": "Reuse the installed commit or run package.build from a clean checkout and switch caldril-compile, caldril-run, caldril-disassemble, caldril-debug, caldril-index and caldril-trace together. Installs under ~/.local on Linux or %LOCALAPPDATA%/Programs/Caldril on Windows. Prints a PATH hint when needed and never edits profiles.",
+      "ps1": "scripts/toolchain/install.ps1",
+      "sh": "scripts/toolchain/install.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15", "dotnet", "git", "node"],
+      "longRunning": true,
+      "tags": ["build"],
+      "options": [
+        { "name": "prefix", "type": "path", "pathKind": "directory", "description": "Installation prefix." }
+      ]
+    },
+    {
+      "id": "toolchain.uninstall",
+      "title": "Uninstall the Caldril toolchain",
+      "description": "Remove the commands and all versions installed by toolchain.install under the prefix. For non-interactive use, run rl run toolchain.uninstall --yes -- --prefix <dir>.",
+      "ps1": "scripts/toolchain/uninstall.ps1",
+      "sh": "scripts/toolchain/uninstall.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["node"],
+      "dangerous": true,
+      "tags": ["clean"],
+      "options": [
+        { "name": "prefix", "type": "path", "pathKind": "directory", "description": "Installation prefix." }
+      ]
+    },
+    {
+      "id": "sdk.test",
+      "title": "Test the packaged Emscripten host SDK",
+      "description": "Builds a standalone Emscripten host against a relocated copy of bin/sdk, then runs it under Node. Requires the Linux package.build output and the wasm-tools workload.",
+      "ps1": "scripts/sdk/test.ps1",
+      "sh": "scripts/sdk/test.sh",
+      "platforms": ["linux"],
+      "requires": ["cmake", "ninja", "dotnet", "node"],
+      "tags": ["wasm", "test"],
+      "options": []
+    },
+    {
+      "id": "dev.build",
+      "title": "Build bin/ for development, skipping what has not changed",
+      "description": "The development loop's build (use it between edits and rl run verify.fast; package.build and wasm.build stay the CI path). Builds the dev layout of bin/: caldril-compile and caldril-index from the Debug build with their assemblies beside them (the build of the projects scripts/verify/fast.json runs, in parallel), caldril-disassemble, caldril-run, caldril-trace, caldril-debug and libcaldril_host.so as links to the Debug VM build, bin/std, and in bin/wasm the browser VM, bin/wasm/std and the examples, never deleting bin/wasm. Each step (vm, compiler, std, wasm-vm, wasm-bundle, and with --browser-compiler wasm-compiler) records the SHA-256 of its inputs (listed in scripts/dev/steps.json) and of its outputs in .scratch/dev/stamps, and does nothing when both still match; --force rebuilds, --status reports. A compiler change rebuilds the compiler and std (and wasm-compiler and wasm-bundle with them when asked); a VM change rebuilds the VM and the browser VM. Mark: bin/.dev/layout names the dev layout; package.build replaces bin/ and removes it. Linux only.",
+      "sh": "scripts/dev/build.sh",
+      "platforms": ["linux"],
+      "requires": ["dotnet", "cmake", "ninja", "gcc-15", "node", "emscripten"],
+      "longRunning": true,
+      "tags": ["build"],
+      "options": [
+        { "name": "force", "type": "switch", "description": "Rebuild every step even when its stamp matches." },
+        { "name": "browser-compiler", "type": "switch", "description": "Also publish the compiler for the browser (caldril-browser, about a minute) into bin/wasm, which makes the bundle complete." },
+        { "name": "skip-wasm", "type": "switch", "description": "Leave bin/wasm out." },
+        { "name": "status", "type": "switch", "description": "Report each step's stamp without building; exits 1 when a step is stale." }
+      ],
+      "examples": [
+        { "title": "After an edit, before verify.fast", "args": {} },
+        { "title": "What would rebuild", "args": { "status": true } }
+      ]
+    },
+    {
+      "id": "examples.test",
+      "title": "Test the examples against the packaged toolchain",
+      "description": "Compiles every examples/*.ts and *.rproj with bin/caldril-compile and runs it with bin/caldril-run, checking its output (eng/test-examples.ps1). Needs package.build first.",
+      "ps1": "scripts/examples/test.ps1",
+      "sh": "scripts/examples/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh", "node"],
+      "tags": ["test"],
+      "options": [
+        { "name": "bin-path", "type": "path", "pathKind": "directory", "default": "bin", "description": "The packaged toolchain to test." },
+        { "name": "timeout-seconds", "type": "int", "min": 1, "max": 300, "default": 60, "description": "Per-process time limit for each compile and run." }
+      ]
+    },
+    {
+      "id": "wasm.build",
+      "title": "Build the browser bundle",
+      "description": "Builds the compiler for browser-wasm and the VM with the Emscripten toolchain of the .NET wasm-tools workload (3.1.56) into bin/wasm, with the test module that carries a C++ service beside caldril-vm.js (not bundled): eng/build-wasm.ps1 on Windows, eng/build-wasm.sh on Linux. This is the CI path: it deletes and rebuilds bin/wasm. For the edit-build-test loop use dev.build, which keeps bin/wasm and rebuilds a part only when its inputs changed.",
+      "ps1": "scripts/wasm/build.ps1",
+      "sh": "scripts/wasm/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet", "emscripten", "cmake", "ninja", "node"],
+      "longRunning": true,
+      "tags": ["wasm", "build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release" },
+        { "name": "output-directory", "type": "path", "pathKind": "directory", "default": "bin/wasm", "description": "The directory the bundle is written to; it is replaced." },
+        { "name": "skip-runtime", "type": "switch", "description": "Build only the compiler, leaving the runtime out of the bundle." },
+        { "name": "test", "type": "switch", "description": "Also build the runtime's portable tests with Emscripten and run them under Node." }
+      ],
+      "examples": [
+        { "title": "Bundle and portable tests", "args": { "test": true } }
+      ]
+    },
+    {
+      "id": "wasm.test",
+      "title": "Test the browser VM under Node",
+      "description": "Runs components/caldril-vm/tests/browser/*.test.mjs: page services, a module carrying a C++ service, the file system, the Node host, f64 math parity between the native VM and the WebAssembly VM, child isolate heap quotas on both VMs, --allow and the hardening proofs on both VMs, the metadata forgery refusal, and the demos' grants (eng/test-browser.ps1 on Windows). Needs package.build, wasm.build, and vm.build's Debug rill_host_conformance, which the metadata forgery test drives (--build builds all three).",
+      "ps1": "scripts/wasm/test.ps1",
+      "sh": "scripts/wasm/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["node"],
+      "longRunning": true,
+      "tags": ["wasm", "test"],
+      "options": [
+        { "name": "build", "type": "switch", "description": "Build the packaged toolchain, the Debug ABI conformance client and the browser bundle (with its portable tests) first." }
+      ]
+    },
+    {
+      "id": "wasm.publish",
+      "title": "Publish the compiler's wasm package",
+      "description": "Builds caldril-browser (the compiler for browser-wasm, without the VM) into artifacts/bundles/compiler-wasm and writes the npm-style package @caldril/compiler-wasm to artifacts/packages/caldril-compiler-wasm: the framework files the boot configuration names with their .br, caldril-compiler.js and its .d.ts, std/Caldril.TypeScript.Runtime.rhil, std/TypeScript.declarations with its .br, package.json and manifest.json (commit, dirty, formats, and every file with its size and sha256). The package is loaded in Node and must compile programs, publish a library and link a host before it replaces the output (eng/publish-compiler-wasm.mjs). Nothing is uploaded.",
+      "ps1": "scripts/wasm/publish.ps1",
+      "sh": "scripts/wasm/publish.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet", "node"],
+      "longRunning": true,
+      "tags": ["wasm", "build", "package"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release" },
+        { "name": "bundle", "type": "path", "pathKind": "directory", "description": "Package this already-built bundle (for example bin/wasm) instead of building one." },
+        { "name": "out", "type": "path", "pathKind": "directory", "default": "artifacts/packages/caldril-compiler-wasm", "description": "The package directory; it is replaced." },
+        { "name": "tarball", "type": "switch", "description": "Also write the package as an npm tarball beside the directory (npm pack)." }
+      ],
+      "examples": [
+        { "title": "Package the bundle wasm.build made, with a tarball", "args": { "bundle": "bin/wasm", "tarball": true } }
+      ]
+    },
+    {
+      "id": "run.serve",
+      "title": "Serve the browser bundle",
+      "description": "Serves bin/wasm over HTTP with the content types WebAssembly and module workers need (eng/serve-wasm.mjs, as npm run dev).",
+      "ps1": "scripts/run/serve.ps1",
+      "sh": "scripts/run/serve.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["node"],
+      "longRunning": true,
+      "tags": ["run", "wasm"],
+      "options": [
+        { "name": "port", "type": "int", "min": 1, "max": 65535, "default": 8080, "description": "TCP port (or $PORT)." },
+        { "name": "address", "type": "string", "default": "127.0.0.1", "description": "Interface to listen on (the server's --host)." },
+        { "name": "root", "type": "path", "pathKind": "directory", "default": "bin/wasm", "description": "Directory to serve." }
+      ]
+    },
+    {
+      "id": "run.compile",
+      "title": "Compile a source or project with caldril-compile",
+      "description": "Compiles the input with bin/caldril-compile when packaged and uses dotnet run from source otherwise.",
+      "ps1": "scripts/run/compile.ps1",
+      "sh": "scripts/run/compile.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["run", "compiler"],
+      "options": [
+        { "name": "source", "type": "path", "pathKind": "file", "required": true, "description": "A .ts source, or a .rproj project." },
+        { "name": "level", "type": "enum", "values": ["2", "3", "4"], "description": "TypeScript level (default 4)." },
+        { "name": "output", "type": "path", "pathKind": "file", "description": "Output .rmod; beside the input by default." },
+        { "name": "reference", "type": "path", "pathKind": "file", "multiple": true, "description": "Prebuilt RMOD references." },
+        { "name": "lang", "type": "enum", "values": ["ts", "typescript"], "description": "Frontend; from the source file's extension by default." },
+        { "name": "error-limit", "type": "int", "min": 1, "description": "Per-stage diagnostic error limit." },
+        { "name": "source-root", "type": "path", "pathKind": "directory", "description": "The root a TypeScript entry file's relative imports stay in." }
+      ],
+      "examples": [
+        { "title": "The family tree example", "args": { "source": "examples/familytree.ts", "output": ".scratch/familytree.rmod" } }
+      ]
+    },
+    {
+      "id": "run.module",
+      "title": "Run a compiled module",
+      "description": "Runs a .rmod with bin/caldril-run (or bin/caldril-trace, which also traces every call on stderr), resolving references from bin/std.",
+      "ps1": "scripts/run/module.ps1",
+      "sh": "scripts/run/module.sh",
+      "platforms": ["windows", "linux"],
+      "tags": ["run", "vm"],
+      "options": [
+        { "name": "module", "type": "path", "pathKind": "file", "required": true, "description": "The .rmod to run." },
+        { "name": "tool", "type": "enum", "values": ["caldril-run", "caldril-trace"], "default": "caldril-run" },
+        { "name": "entry", "type": "string", "default": "main", "description": "Exported entry to run." },
+        { "name": "module-path", "type": "path", "pathKind": "directory", "default": "bin/std", "description": "Directory holding referenced modules." },
+        { "name": "allow", "type": "string", "multiple": true, "description": "Grants: all, or <service>[:<right>[,<right>...]] (services console, fs, clock, args, spawn; rights read, write, invoke, delegate)." },
+        { "name": "raw-console", "type": "switch", "description": "Leave the console in its raw mode." },
+        { "name": "max-isolates", "type": "int", "min": 1 },
+        { "name": "max-fibers", "type": "int", "min": 1 },
+        { "name": "max-queue", "type": "int", "min": 1 },
+        { "name": "max-heap", "type": "int", "min": 1, "description": "The root heap budget in logical bytes; each child isolate's default heap quota is an eighth of its spawner's." },
+        { "name": "program-args", "type": "string", "multiple": true, "description": "Arguments for the program, passed after --." }
+      ],
+      "examples": [
+        { "title": "Run with every grant", "args": { "module": ".scratch/familytree.rmod", "allow": ["all"] } }
+      ]
+    },
+    {
+      "id": "run.disassemble",
+      "title": "Disassemble a compiled module",
+      "description": "Prints a .rmod's tables and bytecode with bin/caldril-disassemble.",
+      "ps1": "scripts/run/disassemble.ps1",
+      "sh": "scripts/run/disassemble.sh",
+      "platforms": ["windows", "linux"],
+      "tags": ["run", "vm"],
+      "options": [
+        { "name": "module", "type": "path", "pathKind": "file", "required": true, "description": "The .rmod to disassemble." }
+      ]
+    },
+    {
+      "id": "ids.new",
+      "title": "Mint a provisional id",
+      "description": "Appends a pending ULID line to engineering/ids/<prefix>.ids and prints <prefix>-<ULID>, the id a stream writes until the merge numbers it (engineering/ids/README.html).",
+      "ps1": "scripts/ids/new.ps1",
+      "sh": "scripts/ids/new.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh"],
+      "tags": ["check"],
+      "options": [
+        { "name": "prefix", "type": "string", "required": true, "description": "The id's prefix: a spec rule prefix such as VM-FIBER." },
+        { "name": "slug", "type": "string", "required": true, "description": "One word naming the id, e.g. child-heap-quota." }
+      ],
+      "examples": [
+        { "title": "A new spec rule id", "args": { "prefix": "VM-FIBER", "slug": "child-heap-quota" } }
+      ]
+    },
+    {
+      "id": "ids.finalize",
+      "title": "Number the pending provisional ids",
+      "description": "Gives each pending line of engineering/ids/*.ids the next number in file order, rewrites every <prefix>-<ULID> in the repository to <prefix>-<number> and renames files named with one (engineering/ids/README.html).",
+      "ps1": "scripts/ids/finalize.ps1",
+      "sh": "scripts/ids/finalize.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh"],
+      "tags": ["check"]
+    },
+    {
+      "id": "ids.check",
+      "title": "Check the provisional id registers",
+      "description": "Fails when a register in engineering/ids is malformed or not consecutive, or a <prefix>-<ULID> in the repository is not registered; with --final, also while anything is pending (engineering/ids/README.html).",
+      "ps1": "scripts/ids/check.ps1",
+      "sh": "scripts/ids/check.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh"],
+      "tags": ["check"],
+      "options": [
+        { "name": "final", "type": "switch", "description": "Also fail while any id is pending, as after a merge." }
+      ]
+    },
+    {
+      "id": "unicode.generate",
+      "title": "Generate Unicode case and regex identifier tables",
+      "description": "Generates the VM and TypeScript frontend tables from the vendored Unicode 17.0.0 data.",
+      "ps1": "scripts/unicode/generate.ps1",
+      "sh": "scripts/unicode/generate.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["build"]
+    },
+    {
+      "id": "unicode.check",
+      "title": "Check Unicode case and regex identifier tables",
+      "description": "Checks the VM and TypeScript frontend tables from the vendored Unicode 17.0.0 data.",
+      "ps1": "scripts/unicode/check.ps1",
+      "sh": "scripts/unicode/check.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["check"]
+    },
+    {
+      "id": "intrinsics.generate",
+      "title": "Generate the intrinsic table's copies",
+      "description": "Writes the VM's catalogue and dispatch, the assembler's catalogue, the lifecycle ledger and the TypeScript profile's String members from caldril-contracts/intrinsics.json (scripts/intrinsics/generate.cs; engineering/intrinsic-table-design.html).",
+      "ps1": "scripts/intrinsics/generate.ps1",
+      "sh": "scripts/intrinsics/generate.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["build"]
+    },
+    {
+      "id": "intrinsics.check",
+      "title": "Check the intrinsic table's copies",
+      "description": "Fails when a file generated from caldril-contracts/intrinsics.json differs from what the table gives (rl run intrinsics.generate writes them).",
+      "ps1": "scripts/intrinsics/check.ps1",
+      "sh": "scripts/intrinsics/check.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "tags": ["check"]
+    },
+    {
+      "id": "ts.tscheck",
+      "title": "Compare the TypeScript checkers",
+      "description": "Collect pinned TypeScript and Caldril results and compare the selected fixtures. Supply --std to include the compilation safety sweep.",
+      "ps1": "scripts/ts/tscheck.ps1",
+      "sh": "scripts/ts/tscheck.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["git", "dotnet", "python3"],
+      "longRunning": true,
+      "tags": ["compiler", "test"],
+      "options": [
+        { "name": "upstream", "type": "path", "pathKind": "directory", "required": true, "description": "Pinned TypeScript checkout with tsc/testdata." },
+        { "name": "native", "type": "path", "pathKind": "file", "required": true, "description": "Native tscheck worker built with the pinned overlay." },
+        { "name": "out-dir", "type": "path", "pathKind": "directory", "required": true, "description": "Capture and report directory." },
+        { "name": "caldril", "type": "path", "pathKind": "file", "description": "Caldril.TypeScript.Frontend.Tests.dll from the build to compare. Defaults to the compiler Debug build." },
+        { "name": "filter", "type": "string", "description": "Regular expression on suite-relative paths." },
+        { "name": "std", "type": "path", "pathKind": "directory", "description": "Directory with the Caldril.TypeScript.Runtime module for the safety sweep." },
+        { "name": "jobs", "type": "int", "min": 1, "default": 2, "description": "Number of workers." },
+        { "name": "timeout", "type": "int", "min": 1, "default": 600, "description": "Seconds per fixture or project." }
+      ]
+    },
+    {
+      "id": "ts.check-analysis",
+      "title": "Compare caldril-index output with the pinned TypeScript compiler",
+      "description": "Run check-analysis.mjs to compare exported types and diagnostic codes and positions.",
+      "ps1": "scripts/ts/check-analysis.ps1",
+      "sh": "scripts/ts/check-analysis.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["git", "go", "dotnet", "node"],
+      "tags": ["compiler", "test"],
+      "options": [
+        { "name": "upstream", "type": "path", "pathKind": "directory", "required": true, "description": "Pinned TypeScript checkout." },
+        { "name": "tsc", "type": "path", "pathKind": "file", "required": true, "description": "Native tsc built from that checkout." },
+        { "name": "index-tool", "type": "path", "pathKind": "file", "description": "Path to caldril-index.dll. Defaults to the compiler Debug build." }
+      ]
+    },
+    {
+      "id": "ts.test-tscheck",
+      "title": "Test the TypeScript checker comparison tools",
+      "description": "Discover and run all test_*.py unit tests in the tscheck harness with Python 3.11 or newer.",
+      "ps1": "scripts/ts/test-tscheck.ps1",
+      "sh": "scripts/ts/test-tscheck.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["python3"],
+      "tags": ["compiler", "test"]
+    },
+    {
+      "id": "ts.crossproject",
+      "title": "Run the cross-project conformance matrix",
+      "description": "Runs Caldril.TypeScript.Frontend.Tests' CrossProjectMatrixTests: every construct at every position across every project boundary, compared with the same construct in one file and with the recorded baseline (CrossProject/baseline.txt; engineering/named-type-information-design.html, section 7). Without --full it runs the slice, one cell per construct, as a change to cross-project code does; --record rewrites the baseline and engineering/typescript-evolution/phase-3/cross-project-matrix.html.",
+      "ps1": "scripts/ts/crossproject.ps1",
+      "sh": "scripts/ts/crossproject.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet"],
+      "longRunning": true,
+      "tags": ["compiler", "test"],
+      "options": [
+        { "name": "full", "type": "switch", "description": "Run every cell (the daily tier), not only the slice." },
+        { "name": "record", "type": "switch", "description": "Rewrite the baseline and the generated profile tables from the run (implies --full)." },
+        { "name": "constructs", "type": "string", "description": "Comma-separated construct ids: run only their cells." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing build without restoring or building." }
+      ],
+      "examples": [
+        { "title": "The slice, after a change to cross-project code", "args": {} },
+        { "title": "Every cell", "args": { "full": true } }
+      ]
+    },
+    {
+      "id": "conformance.test",
+      "title": "Test conformance evidence generation",
+      "description": "Checks executable and structural evidence classification and exclusion of skipped xunit and doctest witnesses.",
+      "ps1": "scripts/conformance/test.ps1",
+      "sh": "scripts/conformance/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh"],
+      "tags": ["test", "check"]
+    },
+    {
+      "id": "conformance.generate",
+      "title": "Regenerate the conformance tables",
+      "description": "Rewrites every chapter's conformance table and engineering/conformance-ledger.html from the tests' spec: links (eng/generate-conformance.ps1).",
+      "ps1": "scripts/conformance/generate.ps1",
+      "sh": "scripts/conformance/generate.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh"],
+      "tags": ["check"]
+    },
+    {
+      "id": "repo.build",
+      "title": "Build everything",
+      "description": "Builds the VM's Debug build (the tests' pinned VM), rdpg, the compiler, the hosting library, the packaged toolchain in bin/ and the browser bundle in bin/wasm.",
+      "ps1": "scripts/repo/build.ps1",
+      "sh": "scripts/repo/build.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15", "dotnet", "emscripten", "node"],
+      "longRunning": true,
+      "tags": ["build"],
+      "options": [
+        { "name": "config", "type": "enum", "values": ["debug", "release"], "default": "release", "description": "Configuration of bin/ and the browser bundle." },
+        { "name": "skip-wasm", "type": "switch", "description": "Leave the browser bundle out." }
+      ]
+    },
+    {
+      "id": "verify.fast",
+      "title": "Verify a handover",
+      "description": "Run the curated tests in scripts/verify/fast.json against current builds and report wall time per group.",
+      "platforms": ["windows", "linux"],
+      "sh": "scripts/verify/fast.sh",
+      "ps1": "scripts/verify/fast.ps1",
+      "requires": ["node", "git", "dotnet", "pwsh"],
+      "longRunning": true,
+      "options": []
+    },
+    {
+      "id": "verify.weekly",
+      "title": "Run the weekly full verification",
+      "description": "Clone local main into a temporary directory, run both phase gates and write a dated report under /work/caldril/verify-reports/.",
+      "platforms": ["windows", "linux"],
+      "sh": "scripts/verify/weekly.sh",
+      "ps1": "scripts/verify/weekly.ps1",
+      "requires": ["node", "git", "dotnet", "pwsh"],
+      "longRunning": true,
+      "options": []
+    },
+    {
+      "id": "verify.affected",
+      "title": "Test what a change affects",
+      "description": "The command to use while working. Builds and tests what the diff from origin/main reaches, the components' files included, in the everyday tier: the checks it touches and the test classes that go with the changed sources. A test that already passed on the same inputs, in any worktree, is skipped. --all is the full set, which verify.weekly runs.",
+      "platforms": ["windows", "linux"],
+      "sh": "scripts/verify/affected.sh",
+      "ps1": "scripts/verify/affected.ps1",
+      "requires": ["node", "git"],
+      "longRunning": true,
+      "options": [
+        { "name": "base", "type": "string", "description": "Compare the working tree with the merge base of HEAD and this ref (default: origin/main)." },
+        { "name": "everyday", "type": "switch", "description": "Run every everyday test of the projects the change reaches, not only the classes that go with it. No push depends on it." },
+        { "name": "all", "type": "switch", "description": "Run the full set, both tiers." },
+        { "name": "list", "type": "switch", "description": "Print the selection without executing checks." },
+        { "name": "merge", "type": "string", "description": "List the changes a historical merge introduced over its first parent." }
+      ]
+    },
+    {
+      "id": "repo.verify",
+      "title": "Run the clean-clone gate",
+      "description": "The VM and .NET test suites in both tiers (everyday and weekly), the packaged build and the packaged examples; it takes the machine-wide lock on heavy work. For phase gates and the weekly run, not for a change (verify.affected): eng/verify-windows.ps1 on Windows, eng/verify-linux.sh on Linux.",
+      "ps1": "scripts/repo/verify.ps1",
+      "sh": "scripts/repo/verify.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15", "dotnet", "pwsh", "node"],
+      "longRunning": true,
+      "tags": ["test", "check"],
+      "options": [
+        { "name": "with-wasm", "type": "switch", "description": "Also build the browser bundle with its portable tests and run the browser tests." }
+      ]
+    },
+    {
+      "id": "repo.clean",
+      "title": "Delete build output",
+      "description": "Deletes components/caldril-vm/out (vm), the Emscripten build and bin/wasm (wasm), the .NET projects' bin and obj (dotnet), bin/ (bin), and .scratch and .tmp (scratch). Every path is ignored by git.",
+      "ps1": "scripts/repo/clean.ps1",
+      "sh": "scripts/repo/clean.sh",
+      "platforms": ["windows", "linux"],
+      "dangerous": true,
+      "tags": ["clean"],
+      "options": [
+        { "name": "scope", "type": "enum", "values": ["vm", "wasm", "dotnet", "bin", "scratch", "all"], "multiple": true, "default": "all" }
+      ]
+    },
+    {
+      "id": "repo.validate-registry",
+      "title": "Validate the script registry",
+      "description": "Checks this registry with rl validate (the schema and the launcher's rules) and then caldril-system's conventions: unique ids, that every file exists, each .ps1's parameters (PowerShell AST) and each .sh's flags, and that .sh files are executable with LF endings. Scripts tagged pending are supplied by another branch and only reported while missing.",
+      "ps1": "scripts/repo/validate-registry.ps1",
+      "sh": "scripts/repo/validate-registry.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["pwsh", "git"],
+      "tags": ["check"],
+      "options": [
+        { "name": "registry", "type": "path", "pathKind": "file", "default": "scripts/registry.json" },
+        { "name": "strict", "type": "switch", "description": "Fail on scripts tagged pending whose files are still missing." }
+      ]
+    },
+    {
+      "id": "rdpg.inspect",
+      "title": "Inspect a grammar against source files",
+      "description": "Inspect a grammar against source files.",
+      "ps1": "scripts/rdpg/inspect.ps1",
+      "sh": "scripts/rdpg/inspect.sh",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "requires": [
+        "dotnet"
+      ],
+      "tags": [
+        "rdpg"
+      ],
+      "options": [
+        {
+          "name": "grammar",
+          "type": "path",
+          "description": "Grammar with a lexer block.",
+          "pathKind": "file"
+        },
+        {
+          "name": "corpus",
+          "type": "path",
+          "description": "Source files or directories (repeatable).",
+          "pathKind": "any",
+          "multiple": true
+        },
+        {
+          "name": "pattern",
+          "type": "string",
+          "description": "Filename patterns (repeatable).",
+          "multiple": true
+        },
+        {
+          "name": "root",
+          "type": "path",
+          "description": "Common root for stable source identities.",
+          "pathKind": "directory"
+        },
+        {
+          "name": "summary",
+          "type": "switch",
+          "description": "Retain counters and diagnostics without source or trees."
+        },
+        {
+          "name": "strict",
+          "type": "switch",
+          "description": "Exit 1 when the run records findings; by default findings are data and the command succeeds."
+        },
+        {
+          "name": "out",
+          "type": "path",
+          "description": "Output JSONL file.",
+          "pathKind": "file"
+        }
+      ]
+    },
+    {
+      "id": "rdpg.differential",
+      "title": "Check the TypeScript grammar against the TypeScript Go parser",
+      "description": "Runs the grammar and the pinned TypeScript Go parser over every upstream conformance and compiler test and compares acceptance and structure with the recorded result (rdpg/tools/RdpgParserInspector/reference-go). Optionally provisioned: it needs a microsoft/TypeScript checkout at the pinned commit and Go 1.27 or a built tsoracle, which setup.linux does not install. Without them it reports UNAVAILABLE and exits 3; that is not a pass.",
+      "ps1": "scripts/rdpg/differential.ps1",
+      "sh": "scripts/rdpg/differential.sh",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "requires": [
+        "dotnet",
+        "node"
+      ],
+      "tags": [
+        "rdpg"
+      ],
+      "options": [
+        {
+          "name": "typescript",
+          "type": "path",
+          "description": "A microsoft/TypeScript checkout at the commit in reference-go/pinned.json.",
+          "pathKind": "directory"
+        },
+        {
+          "name": "work",
+          "type": "path",
+          "description": "Scratch directory for the corpus, the oracle and the results (kept).",
+          "pathKind": "directory"
+        },
+        {
+          "name": "oracle",
+          "type": "path",
+          "description": "A tsoracle already built from that checkout (default: build one with go into the work directory).",
+          "pathKind": "file"
+        },
+        {
+          "name": "update",
+          "type": "switch",
+          "description": "Record this run as the expected result instead of comparing with it."
+        }
+      ]
+    },
+    {
+      "id": "rdpg.compare",
+      "title": "Compare TypeScript parse trees and export the compiler AST",
+      "description": "Compare TypeScript parse trees and export the compiler AST.",
+      "ps1": "scripts/rdpg/compare.ps1",
+      "sh": "scripts/rdpg/compare.sh",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "requires": [
+        "dotnet",
+        "node",
+        "npm"
+      ],
+      "tags": [
+        "rdpg"
+      ],
+      "options": [
+        {
+          "name": "input-file",
+          "type": "path",
+          "description": "Full inspection JSONL input.",
+          "pathKind": "file"
+        },
+        {
+          "name": "root",
+          "type": "path",
+          "description": "Reattach summary sources under this root, verifying their hashes; compare acceptance only.",
+          "pathKind": "directory"
+        },
+        {
+          "name": "strict",
+          "type": "switch",
+          "description": "Exit 1 when the run records findings; by default findings are data and the command succeeds."
+        },
+        {
+          "name": "out",
+          "type": "path",
+          "description": "Compacted reference and elaboration JSONL output.",
+          "pathKind": "file"
+        }
+      ]
+    },
+    {
+      "id": "compiler.projection",
+      "title": "Project or compare module contracts",
+      "description": "Prints a module's index-free contract projection (--module), or compares the projections of two modules or two directories (--before, --after): directories of guard observations pair by case and module, other directories by relative path. Each difference is named by its first JSON path; fails when any pair differs (spec CMP-CONFORM-011, C2 design 5.8).",
+      "ps1": "scripts/compiler/projection.ps1",
+      "sh": "scripts/compiler/projection.sh",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "requires": [
+        "dotnet"
+      ],
+      "tags": [
+        "compiler",
+        "check"
+      ],
+      "options": [
+        {
+          "name": "module",
+          "type": "path",
+          "pathKind": "file",
+          "description": "Print this module's projection."
+        },
+        {
+          "name": "before",
+          "type": "path",
+          "pathKind": "any",
+          "description": "The old module, or a directory of modules or of guard observations."
+        },
+        {
+          "name": "after",
+          "type": "path",
+          "pathKind": "any",
+          "description": "The new module or directory, named the same way."
+        },
+        {
+          "name": "json",
+          "type": "path",
+          "pathKind": "file",
+          "description": "Also write the comparison as JSON to this file."
+        }
+      ],
+      "examples": [
+        {
+          "title": "The linked application contract",
+          "args": {
+            "module": "examples/familytree.rmod"
+          }
+        }
+      ]
+    }
+  ]
+}

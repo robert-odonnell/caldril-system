@@ -1,0 +1,5 @@
+# VM-EXEC ids: see README.html. Pending lines are numbered at merge, in file order.
+# width 3
+016 01M8DW668Z0JNFXWEQ8N67MTA3 module-initializers
+017 01M8EBRANQ1EDCFAQZHDQMBECA closure-call-checks-its-closure
+018 01M8VBS2FGV4DN1E4FD4VRW8T5 interpreter-rounding-mode

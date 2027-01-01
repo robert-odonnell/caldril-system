@@ -1,0 +1,7 @@
+module: dispatch
+language: typescript
+main: dispatch.ts
+files:
+  dispatch.ts
+references:
+  bin/Carriers.rhil

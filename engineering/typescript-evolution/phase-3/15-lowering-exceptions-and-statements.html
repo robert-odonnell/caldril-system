@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: lowering exceptions and the remaining statements</title>
+<article id="3YYSVNYE46" data-kind="log">
+<h1>Phase 3: lowering exceptions and the remaining statements</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 3 lowers TypeScript's exceptions onto the backend's exception IR (<a href="07-exceptions.html">07</a>) and lowers the statements the slices still refused: <code>switch</code>, <code>do…while</code>, labels, the comma operator, and a few small forms.
+Branch <code>ts-phase3-w3-exceptions</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<section id="DDHPBNGH5F" data-kind="section">
+<h2>1. Exceptions</h2>
+<p>07 section 5 is the plan.
+This is how it was carried out in wave 3. <strong>Wave 5 replaced it with error objects (P-3): section 9.</strong> The table below is wave 3's.</p>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throw new Error(m)</code>, <code>throw new Error()</code></td><td><code>Throw(m)</code>, <code>Throw("")</code>; no object is made</td></tr>
+<tr><td><code>throw x</code>, <code>x</code> an <code>Error</code> value</td><td><code>Throw(GetField(x, message))</code></td></tr>
+<tr><td><code>throw e</code> in the function whose catch binds <code>e</code></td><td><code>Rethrow(eLocal)</code>: the same error, with its original raise site</td></tr>
+<tr><td><code>throw e</code> in a closure that captures <code>e</code></td><td><code>Throw(&lt;the captured message&gt;)</code></td></tr>
+<tr><td><code>try { B } catch (e) { C } finally { F }</code></td><td><code>Try(B, IrCatch(eLocal: String, C), F)</code>; <code>catch { C }</code> gives <code>IrCatch(null, C)</code></td></tr>
+<tr><td><code>e instanceof Error</code>, <code>e</code> a catch variable</td><td><code>Boolean(true)</code>: every catchable error is an <code>Error</code> until P-3</td></tr>
+<tr><td><code>e.message</code>, where the checker has narrowed <code>e</code> to <code>Error</code></td><td>the binding's value</td></tr>
+<tr><td><code>new Error(m)</code> outside a throw; <code>x.message</code>, <code>x.name</code></td><td>an instance of a synthetic class <code>&lt;&gt;Error { message, name }</code>; <code>name</code> is always <code>"Error"</code></td></tr>
+<tr><td><code>x instanceof Error</code>, <code>x</code> a class instance</td><td>the VM's type test (false for any class of the script)</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The library.</strong>
+<code>lib.profile.d.ts</code> declares <code>declare class Error { constructor(message?: string); readonly name: string; readonly message: string; }</code>.
+<ul>
+<li>It is a class, so <code>new</code> is the only way to make one: <code>Error("x")</code> is TS2348.</li>
+<li><code>instanceof Error</code> narrows.</li>
+<li>Both members are readonly.
+The catch receives the message, not the object, so a write to the object could not be seen there (07 section 5).</li>
+<li><code>stack</code> and <code>cause</code> are not declared, so they are TS2339.</li>
+<li>Lowering knows <code>Error</code>, <code>message</code> and <code>name</code> by the library's symbols (<code>Intrinsic.Error</code>, <code>ErrorMessage</code>, <code>ErrorName</code>), never by name.</li>
+</ul>
+</li>
+<li><strong>A catch variable</strong> is a <code>String</code> local that receives the message at handler entry.
+It goes in a cell when a closure uses it, so each run of the catch has its own binding.</li>
+<li><strong>Safety.</strong>
+A use of <code>e.message</code> is checked against the checker's narrowed type at that point.
+An <code>Error</code> member read on an object is checked against the object's IR type.
+So a value narrowed to <code>C &amp; Error</code> can never read <code>C</code>'s fields as an <code>Error</code>'s.</li>
+<li><strong><code>never</code>.</strong>
+A signature's <code>never</code> result becomes <code>void</code> (<code>TranslateInSignature</code>), and so does a <code>never</code>-typed call's expression type.
+So <code>function fail(m: string): never</code> and <code>() =&gt; { throw … }</code> lower.
+Using such a call's value is refused by the existing representation checks ("returning a value of type 'void'").</li>
+</ul>
+</section>
+<section id="Q2WZ0MYGR5" data-kind="section">
+<h2>2. Statements</h2>
+<p><strong>Backend: new IR</strong> (<code>Ir/ControlFlow.cs</code>, <code>Emission/FunctionEmitter.ControlFlow.cs</code>):</p>
+<table>
+<thead>
+<tr><th>Node</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Labelled(Label, Body)</code></td><td><code>BreakTo(Label)</code> leaves it. <code>ContinueTo(Label)</code> continues the outermost loop of its body that encloses the jump.</td></tr>
+<tr><td><code>Breakable(Body)</code></td><td>A switch's body. <code>Break</code> leaves it; <code>Continue</code> passes it by.</td></tr>
+<tr><td><code>BreakTo(Label)</code>, <code>ContinueTo(Label)</code></td><td>Labelled jumps. <code>Leave</code> runs every finally they leave.</td></tr>
+<tr><td><code>Sequence(Effects, Value)</code></td><td>The comma operator. The effects may be <code>Evaluate</code>, <code>Assign</code>, <code>SetField</code> or <code>ArraySet</code> only.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Jumps.</strong>
+<code>Break</code> and <code>Continue</code> find their own target, skipping the blocks they pass by, so the frontend never counts targets.
+A loop another lowering adds (<code>for…of</code>) is a correct target without that lowering knowing about labels.</li>
+<li><strong>Byte identity.</strong>
+With no block on the stack, the jump arms emit exactly what they did before: the new arms are guarded by <code>blocks.Count != 0</code>.</li>
+<li><strong>Emitter refusals.</strong>
+The emitter throws <code>NotSupportedException</code> for a jump with no target, an unknown or reused label, a <code>ContinueTo</code> with no loop, or a jumping effect in a sequence (<code>Backend/ControlFlowTests</code>).</li>
+</ul>
+<p><strong>Lowering:</strong></p>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>switch (v) { case a: … default: … }</code></td><td><code>Breakable[subject = v; entry = subject === a ? 0 : … : &lt;default's index or none&gt;; if (entry &lt;= 0) {clause 0}; if (entry &lt;= 1) {clause 1} …]</code></td></tr>
+<tr><td><code>do S while (c)</code></td><td><code>first = true; Loop(first || c, S, [first = false])</code>: <code>continue</code> reaches the condition</td></tr>
+<tr><td><code>L: S</code></td><td><code>Labelled(L, S)</code>: a loop's head statements and its <code>Loop</code> sit in the body</td></tr>
+<tr><td><code>break L</code>, <code>continue L</code></td><td><code>BreakTo(L)</code>, <code>ContinueTo(L)</code>. The target is found in the AST (<code>JumpTargets</code>).</td></tr>
+<tr><td><code>a, b</code> as a statement, including a <code>for</code> head</td><td>the effects of <code>a</code>, then of <code>b</code></td></tr>
+<tr><td><code>a, b</code> as a value</td><td><code>Sequence([effects of a], b)</code></td></tr>
+<tr><td><code>let x: T;</code></td><td>a local with no initial write, or <code>Null</code> for a type that includes the absent value</td></tr>
+<tr><td><code>debugger;</code>, <code>interface …</code>, <code>type … = …</code></td><td>nothing</td></tr>
+</tbody>
+</table>
+<p>The switch follows JavaScript's order:</p>
+<ul>
+<li>the value is evaluated once;</li>
+<li>the cases are compared with <code>===</code>, in source order, skipping <code>default</code>, and only until one matches;</li>
+<li>the run enters at the matched clause, or at <code>default</code> wherever it stands, and falls through.</li>
+</ul>
+</section>
+<section id="BCP1219M9F" data-kind="section">
+<h2>3. Refused</h2>
+<table>
+<thead>
+<tr><th>What</th><th>Where</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td><code>return</code>, <code>break</code>, <code>continue</code> leaving a <code>finally</code></td><td>the profile check</td><td>It would override the pending completion (14, item 3). The backend refuses it as a backstop.</td></tr>
+<tr><td>Throwing anything but an <code>Error</code>; destructuring a caught error; assigning a caught error anything but an Error (wave 5)</td><td>lowering</td><td>an Error is what is thrown; a caught error holds an Error (section 9)</td></tr>
+<tr><td>~~Any use of a catch variable except the three above; <code>e.name</code>; <code>class X extends Error</code>~~</td><td>—</td><td>lifted in wave 5 (section 9)</td></tr>
+<tr><td><code>catch (e: T)</code> with <code>T</code> other than <code>any</code> or <code>unknown</code></td><td>the checks: TS1196</td><td>TypeScript's rule; <code>any</code> is taken as <code>unknown</code> is</td></tr>
+<tr><td>A case clause's <code>let</code>/<code>const</code> used from another clause</td><td>lowering</td><td>A clause entered directly would meet it uninitialized, which JavaScript reports and lowering would not.</td></tr>
+<tr><td><code>let x: T;</code> used by a nested function, or written <code>let x!: T</code></td><td>lowering</td><td>TS2454 does not guard those reads</td></tr>
+<tr><td><code>continue L</code> to a <code>for…of</code> (when it lands)</td><td>lowering</td><td>Its IR shape is that lowering's. Lift this once its <code>Loop</code> ends the labelled body.</td></tr>
+<tr><td>Misplaced labels and jumps; duplicate <code>default</code>; incomparable cases</td><td>the checks: TS1107, TS1113 to TS1116, TS2678</td><td>Upstream's checks and wording, compared with tsc 5.9.3</td></tr>
+</tbody>
+</table>
+</section>
+<section id="8BA8BBQMSK" data-kind="section">
+<h2>4. Decisions</h2>
+<ol>
+<li><strong>A missing return is judged by the binder's flow analysis.</strong>
+The binder's <code>HasImplicitReturn</code> is what upstream's <code>functionHasImplicitReturn</code> reads, without the checker's refinement for calls returning <code>never</code>.
+<ul>
+<li>A function ending in a <code>throw</code>, an exhaustive <code>switch</code> or an endless loop is accepted, as by TypeScript.
+<code>if (true) { return 1; }</code> is accepted too: tsc agrees, and two tests changed to <code>if (c)</code>.</li>
+<li>A value-returning body that does not end in <code>return</code> gets a trailing <code>Trap(FellOffEnd, …)</code>.
+An unreachable end then traps if it is ever reached, instead of returning the backend's untyped default.</li>
+</ul>
+</li>
+<li><strong>An unlabelled jump's target is the backend's to find</strong>, and a labelled one is the IR label's. That is what keeps other wave-3 loops correct.</li>
+<li><strong>The comma operator is a <code>Sequence</code> expression</strong> rather than hoisting, which would reorder effects before earlier operands.</li>
+<li><strong>The refusal of a <code>finally</code> exit lives in the profile check</strong>, because it is the profile's rule, not a missing feature.</li>
+<li><strong>An <code>Error</code> value is a synthetic class of the program.</strong>
+It is not known to the backend (07 section 7).
+Under P-3 it becomes the runtime library's class and the exception payload.</li>
+</ol>
+</section>
+<section id="0AQ6Z21HWF" data-kind="section">
+<h2>5. Differences from Node, all deliberate and tested</h2>
+<ol>
+<li>An uncaught error prints the VM's report on stderr, where Node prints <code>Error: …</code>.
+Stdout and exit code 1 are the same (07 section 6).</li>
+<li>A <code>finally</code> cannot be left by <code>return</code>, <code>break</code> or <code>continue</code>.</li>
+<li>~~A caught error is only its message until P-3.~~ Since wave 5 it is the thrown object (section 9).</li>
+</ol>
+</section>
+<section id="BG9A0E74M6" data-kind="section">
+<h2>6. Edits to files other features share</h2>
+<ul>
+<li><code>FunctionEmitter.cs</code>: 4 statement arms, 2 guard arms (<code>Break</code> and <code>Continue</code> when a block is on the stack), 1 expression arm, 1 arm in each <code>WidestCall</code>.</li>
+<li><code>Lowerer.Statements.cs</code>:
+<ul>
+<li>arms for <code>do</code>, throw, try, switch, labels, <code>debugger</code> and type declarations;</li>
+<li>the break and continue arm's body;</li>
+<li>the comma arm in <code>LowerEffect</code>;</li>
+<li>the no-initializer branch;</li>
+<li>the catch-variable refusal in <code>AssignableBinding</code>.</li>
+</ul>
+</li>
+<li><code>Lowerer.Expressions.cs</code>: five guarded arms.</li>
+<li><code>Lowerer.cs</code>: one <code>IrTypeOf</code> arm.</li>
+<li><code>Lowerer.Functions.cs</code>: <code>Finish</code> appends <code>EndOfBody()</code>.</li>
+<li><code>CheckerTypes.cs</code>:
+<ul>
+<li>three <code>GetIntrinsic</code> cases;</li>
+<li>the library <code>Error</code> in <code>TranslateWorker</code>'s class and class-object rows;</li>
+<li><code>never</code> in <code>TranslateInSignature</code> and <code>GetTypeOfExpression</code>.</li>
+</ul>
+</li>
+<li><code>CheckerTypes.Check.cs</code>:
+<ul>
+<li>the label, switch and try arms;</li>
+<li><code>CheckJump</code>'s labelled branch;</li>
+<li>the binder's flag in <code>CheckFunctionBody</code>.</li>
+</ul>
+</li>
+<li><code>ProfileCheck.cs</code>: one arm.</li>
+<li><code>TsType.cs</code>: three <code>Intrinsic</code> values.</li>
+<li><code>ProfileLibrary.cs</code>: three symbols.</li>
+<li><code>lib.profile.d.ts</code>: <code>Error</code>.</li>
+<li>Tests:
+<ul>
+<li><code>SliceOneTests</code> and <code>CheckerSeamTests</code>: <code>if (true)</code> becomes <code>if (c)</code>;</li>
+<li><code>LoweringOverTheAstTests</code>: the two comma refusals became <code>StatementTests</code> run tests;</li>
+<li><code>WalkingSkeletonTests</code>: <code>interface</code> became <code>enum</code>, since <code>interface</code> is now lowered.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="ETGW2BF8R5" data-kind="section">
+<h2>7. Deferred</h2>
+<ul>
+<li>
+<p><strong>P-3:</strong> <code>Error</code> subclasses, the object payload, <code>e.name</code>, identity of caught errors, and <code>throw</code> of any value (07 section 8, VM extension, record needed).</p>
+</li>
+<li>
+<p><strong>The stub walk's optional parameters.</strong>
+<code>new Error(42)</code> reports TS2345 twice:</p>
+<ul>
+<li>once from the checker, with tsc's text;</li>
+<li>once from the stub walk, which shows an optional parameter's type as <code>string | undefined</code>.</li>
+</ul>
+<p>This goes when <code>GetDiagnostics</code> replaces the walk.</p>
+</li>
+<li>
+<p><strong>Never-returning calls.</strong>
+A call to a <code>never</code> function as the last statement of a value-returning function still needs a <code>return</code> or <code>throw</code> after it.
+The binder does not know calls; the checker's <code>isReachableFlowNode</code> does.</p>
+</li>
+<li>
+<p><strong>The unlabelled <code>break</code> wording.</strong>
+It stays the stub's, where upstream says TS1107 inside a function and TS1105 at top level.</p>
+</li>
+<li>
+<p><strong>The narrowing hook.</strong>
+For the unions agent, <code>e?.message</code> on a catch variable is refused by this file's hook before any generic optional-chain lowering.</p>
+</li>
+</ul>
+</section>
+<section id="JXFHX2YZBQ" data-kind="section">
+<h2>8. Verified</h2>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: 351 of 351 pass, natively against the built Std and against the WASM-packaged Std.
+<ul>
+<li>Before: 311.</li>
+<li>Two comma refusals became run tests, and 42 cases are new: <code>ExceptionLoweringTests</code> 24, <code>StatementTests</code> 17, <code>Backend/ControlFlowTests</code> 1.</li>
+<li>The checker's type and error baselines are unchanged.</li>
+</ul>
+</li>
+<li><strong>WASM parity:</strong> 131 of 131 kept modules print the same natively and in WASM.
+That includes the 14 new run programs, each of which prints exactly what Node 24 prints.</li>
+<li><strong>The stub seam</strong> (<code>RILL_TS_SEAM=stub</code>): 47 fail.
+<ul>
+<li>21 are the checker-specific tests: the same 21 fail on <code>6c2be9c</code>.</li>
+<li>26 are new cases that need the checker's library and types.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="A33GR6DS1D" data-kind="section">
+<h2>9. Wave 5: errors are objects (P-3)</h2>
+<p>Branch <code>ts-phase3-w5-errors</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+The VM, RMOD and backend side is <a href="07-exceptions.html">07</a> section 11.</p>
+<p><strong>The library's error classes.</strong>
+<code>lib.profile.d.ts</code> declares <code>Error { name: string; message: string }</code> and its subclasses <code>RangeError</code> and <code>TypeError</code>.
+<code>name</code> and <code>message</code> are writable now, as TypeScript declares them: the catch receives the object, so a write is seen where it is read.</p>
+<ul>
+<li>Lowering makes each a class of the program the first time something needs it: a throw, a catch, <code>new</code>, <code>instanceof</code>, a type, a script class extending it, or a library failure (<code>Lowerer.Exceptions.cs</code>, <code>LibraryError</code>).</li>
+<li>They live in the namespace <code>Caldril.TypeScript.Runtime</code>, so a script's own class called <code>Error</code> (in a module file) cannot collide with them.</li>
+<li>Each constructor takes <code>message?: string</code>, then sets <code>message</code> (<code>""</code> without one) and <code>name</code> (the class's own name).
+A script class may extend any of them: it inherits both fields and the constructor's parameters, and its <code>super(m)</code> calls the library constructor.</li>
+</ul>
+<p><strong>The program's error code.</strong>
+The project module declares <code>Caldril.TypeScript.Runtime.Error</code>, its payload class <code>Error</code>, until Caldril.TypeScript.Runtime is a module of its own (14, item 26).
+An uncaught error reads <code>trap program.Caldril.TypeScript.Runtime.Error: &lt;message&gt;</code> for the tests' module <code>program</code>.</p>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throw x</code>, <code>x</code> an Error or an instance of a class derived from it</td><td><code>t = x; Throw(t.message, t)</code></td></tr>
+<tr><td><code>throw x</code>, <code>x</code> of a union (the object carrier)</td><td><code>t = Narrow(x, Error)</code>, a checked cast: a value that is not an Error is a bug and traps <code>TypeMismatch</code>; then as above</td></tr>
+<tr><td><code>throw x</code>, <code>x</code> of any other type</td><td>refused: an <code>Error</code> is thrown in this profile</td></tr>
+<tr><td><code>throw e</code>, <code>e</code> the caught error, never assigned, in the function that caught it</td><td><code>Rethrow</code>: the same error, with its raise site</td></tr>
+<tr><td><code>catch (e) { C }</code></td><td><code>IrCatch(null, &lt;caught&gt;, [e = &lt;caught&gt;; C])</code>, <code>e</code> a variable whose carrier is <code>Error</code></td></tr>
+<tr><td><code>new Error(m)</code>, <code>new RangeError()</code>, <code>new TypeError(m)</code></td><td>the library class's constructor</td></tr>
+<tr><td><code>e instanceof X</code></td><td>the VM's type test, <code>X</code> a library class or a script class</td></tr>
+<tr><td><code>e.message</code>, <code>e.name</code>, a subclass's fields</td><td>ordinary field reads and writes, <code>e</code> narrowed by the checker</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The catch variable.</strong>
+TypeScript declares <code>e</code> as <code>unknown</code>.
+The profile has no carrier for <code>unknown</code>, but every value a catch receives is an Error, by the code's payload contract (VM-TRAP-015).
+So <code>e</code>'s carrier is <code>Error</code>:
+<ul>
+<li>a read narrowed to a subclass (<code>e instanceof ParseError</code>) is a checked cast, as every narrowed read is (16-lowering-unions-and-narrowing.html);</li>
+<li><code>e === thrown</code> compares identities;</li>
+<li>passing <code>e</code> where an Error is expected, storing it, and throwing it from a closure work;</li>
+<li>assigning <code>e</code> an Error works, and a <code>throw e</code> after that throws the new value rather than rethrowing;</li>
+<li>assigning it anything else is refused: TypeScript accepts it, the profile cannot hold it.</li>
+</ul>
+</li>
+<li><strong>Library failures</strong> are RangeError and TypeError objects with JavaScript's messages, no longer prefixed by the kind (14, item 7): <code>a.length = -1</code> throws a RangeError whose message is <code>Invalid array length</code>, as Node's. A failure with no JavaScript kind is an Error.</li>
+<li><strong>A TypeScript catch does not catch <code>AssertFail</code></strong> (14, item 26): a Caldril <code>assert</code>, Std's errors and a trap pass every handler by.</li>
+<li><strong>No host service is wrapped yet,</strong> so no <code>ServiceFailed</code> refusal has a TypeScript error to map to (14, item 29).
+When the library wraps one, its refusal becomes one of these error objects.</li>
+</ul>
+<p><strong>Differences from Node, deliberate and tested</strong> (<code>ErrorObjectTests</code>):</p>
+<ol>
+<li>Only an Error is thrown.
+<code>throw "text"</code> is refused, and a union value that is not an Error traps, where Node throws and catches any value.</li>
+<li>An uncaught error's report names the program's code and the message, where Node prints <code>ParseError: no input</code> and its stack.</li>
+<li>A failure's message is the library's: <code>"ab".repeat(-1)</code> says <code>Invalid count value</code>, where V8 adds the value, <code>Invalid count value: -1</code>.</li>
+</ol>
+<p><strong>Edits outside this branch's own files.</strong></p>
+<ul>
+<li><code>Lowerer.Classes.cs</code>: <code>ClassLayout.LibraryBase</code>, one branch each in <code>ResolveBases</code>, <code>DeclareMembers</code>, the implicit constructor's parameters and <code>FunctionScope.Constructor</code>.</li>
+<li><code>Lowerer.cs</code>: the IR class's base, and one <code>IrTypeOf</code> arm.</li>
+<li><code>Lowerer.Expressions.cs</code>: two arms removed (caught-error reads and <code>Error</code> members), and the library fields in <code>Field</code>.</li>
+<li><code>Lowerer.Statements.cs</code>: the caught-error assignment refusal removed, and one check added.</li>
+<li><code>Lowerer.Library.cs</code>: the runtime library's error classes, and <code>DerivesFrom</code> walks <code>BaseOf</code>.</li>
+<li><code>Lowerer.Unions.cs</code>: <code>CommonBase</code> walks <code>BaseOf</code>; two union field reads know the library fields.</li>
+<li><code>Lowerer.Shapes.Conversions.cs</code>: <code>Throw</code> keeps its payload.</li>
+<li><code>CheckerTypes.cs</code>, <code>TsType.cs</code>, <code>ProfileLibrary.cs</code>, <code>lib.profile.d.ts</code>: <code>RangeError</code> and <code>TypeError</code>.</li>
+<li><code>TypeScriptCompiler.cs</code>: the program's <code>ErrorCode</code>.</li>
+<li><code>Caldril.TypeScript.Runtime</code>: <code>RuntimeLibrary.Fail</code> makes error objects; <code>Reduce</code> is an instance method.</li>
+</ul>
+<p><strong>Verified.</strong></p>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code> 749/749, natively against the built Std and against the WASM build's Std (744 on the base: 8 new in <code>ErrorObjectTests</code>, 3 refusal cases removed).</li>
+<li>WASM parity: 283 of 283 kept modules print the same natively and in WASM; the trap reports match too.</li>
+<li>Every new program's output is Node 24.22.3's, except the three differences above.</li>
+</ul>
+</section>
+</article>

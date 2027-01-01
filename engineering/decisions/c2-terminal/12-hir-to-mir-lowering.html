@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>HIR-to-MIR lowering</title>
+<article id="CMP-MIR-LOWER" data-kind="log">
+<h1>HIR-to-MIR lowering</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>HIR-to-MIR lowering</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.4</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>HIR-to-MIR lowering is chapter 12 of the compiler part: input is type-checked HIR operations, output is MIR's explicit control flow, storage, cleanup, and calls.
+It is the transformation that turns implicit language semantics — short-circuiting, deferred cleanup, exception propagation, generic-ABI marshaling, aggregate construction order — into an explicit basic-block graph with terminators, exception regions, and typed places, ready for MIR verification (chapter 13).
+It also lowers a small set of MIR-only derived functions (named-function-value adapters, structural record-equality helpers) that chapter 10 assigns to this phase rather than to HIR lowering.</p>
+<p>Lowering runs over an already-frozen fact base: one HIR program together with the <code>TypeCheckResult</code> and <code>BindingResult</code> produced from that same program.
+It never re-derives typed facts, and a mismatch between these inputs — or a resolved fact lowering has no defined transformation for — is a compiler defect rather than a user diagnostic.
+Everything lowering itself decides — callable identity assignment, storage placement, cleanup nesting and unwind order, call-target and argument assembly, construction evaluation order, and the diagnose-vs-defect boundary — is owned here and described by the rules below.</p>
+<section id="GXPXZX2HW5" data-kind="section">
+<h2>Model</h2>
+<p>Lowering proceeds top-down: the whole program's callables are named before any body is built, then each body is lowered independently through the same statement/expression/construction machinery into a builder that freezes on completion.</p>
+<pre><code data-lang="mermaid">flowchart TD
+    Entry["MirCompiler.Lower(hir, types, binding)"]
+    Predeclare["Predeclare every callable:\nfunctions, closures, templates,\nnamed-function-value adapters,\nrecord-equality helpers"]
+    PerCallable["Lower each body,\nin predeclared id order"]
+    Locals["Declare locals, receiver,\nparameters, flattened captures"]
+    Stmts["StatementLowerer:\ncontrol flow, cleanup,\ntry/catch/finally, defer, with"]
+    Exprs["ExpressionLowerer:\ncall sites, places,\nassignment, coercion"]
+    Construct["ConstructionAndRuntimeLowerer:\nallocation, aggregate init,\ngeneric-ABI conversions"]
+    Build["MirBodyBuilder.Build():\nfreeze, one terminator per block"]
+    Program["MirProgram"]
+
+    Entry --&gt; Predeclare --&gt; PerCallable
+    PerCallable --&gt; Locals --&gt; Stmts
+    Stmts --&gt; Exprs
+    Stmts --&gt; Construct
+    Exprs --&gt; Build
+    Construct --&gt; Build
+    Build --&gt; Program</code></pre>
+</section>
+<section id="4CCFAC4GC8" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-MIR-LOWER-001" data-kind="rule">
+<h3>CMP-MIR-LOWER-001 — deterministic lowering entry</h3>
+<ol>
+<li id="CMP-MIR-LOWER-001(1)" data-kind="clause">
+<p>MIR lowering runs against one HIR program, its type-check result, and its binding result, all produced by the same compilation; a type-check result built from a different HIR program or binding result is a compiler defect, not a user diagnostic.
+Class-scoped static constant reads call their one generated cached initializer function (<code>CMP-MIR-010</code>); imported reads call its defining-module static getter.
+Static constants never become instance places.</p>
+</li>
+<li id="CMP-MIR-LOWER-001(2)" data-kind="clause">
+<p>Apart from cached constant functions, predeclared on first lowering demand under <code>CMP-MIR-010</code>, before any function or template body is lowered every other callable that will exist in the MIR program — ordinary functions, closures, generic templates, async workers, and lowering-internal derived functions such as named-function-value adapters and record-equality helpers — is assigned a MIR function or template identity in a fixed, deterministic order, so call sites can reference callables, including themselves and callables not yet lowered, by a stable identity.</p>
+</li>
+<li id="CMP-MIR-LOWER-001(3)" data-kind="clause">
+<p>The identity a callable actually receives when its body is built is checked against its predeclared identity, and a mismatch is a compiler defect.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-002" data-kind="rule">
+<h3>CMP-MIR-LOWER-002 — storage placement and place writes</h3>
+<ol>
+<li id="CMP-MIR-LOWER-002(1)" data-kind="clause">
+<p>A function body's locals are declared in a fixed order: the closure environment and any flattened captures, an instance receiver for non-static non-closure callables, each HIR parameter (value-passed as a value local, ref/out-style as an address-typed local), then every HIR local.</p>
+</li>
+<li id="CMP-MIR-LOWER-002(2)" data-kind="clause">
+<p>Resolving a symbol to a place tries, in order, a reference parameter dereferenced through its address, an ordinary local/parameter/receiver, then a closure capture read off the loaded environment.</p>
+</li>
+<li id="CMP-MIR-LOWER-002(3)" data-kind="clause">
+<p>Writing a value into a place is a plain assignment for a register-backed destination, and an address-taken copy of the type's explicit byte layout for an address-backed aggregate destination; a missing layout fact or a source value that is not itself address-backed is a compiler defect.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-003" data-kind="rule">
+<h3>CMP-MIR-LOWER-003 — cleanup-depth-aware control targets</h3>
+<ol>
+<li id="CMP-MIR-LOWER-003(1)" data-kind="clause">
+<p>Every loop and switch construct establishes break (and, for loops, continue) targets that record the cleanup depth in effect when the construct was entered, so a break or continue that exits through cleanups introduced inside the construct unwinds exactly those cleanups.</p>
+</li>
+<li id="CMP-MIR-LOWER-003(2)" data-kind="clause">
+<p>A switch lowers to a linear chain of equality-branch tests with an explicit default/fallthrough target, and each case section completes its own cleanups before falling through or exiting, so a defer registered in one section cannot run as part of a sibling section.
+This implements the per-section cleanup scope of <code>LANG-STMT-005(2)</code>.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-004" data-kind="rule">
+<h3>CMP-MIR-LOWER-004 — defer runs at scope exit, LIFO</h3>
+<ol>
+<li id="CMP-MIR-LOWER-004(1)" data-kind="clause">
+<p>A <code>defer</code> statement does not lower its body at the defer site; it pushes a deferred-block cleanup obligation, and the body is lowered exactly once, at the point the owning scope is actually exited — by normal fall-through, an early exit, or exceptional unwind.</p>
+</li>
+<li id="CMP-MIR-LOWER-004(2)" data-kind="clause">
+<p>Multiple cleanup obligations registered within one scope run in strict last-registered-first-run order.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-005" data-kind="rule">
+<h3>CMP-MIR-LOWER-005 — unified cleanup-crossing exit</h3>
+<ol>
+<li id="CMP-MIR-LOWER-005(1)" data-kind="clause">
+<p>Any exit that crosses one or more open cleanup obligations — return, break, continue, or falling out of a try or catch body — is routed through one mechanism that walks the active cleanup stack from innermost to the exit's target depth and lowers each crossed cleanup's body once for that exit; only the outermost crossing in that walk is bracketed with an enter/resume pair, so a normal fall-through past the bracket resumes execution while the VM can also treat the same bracket as an exceptional-unwind entry point.</p>
+</li>
+<li id="CMP-MIR-LOWER-005(2)" data-kind="clause">
+<p>Independently, the scope that owns a cleanup registers a separate exceptional-unwind handler that lowers the same cleanup body once more into its own block, so a throw that unwinds through the scope without going through an explicit exit statement still runs the cleanup.</p>
+</li>
+<li id="CMP-MIR-LOWER-005(3)" data-kind="clause">
+<p>If lowering a cleanup body itself diverges (it throws), the remaining outer chain and the original exit's destination are abandoned in favor of the cleanup's own exit, and the now-unreachable resume point is marked unreachable rather than left dangling.
+A return from a cleanup body is rejected before MIR lowering, consistent with CMP-MIR-VERIFY-007(3).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-006" data-kind="rule">
+<h3>CMP-MIR-LOWER-006 — try/catch/finally region shape</h3>
+<ol>
+<li id="CMP-MIR-LOWER-006(1)" data-kind="clause">
+<p>A finally cleanup registered by a try statement runs exactly once regardless of which path completes the try — the normal body path or any catch handler path — because both route through the same cleanup-crossing exit mechanism at the try's starting depth.</p>
+</li>
+<li id="CMP-MIR-LOWER-006(2)" data-kind="clause">
+<p>A catch handler's body is lowered outside its own catch's exception-protected region while remaining inside the enclosing finally's protected region.</p>
+</li>
+<li id="CMP-MIR-LOWER-006(3)" data-kind="clause">
+<p>A checked rethrow targets the innermost catch handler currently being lowered; a rethrow with no open catch handler is a compiler defect, since type checking is expected to have already rejected that source form.</p>
+</li>
+<li id="CMP-MIR-LOWER-006(4)" data-kind="clause">
+<p>When neither the try body nor any catch handler can complete normally, nothing follows the try statement: the point after it is unreachable rather than a place the enclosing function can fall off its end from.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-007" data-kind="rule">
+<h3>CMP-MIR-LOWER-007 — call target resolution and argument assembly</h3>
+<ol>
+<li id="CMP-MIR-LOWER-007(1)" data-kind="clause">
+<p>A checked call target resolves to exactly one calling convention — direct, virtual dispatch, interface dispatch, cross-module import, closure invocation through an operand, or generic template instantiation — and a convention that structurally requires a receiver is diagnosed and replaced with a poison operand rather than built without one.</p>
+</li>
+<li id="CMP-MIR-LOWER-007(2)" data-kind="clause">
+<p>Call and construction arguments are assembled by merging user-supplied argument values with any compiler-supplied operands (such as type witnesses) at the exact machine positions type checking already assigned, consuming every user argument exactly once.</p>
+</li>
+<li id="CMP-MIR-LOWER-007(3)" data-kind="clause">
+<p>A reference-passed (ref/out-style) argument lowers to its address, never a copied value, and is never combined with a generic-ABI storage conversion.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-008" data-kind="rule">
+<h3>CMP-MIR-LOWER-008 — construction order and ABI storage uniformity</h3>
+<ol>
+<li id="CMP-MIR-LOWER-008(1)" data-kind="clause">
+<p>Construction evaluates field and constructor-argument source values in one fixed order — declaration-initializer values in field-declaration order, then explicit field-initializer or positional values in source order — before any later field or argument is evaluated.</p>
+</li>
+<li id="CMP-MIR-LOWER-008(2)" data-kind="clause">
+<p>A record, and a class built through field-initializer syntax (which cannot also invoke a constructor), collect every evaluated value and initialize the aggregate atomically in one step; a class built through a constructor call instead allocates the object first, stores each declaration-initializer value as soon as it is evaluated, then evaluates constructor arguments and invokes the constructor only after every stored value is in place; a struct allocates first and stores each positional argument's evaluated value into it immediately, in argument order, with no separate constructor invocation.</p>
+</li>
+<li id="CMP-MIR-LOWER-008(3)" data-kind="clause">
+<p>Generic-ABI storage conversions (packing or unpacking a shared generic slot, boxing or unboxing a struct) are applied identically wherever a value crosses a storage boundary: object-field writes and reads, call-argument passing, and call-result consumption.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-LOWER-009" data-kind="rule">
+<h3>CMP-MIR-LOWER-009 — diagnose-and-poison vs. compiler defect</h3>
+<ol>
+<li id="CMP-MIR-LOWER-009(1)" data-kind="clause">
+<p>A recoverable lowering failure — an expression or statement shape, or a resolved fact, with no defined MIR lowering — is reported as a diagnostic and replaced with a poisoned value or place, so lowering of the rest of the function and program continues; only a violation of a fact that type checking is expected to have already guaranteed surfaces as a compiler defect instead.</p>
+</li>
+<li id="CMP-MIR-LOWER-009(2)" data-kind="clause">
+<p>The underlying block builder enforces that a statement is never emitted into an already-terminated block, that a block is terminated at most once, and that every block in a completed function body ends with exactly one terminator.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="2JQT7P5KMP" data-kind="section">
+<h2>Amendment notes</h2>
+<p>2026-10-01 (L-070): added non-generic class-scoped static constants, cached initializer reuse and TypeScript static readonly lowering.</p>
+<p>2026-10-01 (L-068, review C1): clarified the reviewed contract and its ownership; generated evidence is linked below.</p>
+</section>
+<section id="ZQ1ETM0XHQ" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="WFW94HJRY9" data-kind="table-row"><td>CMP-MIR-LOWER-001(1)</td><td><code>ConstructionAndRuntimeLoweringTests.MirLoweringRejectsFactsFromAnotherCompilation</code></td><td>structural</td></tr>
+<tr id="8NNG71AHK0" data-kind="table-row"><td>CMP-MIR-LOWER-001(2)</td><td><code>ConstructionAndRuntimeLoweringTests.MutualCallsAndDerivedBodiesHaveStablePredeclaredIdentities</code></td><td>structural</td></tr>
+<tr id="9VPR617QX0" data-kind="table-row"><td>CMP-MIR-LOWER-001(3)</td><td><code>MirBuilderClauseConformanceTests.ActualCallableIdentityMustMatchItsPredeclaration</code></td><td>structural</td></tr>
+<tr id="9T2BXYMPQB" data-kind="table-row"><td>CMP-MIR-LOWER-002(1)</td><td><code>ConstructionAndRuntimeLoweringTests.ClosedLambdaBuildsEnvironmentBodyAndClosureBinding</code></td><td>structural</td></tr>
+<tr id="93T9752ESN" data-kind="table-row"><td>CMP-MIR-LOWER-002(2)</td><td><code>ConstructionAndRuntimeLoweringTests.StructCaptureFlattensIntoClosureFieldsAndMaterializesLocalStorage</code></td><td>structural</td></tr>
+<tr id="9B2H349V55" data-kind="table-row"><td>CMP-MIR-LOWER-002(3)</td><td><code>ConstructionAndRuntimeLoweringTests.StructCaptureFlattensIntoClosureFieldsAndMaterializesLocalStorage</code></td><td>structural</td></tr>
+<tr id="XHRZZ7BB4B" data-kind="table-row"><td>CMP-MIR-LOWER-003(1)</td><td><code>CleanupLoweringTests.ForeachBreakAndContinueUseDirectAndNestedLoopTargets</code>, <code>CoverageGapTests.BreakAndContinueRunTheDefersInsideTheLoopOnly</code></td><td>structural and executable</td></tr>
+<tr id="CM1ZGH47X4" data-kind="table-row"><td>CMP-MIR-LOWER-003(2)</td><td><code>CleanupLoweringTests.SwitchSectionDeferDoesNotLeakIntoSiblingSection</code>, <code>StatementClauseConformanceTests.SwitchSectionCleanupRunsBeforeFallthroughOrBreak</code></td><td>structural and executable</td></tr>
+<tr id="M6JN6DTTHJ" data-kind="table-row"><td>CMP-MIR-LOWER-004(1)</td><td><code>CleanupLoweringTests.DeferredBlocksRunInLifoOrderBeforeReturn</code></td><td>structural</td></tr>
+<tr id="Z69R1YSKJG" data-kind="table-row"><td>CMP-MIR-LOWER-004(2)</td><td><code>CleanupLoweringTests.DeferredBlocksRunInLifoOrderBeforeReturn</code>, <code>CleanupLoweringTests.DeferredBlocksRunInnerToOuterInLifoOrder</code></td><td>structural</td></tr>
+<tr id="7TJJBVWP50" data-kind="table-row"><td>CMP-MIR-LOWER-005(1)</td><td><code>CleanupLoweringTests.CaughtThrowInsideFinallyPreservesBothCleanupContinuations</code>, <code>CleanupLoweringTests.NestedFinallyScopesRunForReturnBreakAndContinue</code>, <code>CleanupLoweringTests.WithStoreExitsOnReturnAndExceptionalUnwind</code></td><td>structural</td></tr>
+<tr id="Y7KDGDDDTA" data-kind="table-row"><td>CMP-MIR-LOWER-005(2)</td><td><code>CleanupLoweringTests.CaughtThrowInsideFinallyPreservesBothCleanupContinuations</code>, <code>CleanupLoweringTests.WithStoreExitsOnReturnAndExceptionalUnwind</code></td><td>structural</td></tr>
+<tr id="2PXN69GEMR" data-kind="table-row"><td>CMP-MIR-LOWER-005(3)</td><td><code>RecordEqualityCompilerClauseTests.DivergingCleanupReplacesTheOriginalReturnDestination</code></td><td>executable</td></tr>
+<tr id="8NBFGVVFC3" data-kind="table-row"><td>CMP-MIR-LOWER-006(1)</td><td><code>CleanupLoweringTests.CatchBodyIsOutsideCatchRegionButInsideFinallyRegion</code>, <code>CleanupLoweringTests.TryFinallyRunsFinalizerOnNormalReturnAndRegistersExceptionalHandler</code></td><td>structural</td></tr>
+<tr id="5XT14AWVFE" data-kind="table-row"><td>CMP-MIR-LOWER-006(2)</td><td><code>CleanupLoweringTests.CatchBodyIsOutsideCatchRegionButInsideFinallyRegion</code>, <code>CleanupLoweringTests.InnerFinallyExitIsOutsideItsOwnCatchButInsideAnOuterCatch</code></td><td>structural</td></tr>
+<tr id="YK7TPZEX2F" data-kind="table-row"><td>CMP-MIR-LOWER-006(3)</td><td><code>CleanupLoweringTests.RethrowThatBypassesTheTypeCheckGateIsAMirInvariantFailure</code></td><td>structural</td></tr>
+<tr id="3SQQRFDS07" data-kind="table-row"><td>CMP-MIR-LOWER-006(4)</td><td><code>CompilerExecutionTests.Stage6CompilerAndVmExecuteNestedCleanupAndExceptionUnwind</code></td><td>executable</td></tr>
+<tr id="4E75704R75" data-kind="table-row"><td>CMP-MIR-LOWER-007(1)</td><td><code>ConstructionAndRuntimeLoweringTests.ClosedGenericInterfaceMethodLowersAsDispatchWithGenericAbi</code>, <code>ConstructionAndRuntimeLoweringTests.ImportedConstructorsLowerToExactOrdinaryAndTemplateImports</code>, <code>CoverageGapTests.ASkeletonProgramUsesOnlyF64BoolAndString</code></td><td>structural and executable</td></tr>
+<tr id="QM1SR11Y26" data-kind="table-row"><td>CMP-MIR-LOWER-007(2)</td><td><code>ConstructionAndRuntimeLoweringTests.CompilerOperandsPrecedeTheSingleEvaluationOfAnArrayLengthArgument</code></td><td>structural</td></tr>
+<tr id="XJ0EMR6GKV" data-kind="table-row"><td>CMP-MIR-LOWER-007(3)</td><td><code>ConstructionAndRuntimeLoweringTests.ReferenceArgumentsAreAddressesWithoutGenericPacking</code></td><td>structural</td></tr>
+<tr id="ZK7T446KSV" data-kind="table-row"><td>CMP-MIR-LOWER-008(1)</td><td><code>ConstructionAndRuntimeLoweringTests.ClassDeclarationAndExplicitInitializersKeepSourceOrder</code>, <code>ConstructionAndRuntimeLoweringTests.DeclarationInitializersRunInFieldOrderBeforeConstructorArguments</code>, <code>ConstructionAndRuntimeLoweringTests.ImportedStructConstructionUsesExternalFieldLayoutOrder</code>, <code>ConstructionAndRuntimeLoweringTests.RecordConstructionEvaluatesArgumentsBeforeAtomicAllocation</code>, <code>ConstructionAndRuntimeLoweringTests.StructConstructionEvaluatesArgumentsLeftToRightAndStoresByFieldOrder</code></td><td>structural</td></tr>
+<tr id="AN80XBC1T0" data-kind="table-row"><td>CMP-MIR-LOWER-008(2)</td><td><code>ConstructionAndRuntimeLoweringTests.ClassDeclarationAndExplicitInitializersKeepSourceOrder</code>, <code>ConstructionAndRuntimeLoweringTests.ClassInitializerAndRecordConstructorEvaluateAllValuesBeforeAtomicAllocation</code>, <code>ConstructionAndRuntimeLoweringTests.DeclarationInitializersRunInFieldOrderBeforeConstructorArguments</code>, <code>ConstructionAndRuntimeLoweringTests.ImportedStructConstructionUsesExternalFieldLayoutOrder</code>, <code>ConstructionAndRuntimeLoweringTests.NewWithConstructorAllocatesBeforeArgumentsAndPassesNamedReceiver</code>, <code>ConstructionAndRuntimeLoweringTests.RecordConstructionEvaluatesArgumentsBeforeAtomicAllocation</code>, <code>ConstructionAndRuntimeLoweringTests.StructConstructionEvaluatesArgumentsLeftToRightAndStoresByFieldOrder</code></td><td>structural</td></tr>
+<tr id="3H8QC64SAX" data-kind="table-row"><td>CMP-MIR-LOWER-008(3)</td><td><code>RecordEqualityCompilerClauseTests.GenericFieldsCallsAndResultsPreserveWideAndAggregateValues</code></td><td>executable</td></tr>
+<tr id="VAKSBEYRP1" data-kind="table-row"><td>CMP-MIR-LOWER-009(1)</td><td><code>ConstructionAndRuntimeLoweringTests.ACheckedTemplateCallWithoutItsLoweringPlanReportsPoisonAndContinues</code></td><td>structural</td></tr>
+<tr id="BDV23RZQR5" data-kind="table-row"><td>CMP-MIR-LOWER-009(2)</td><td><code>MirBuilderClauseConformanceTests.EachCompletedBlockHasOneTerminatorAndCannotBeAppendedTo</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

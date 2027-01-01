@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Array iteration, Map construction and static method values</title>
+<article id="EN9JKSR6N2" data-kind="log">
+<h1>Array iteration, Map construction and static method values</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="4J7R8DVS1G" data-kind="section">
+<h2>Array iteration</h2>
+<p>The checker declares <code>entries()</code>, <code>keys()</code> and <code>values()</code> for mutable and readonly arrays.
+Lowering recognizes the library member by its declaration, so a user-defined method with the same name keeps its usual call semantics.</p>
+<p>A loop evaluates its receiver once and tests the current length before each turn.
+Keys start at zero.
+An entry is a fresh fixed <code>[number, T]</code> tuple holding that index and the value read on that turn.
+Assigning into the pair changes only the pair.
+A reference in its value position still denotes the original object or nested array.
+The normal tuple reader checks the carrier for each position.
+Open array helpers use the same template machinery as the other array methods.</p>
+<p>Spread materializes the iterator in order.
+With a mapping function, <code>Array.from</code> calls the function before advancing the index.
+An append or truncation during that call affects the remaining turns.
+Keeping an iterator itself is subject to the existing iterator rule in profile section 10.</p>
+</section>
+<section id="DBPSC3RSHG" data-kind="section">
+<h2>Constructing a Map from pairs</h2>
+<p>The checker determines both positions from the source iterable.
+The runtime helper walks the source in order, reads the positions using the source tuple layout, converts each to the destination argument type, and inserts it with the existing Map operation.
+This allows a pair containing a class or a structural view to supply a view-typed value while preserving object identity.
+Repeated keys retain their original insertion order.
+An equal-typed Map copy and contextually typed inline pair literals keep their existing construction paths.</p>
+</section>
+<section id="W03ER3YPT7" data-kind="section">
+<h2>Static methods</h2>
+<p>A class's static method already has a receiver-free function body.
+Discovery reserves a field in the declaring file for each method read as a value.
+Module initialization stores a single trampoline closure there.
+Separate expressions, inherited names and callbacks all read that field.
+Each isolate owns its module state.
+A non-generic static method of a generic class also has one body shared by the class's instantiations.
+Static method values follow the fixed-signature requirements in profile section 10.</p>
+</section>
+<section id="F53TR0Z8X3" data-kind="section">
+<h2>Corpus follow-up</h2>
+<p>A nested empty array literal can use the inferred element type of the enclosing array literal.
+In the ferry schedule this allocates the empty list of closed stops as a string array.
+A readonly array can also expose primitive literal elements as their common primitive type when they already occupy identical VM slots.
+Both changes preserve the array's runtime element type.</p>
+<p>The corpus went from <strong>78/90 to 84/90</strong> on this branch.
+Six programs now compile and print their expected output.</p>
+<table>
+<thead>
+<tr><th>Programs</th><th>Change that let them pass</th></tr>
+</thead>
+<tbody>
+<tr><td><code>component-demand</code></td><td>Indexed array iteration and a readonly number view of a <code>(0 | 1)[]</code></td></tr>
+<tr><td><code>consignment-import</code>, <code>std-harbour-survey</code></td><td>Indexed array iteration over strings and linked vector values</td></tr>
+<tr><td><code>ferry-diversions</code></td><td>An inferred element type for the empty list of closed stops</td></tr>
+<tr><td><code>rational-mixing</code></td><td>Passing <code>Fraction.parse</code> directly to <code>map</code></td></tr>
+<tr><td><code>site-link-audit</code></td><td>Constructing a Map from mapped readonly pairs containing page views</td></tr>
+</tbody>
+</table>
+<p>Two programs that previously stopped at <code>entries()</code> now reach existing profile rules.
+In <code>ensemble-parts</code>, <code>pitchClass[letter]</code> indexes an ordinary object with a computed string.
+Section 2 permits an explicitly declared Record for this access.
+In <code>queens-orbits</code>, <code>.map(Number)</code> uses a library conversion as a stored function.
+Section 6 requires an arrow that calls it.
+The other four recorded first causes concern structural representations or generic function values.</p>
+</section>
+<section id="E8ET4YH8X0" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td align="right">0 warnings, 0 errors</td></tr>
+<tr><td>TypeScript frontend tests, including the corpus</td><td align="right">1,430/1,430</td></tr>
+<tr><td>Corpus record run</td><td align="right">91/91 test cases, 84/90 programs passing</td></tr>
+<tr><td>Native and Release WASM corpus comparison</td><td align="right">84/84 emitted modules, byte-identical stdout and exit 0</td></tr>
+<tr><td>New executable fixtures compared with Node, native and WASM</td><td align="right">7/7</td></tr>
+<tr><td>Caldril compiler tests</td><td align="right">2,333/2,333</td></tr>
+<tr><td>RMOD fragments</td><td align="right">361/361</td></tr>
+<tr><td>Index tests</td><td align="right">58/58</td></tr>
+<tr><td>Native VM tests</td><td align="right">8/8, including 176/176 portable cases</td></tr>
+<tr><td>Release WASM portable tests</td><td align="right">176/176</td></tr>
+</tbody>
+</table>
+<p>The former static-method refusal test now checks that an inherited method and its declaring method share a closure, while a different method with the same name has its own identity.
+Separate refusal tests cover the fixed-signature limits.
+An initial Caldril compiler run timed out in the existing legacy string oracle during the WASM build.
+The full rerun passed under its original timeout.</p>
+</section>
+</article>

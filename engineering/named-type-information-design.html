@@ -1,0 +1,1370 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Named type information across modules</title>
+<article id="N8A79YAWBG" data-kind="log">
+<h1>Named type information across modules</h1>
+<p>Status: superseded.
+The table this design built was removed in December 2026: a library's declarations describe its types once (CMP-OWNERSHIP-002).
+What follows is the record of the design.
+The owner approved all 14 recommendations of section 9 on 2026-11-30.
+M0 is done: the rules are CMP-OWNERSHIP-001 and CMP-OWNERSHIP-002 (<code>spec/40-compiler/27-type-ownership.html</code>), and the matrix's baseline is recorded (section 7).
+M1 is done: every TypeScript library writes its table (section 6, "M1 as built").
+M2 and M3 are done: every importer reads and checks the table, and uses it in place of the marks and the imported-base re-derivations (section 6, "M2 and M3 as built", which lists what is kept for later steps).</p>
+<p>Basis: written on branch <code>xproj-type-info</code> from <code>b6405ba4</code>.
+It judges two candidate designs (section 10) and gives one design that combines them.
+The rule ids it proposes (CMP-OWNERSHIP-001, RMOD-NAMES-001 to -004, VM-LOAD-020) and the section-kind number are placeholders, to be reserved in a stream brief as the id registries require.
+M0 minted the two CMP-OWNERSHIP rules (the ownership rule, and the table's version 1 encoding); RMOD-NAMES and VM-LOAD-020 are minted with M6.</p>
+<p>Facts checked for this paper, beyond the three maps:</p>
+<ul>
+<li>RMOD-SECTIONS-009 (<code>spec/60-contracts-and-host-profiles/02-rmod.html:202-208</code>): the <code>DECLARATIONS</code> text and its structural checks.</li>
+<li>Where <code>DECLARATIONS</code> is built.
+The frontend builds it (<code>TypeScriptCompiler.cs:481</code>) and the backend only copies it (<code>Caldril.Backend/Ir/Exports.cs:15-23</code>, <code>ModuleEmitter.cs:66</code>).</li>
+<li>How an importer finds a scope.
+It looks each one up by path (<code>ProjectImports.cs:49, 85</code>).
+<code>RillModules.cs:114-121</code> lists every scope name as an importable namespace.</li>
+<li>How runtime classes are shared.
+<code>Map</code> and <code>Set</code> are imported generic classes of Caldril.TypeScript.Runtime (<code>ImportedDefinition</code>, <code>Lowerer.Collections.cs:47</code>).
+The Error classes name the runtime module as their provider (<code>Lowerer.Exceptions.cs:47-53</code>).</li>
+<li>Async lowering.
+It makes the task classes in every module (<code>ModuleEmitter.Async.cs:53</code>, reserved names at <code>:79</code>, the classes at <code>:94-107</code>).</li>
+<li>Who assigns virtual slots.
+The frontend chooses them in the IR (<code>IrCallee.Virtual</code>, <code>ExecutableProgram.cs:292</code>; <code>IrClass.VTable</code>).</li>
+<li>The C2 invariants (<code>caldril-compiler-c2-design.html:275, 366-376</code>).</li>
+<li>Block 6 (<code>typescript-carriers-design.html:104-112</code>).</li>
+<li>Profile 8.7 (<code>03-profile.html:860-898</code>).</li>
+</ul>
+<section id="0W1JV8DD33" data-kind="section">
+<h2>1. The missing component</h2>
+<p>A TypeScript library decides how each declared type that crosses its boundary is represented, and it records none of those decisions.
+The decisions are:</p>
+<ul>
+<li>which carrier holds a union;</li>
+<li>which declared type an <code>Object</code> slot holds;</li>
+<li>which callable and slot implement a member;</li>
+<li>which shapes a class lists;</li>
+<li>which class a task is.</li>
+</ul>
+<p>The missing component is a <strong>named-type table</strong>.
+It is a canonical, versioned record.
+The producing compiler writes it at the point where it makes each decision.
+For every named type at a boundary position, one row binds three things:</p>
+<ul>
+<li>the type's source identity (declaration and type arguments);</li>
+<li>the contract evidence that carries it (TYPES identity, EXPORTS entry, field, slot);</li>
+<li>a representation role from a closed list.</li>
+</ul>
+<p>Importing compilers read the table instead of re-deriving the library's decisions, and check every row they use against the module's EXPORTS.
+After G2 the loader checks the same rows.</p>
+<p>Beside the table sits a written <strong>type ownership rule</strong>.
+Every type a compiler emits is one of four kinds:</p>
+<ul>
+<li>an owned exported nominal;</li>
+<li>a shared nominal of one designated module;</li>
+<li>a structural identity the VM interns;</li>
+<li>a module-private nominal.</li>
+</ul>
+<p>A module-private type never reaches a boundary.
+Tasks become shared nominals of Caldril.TypeScript.Runtime, as <code>Error</code>, <code>Map</code> and <code>Set</code> already are.
+Block 6's type-expression graph becomes the table's vocabulary, not a second encoding.</p>
+<p>Linking happens twice in this toolchain, and the component reaches both:</p>
+<ul>
+<li><strong>The importing compiler</strong> binds source names to contract entries.
+It is the only party that needs named type information to generate code, and it gets the table from the first step of the migration, through a reserved scope of the existing <code>DECLARATIONS</code> section.
+That needs no format or VM change.</li>
+<li><strong>The loader</strong> binds contract entries to definitions.
+It needs the information only to check it, and it gets the table after G2, as a section of its own.</li>
+</ul>
+</section>
+<section id="VYBW4CT4BQ" data-kind="section">
+<h2>2. Why the point fixes kept happening</h2>
+<section id="5RV9KD614J" data-kind="section">
+<h3>2.1 The only linked channel is the VM's view</h3>
+<p>One channel for a named type reaches the loader: a Type import, the exporter's EXPORTS descriptor, and a 128-bit fingerprint the loader rebuilds from the provider's layout and dispatch.</p>
+<ul>
+<li>Spec: VM-LOAD-008, RMOD-IDENTITY-001.</li>
+<li>Code: <code>module_image.h:1179-1235</code>, <code>module_image.cpp:1321-1400, 4985-5030</code>.</li>
+</ul>
+<p>A nominal's identity is the tuple (module identity, namespace path, name, arity).
+Every other identity is structural and carries no name: arrays, functions, unions, string choices, tuples, shapes and back-references (RMOD-IDENTITY-003 to -006).</p>
+<p>The contract is lossy by design.
+These are the losses:</p>
+<ul>
+<li>a shape or union in a field, base or constructor slot is <code>Object</code>;</li>
+<li>aliases are not in the contract;</li>
+<li>optionality is not in it;</li>
+<li>enum members are not in it;</li>
+<li>literal types are not in it;</li>
+<li>constraints are not in it.</li>
+</ul>
+</section>
+<section id="1R7VNBAZFQ" data-kind="section">
+<h3>2.2 The source view is unlinked text</h3>
+<p>The <code>DECLARATIONS</code> section holds each file's declarations as TypeScript text.
+The loader checks only its structure, and nothing it loads or links depends on it (RMOD-SECTIONS-009(3)).
+The content digest pins the text.
+Nothing checks that the text agrees with the contract, beyond the imports an importer's code actually makes.</p>
+</section>
+<section id="HKNHCC7FZ6" data-kind="section">
+<h3>2.3 The join between the two views is convention</h3>
+<p><code>ProjectImports.Map</code> pairs each parsed declaration with a contract entry by file, by name and by mangled keys (<code>ProjectImports.cs:215-373</code>; <code>ProjectDeclarations.cs:41-59</code>).
+The keys are:</p>
+<ul>
+<li><code>binding:x</code></li>
+<li><code>get:x</code></li>
+<li><code>&lt;field-read:x&gt;</code> and <code>&lt;field-write:x&gt;</code></li>
+<li><code>&lt;dispatch:x&gt;</code></li>
+<li><code>overload:f:0</code></li>
+<li><code>Class.member</code></li>
+</ul>
+<p>Extra facts ride in the text as comment marks, read back by string prefix (<code>HasMark</code>, <code>ProjectImports.cs:298-302</code>).
+The marks are:</p>
+<ul>
+<li><code>/*caldril: class alias*/</code></li>
+<li><code>/*caldril: uses this*/</code></li>
+<li><code>/*caldril: receiver independent*/</code></li>
+<li>a version header, <code>// caldril: externally extensible classes v1</code> (<code>ProjectDeclarations.cs:78-84</code>).</li>
+</ul>
+</section>
+<section id="7QWK93C1NJ" data-kind="section">
+<h3>2.4 The library's decisions are not recorded, so each importer feature re-derives one</h3>
+<table>
+<thead>
+<tr><th>Decision the library makes</th><th>Where the library makes it</th><th>Where the importer re-derives it</th></tr>
+</thead>
+<tbody>
+<tr><td>The carrier of a union of classes: the nearest closed common base, else Object</td><td><code>Lowerer.Unions.cs:52, 76</code> (<code>CommonBase</code>)</td><td><code>ProjectClassUnion</code>, <code>ProjectClassChain</code> (<code>Lowerer.Projects.cs:233-330</code>), by walking contract base chains</td></tr>
+<tr><td>Which declared type an Object field, parameter or result holds</td><td>the type lowering that chooses Object</td><td><code>HeldAs</code>, <code>DeclaredLayout</code>, <code>DeclaredFieldLayout</code>, <code>DeclaredMethod</code>, <code>HiddenSlot</code> (<code>Lowerer.Projects.cs:341-480</code>), by re-lowering the declaration and hoping it matches; generic arity 0 only (<code>:390, 405, 421</code>)</td></tr>
+<tr><td>The complete dispatch table, hidden slots and adapters</td><td>the frontend's class lowering</td><td><code>ResolveProjectBase</code> (<code>Lowerer.Projects.cs:24-140</code>), inferred from the order of <code>VirtualSlot</code>. Adapters are recognised by name (<code>IsInterfaceAdapter</code>, <code>:140</code>)</td></tr>
+<tr><td>Which shapes and source interfaces a class lists</td><td>class lowering, <code>Lowerer.Exports.cs:246-280</code></td><td><code>RepresentsProjectShape</code> (<code>CheckerTypes.Projects.cs:64</code>), <code>SourceInterfaceContracts.Bind</code></td></tr>
+<tr><td>Receiver use of a static member or accessor; class aliases</td><td>receiver analysis, <code>ProjectDeclarations.cs</code></td><td><code>HasMark</code> comment marks</td></tr>
+<tr><td>Which runtime class <code>Map</code>, <code>Set</code> or an Error is</td><td>the runtime module</td><td>matching on <code>collections.ts</code> and <code>RuntimeErrorKind</code> (<code>Lowerer.Projects.cs:79, 104, 149, 158, 270, 314, 458, 498</code>)</td></tr>
+<tr><td>Which class a task is</td><td><code>AsyncLowering</code>, per module</td><td>none: refused by a text walk (<code>ProjectTasks.cs</code>, 167 lines)</td></tr>
+</tbody>
+</table>
+<p>Two things follow.
+First, nothing checks that a re-derivation agrees with the library's real decision.
+Profile 8.7 states the rule "every project holds a union of the same type in the same form", but it holds only because two pieces of code are kept in step by hand.
+Second, a disagreement shows up late:</p>
+<ul>
+<li>as a refusal with an indirect message ("its module's contract does not export it, so the module and its declarations disagree");</li>
+<li>or as a TypeMismatch trap at run time (gaps row 103: "it trapped TypeMismatch on the library's literal").</li>
+</ul>
+<p>Where there is nothing to re-derive from, the use is refused.
+Profile 8.7 "Not yet" is that list.</p>
+</section>
+<section id="0HR3AD2F0T" data-kind="section">
+<h3>2.5 Synthesized types have no written classification</h3>
+<p>The async lowering makes <code>&lt;&gt;Task</code>, <code>&lt;&gt;Promise&lt;T&gt;</code> and <code>&lt;&gt;Promise&lt;Void&gt;</code> as ordinary nominals of the emitting module (<code>ModuleEmitter.Async.cs:53-107</code>).
+An angle-bracket convention and an emitter guard are all that mark them, and no spec rule mentions the convention.
+Because a nominal's identity includes its module, two modules get two task types:</p>
+<ul>
+<li>RILL0350 when a library does not export its task type.</li>
+<li>Trap: TypeMismatch on <code>&lt;&gt;Promise</code>1&lt;f64&gt;` (gaps row 104).</li>
+</ul>
+<p>No written rule says which synthesized types may reach a boundary.
+So the task gap was not found until a consumer hit it.</p>
+</section>
+<section id="FEQ1CVS0M7" data-kind="section">
+<h3>2.6 Why Caldril does not hit this</h3>
+<p>Every type that crosses a Caldril module boundary is one of three kinds:</p>
+<ul>
+<li>(A) an owned, exported nominal;</li>
+<li>(B) an unowned structural identity, interned program-wide;</li>
+<li>(C) a construction over an owned template, cached program-wide by structural key (VM-GEN-001(2)).</li>
+</ul>
+<p>Caldril's task is the one Std <code>Task&lt;T&gt;</code>.
+Its tuples become structural Tuple identities at the contract (<code>ModuleTypeProjector.cs:188</code>).</p>
+<p>The project has already fixed this class of defect twice, and the same way both times.
+Where an identity had to be the same everywhere, it was made structural: tuples, unions and shapes.
+Where a shared nominal was needed, it was put in a shared module: Error, Map and Set in Caldril.TypeScript.Runtime.</p>
+<p>TypeScript breaks the pattern in two ways:</p>
+<ul>
+<li>It synthesizes a type that is none of A, B or C: the task.</li>
+<li>Its named source types have meanings that live only in text: aliases, unions held in Object, interface names, overloads, accessors, binder requirements.</li>
+</ul>
+</section>
+<section id="ZP4VRHJ8CX" data-kind="section">
+<h3>2.7 The cause in one sentence</h3>
+<p>Two compilers must agree on how a named source type is represented.
+The only record they share is the VM's view, which does not carry that decision.
+So every construct needed its own rule for recovering it.</p>
+</section>
+</section>
+<section id="PTDY49HW7S" data-kind="section">
+<h2>3. The design</h2>
+<section id="YTW6S5RRWT" data-kind="section">
+<h3>3.1 The type ownership rule (CMP-OWNERSHIP-001)</h3>
+<ol>
+<li>Every type a compiler emits is exactly one of four kinds:
+<ul>
+<li><strong>A, owned exported nominal.</strong>
+Declared by the module, exported with a descriptor and a fingerprint.</li>
+<li><strong>B, shared nominal.</strong>
+Owned by one designated module named in a written register.
+Every other module names it by Type import.</li>
+<li><strong>C, structural.</strong>
+An identity the VM interns program-wide: built-ins, arrays, functions, unions, string choices, tuples, shapes, back-references and constructions over A or B (and, inside the module that requests them, over its own kind D nominals; see 2).</li>
+<li><strong>D, module-private nominal.</strong>
+Every class the module does not export, and the synthesized ones: closure environments, <code>&lt;&gt;async{n}</code> start environments, <code>&lt;&gt;literal</code> classes, <code>&lt;initialized:f&gt;</code> and the like.</li>
+</ul>
+</li>
+<li>A kind D nominal never appears, directly or inside a construction, in any of these positions:
+<ul>
+<li>an EXPORTS signature, field, base or listing;</li>
+<li>a Type import.
+A module may still use its own kind D nominal as a type argument of another module's template in its own code.
+<code>new Map&lt;string, Entry&gt;()</code> with an unexported <code>Entry</code> instantiates Caldril.TypeScript.Runtime's <code>Map</code>2<code> today (</code>Lowerer.Collections.cs:47<code>, </code>ViewsAndRecursionTests.cs:10-12<code>), and with the shared task class (3.8) so does every async function whose result is an unexported class. The construction is cached by structural key (VM-GEN-001(2)) and names the argument by its owner's identity, and the first position above keeps it from reaching another module, so no other module ever has to name it. The producer refuses such an export at the export, with a diagnostic naming the declaration. This replaces the importer-side "The defining module does not export X". Resolved at M0: </code>ModuleVerifier<code> does not refuse it. It checks an exported signature structurally (</code>VerifySignature<code>: every type index in range), not that each local nominal it names is exported. A library whose exported async method names its own </code>&lt;&gt;Promise<code>compiles and verifies today; only the importer's</code>ModuleFinalizer.CloseTypeImports` refuses it ("The defining module does not export ...").
+So the producer check of this clause is new work (M1), and the matrix's negative cell "a kind D nominal in an exported position" waits for it.</li>
+</ul>
+</li>
+<li>Every synthesized type that a boundary position can reach is kind B or C.</li>
+<li>The kind B register is part of the rule, not inferred from names:
+<ul>
+<li><strong>Std</strong> owns Caldril's <code>Task&lt;T&gt;</code>, unchanged.</li>
+<li><strong>Caldril.TypeScript.Runtime</strong> owns <code>Error</code>, <code>RangeError</code>, <code>TypeError</code>, <code>SyntaxError</code>, <code>ThrownObject</code>, <code>Map</code>2<code>, </code>Set<code>1</code>, <code>TableEntry</code>2<code>, </code>TemplatePieces<code>(the template-strings descriptor,</code>string.ts:549<code>, imported as </code>Lowerer.Templates.cs:23-26<code>shows), and the TypeScript task classes</code>&lt;&gt;Task<code>, </code>&lt;&gt;Promise<code>1</code> and <code>&lt;&gt;Promise&lt;Void&gt;</code> (section 3.8).
+Each entry is keyed by its owner's module identity, so the register adds no new kind of name.</li>
+</ul>
+</li>
+<li>Before G2 the producer enforces the rule.
+After G2 the loader enforces it as well (VM-LOAD-020(4)).</li>
+</ol>
+</section>
+<section id="3PNA9B4R7R" data-kind="section">
+<h3>3.2 The named-type table</h3>
+<p>The table has five parts: declaration rows, a type-expression vocabulary, position rows, a closed list of representation roles, and binding columns.</p>
+<section id="9K4NDPFVDP" data-kind="section">
+<h4>3.2.1 Declaration rows</h4>
+<p>Each declaration row holds:</p>
+<ul>
+<li>
+<p><strong>Key:</strong> (owner module identity, scope, declaration path, arity).</p>
+</li>
+<li>
+<p><strong>Kind:</strong> class, interface, type alias, enum, function, binding or namespace.</p>
+</li>
+<li>
+<p><strong>Identity class</strong>, one of two:</p>
+<ul>
+<li><strong>Nominal:</strong> the name is the identity.
+This covers classes and enums.</li>
+<li><strong>Transparent:</strong> the name stands for the structure of its body.
+This covers interfaces, type literals and aliases.</li>
+</ul>
+<p>The identity class keeps program-wide shape identities intact.
+A named interface and an identical type literal stay one shape, and an "identical lookalike interface" still passes, as <code>47709f11</code> allows.</p>
+</li>
+<li>
+<p><strong>Ownership kind:</strong> A, B or D. Kind C is structural and has no declaration row.</p>
+</li>
+<li>
+<p><strong>Binders:</strong> each with its bound and its obligation rows (3.2.3).</p>
+</li>
+<li>
+<p><strong>Body:</strong> the expression an alias, interface or enum stands for.
+For an enum, each member's finite constant value.</p>
+</li>
+</ul>
+<p>A module writes a declaration row for every declaration it owns that a boundary position reaches.
+It writes nothing for any other declaration.</p>
+</section>
+<section id="SSFTCJG42G" data-kind="section">
+<h4>3.2.2 Type expressions</h4>
+<p>Type expressions form a finite DAG.
+Schema 1 has these nodes:</p>
+<table>
+<thead>
+<tr><th>Node</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>prim(number | string | boolean | bigint | void | undefined | null)</code></td><td>a primitive</td></tr>
+<tr><td><code>lit(kind, canonical value)</code></td><td>a literal type</td></tr>
+<tr><td><code>decl(module, scope, path, args…)</code></td><td>a named declaration, by its key, with type arguments</td></tr>
+<tr><td><code>param(i)</code>, <code>own(i)</code></td><td>a binder of the enclosing declaration, or of the member itself</td></tr>
+<tr><td><code>array(e)</code>, <code>readonly-array(e)</code></td><td>arrays</td></tr>
+<tr><td><code>tuple(elements: optional, rest, readonly, label)</code></td><td>tuples</td></tr>
+<tr><td><code>union(members)</code></td><td>members in canonical order (by encoded bytes)</td></tr>
+<tr><td><code>object(members: name, optional, readonly, method)</code></td><td>a type literal; members ordered by name</td></tr>
+<tr><td><code>fn(parameters: optional, rest, passing; result)</code></td><td>function types</td></tr>
+<tr><td><code>absent</code>, <code>unknown</code>, <code>never</code></td><td>as named</td></tr>
+<tr><td><code>task(e)</code></td><td>the shared task at <code>e</code></td></tr>
+</tbody>
+</table>
+<p>Schema 2 adds Block 6's nodes, with nothing else changed: closed literal key sets, key projection, indexed access with its key/field correlation, bounded mapped fields with their modifiers, and finite descriptor-to-value cases.</p>
+<p>Every expression has one canonical encoding.
+Equal expressions written by different modules therefore have equal bytes.</p>
+</section>
+<section id="ZNSS8Z2P9N" data-kind="section">
+<h4>3.2.3 Rows</h4>
+<table>
+<thead>
+<tr><th>Row kind</th><th>Key</th><th>Content</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Position</strong></td><td>(declaration, member, path), where path is one of: field, param i, rest, result, ctor param i, getter, setter, binding, static</td><td>the declared expression, the contract use at that position, the role, the binding</td></tr>
+<tr><td><strong>Ancestry</strong></td><td>class</td><td>each ancestor as <code>decl(…, args over this class's binders)</code>, up to the root</td></tr>
+<tr><td><strong>Dispatch</strong></td><td>(class, slot)</td><td>the member, its kind, the declaring class, and the callable identity or <code>abstract</code>. It covers every slot, hidden and private ones included, and every interface adapter.</td></tr>
+<tr><td><strong>Listing</strong></td><td>class</td><td>each shape or source interface it lists (over its binders), with the interface slots it supplies</td></tr>
+<tr><td><strong>Obligation</strong></td><td>(declaration, binder)</td><td>the required operations beyond the bound: key equality, element text</td></tr>
+<tr><td><strong>Receiver</strong></td><td>static member or accessor</td><td><code>uses-receiver</code> or <code>receiver-independent</code></td></tr>
+<tr><td><strong>Value</strong></td><td>class</td><td>the constructor-value getter's identity; for a class alias, the original class</td></tr>
+<tr><td><strong>Overload</strong></td><td>(function, i)</td><td>the adapter callable's identity, and its expression over its own binders</td></tr>
+</tbody>
+</table>
+</section>
+<section id="SWB67ZJ599" data-kind="section">
+<h4>3.2.4 Roles (closed per schema)</h4>
+<table>
+<thead>
+<tr><th>Role</th><th>Meaning</th><th>Contract use it allows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>exact</code></td><td>the declared type's own runtime form</td><td>equal to the declared type's lowering</td></tr>
+<tr><td><code>object-holds</code></td><td>Object holds values of the expression: a union, <code>unknown</code>, a shape handle, a boxed primitive alternative</td><td><code>Object</code>, <code>Object?</code>, or a union or shape identity whose run-time form is object (RMOD-IDENTITY-003(4), -005(3))</td></tr>
+<tr><td><code>common-base(c)</code></td><td>a union of classes held as class <code>c</code></td><td>class <code>c</code>, an ancestor of every member by the Ancestry rows</td></tr>
+<tr><td><code>string-holds</code></td><td>a string choice or string literal union</td><td><code>string</code></td></tr>
+<tr><td><code>element-wise(role…)</code></td><td>an array, <code>Map</code> or <code>Set</code> whose elements carry by the nested roles</td><td>the container's construction</td></tr>
+<tr><td><code>argument(i)</code></td><td>typed by binder <code>i</code>; carries as the instantiation's argument carries</td><td>the class or method parameter <code>i</code></td></tr>
+<tr><td><code>task(e)</code></td><td>the shared task class at the carrier of <code>e</code></td><td>the register's <code>&lt;&gt;Promise</code>1<code>instantiation, or</code>&lt;&gt;Promise&lt;Void&gt;`</td></tr>
+<tr><td><code>refused(reason)</code></td><td>the library cannot represent this position yet</td><td>none; the importer refuses any use, quoting the reason</td></tr>
+</tbody>
+</table>
+<p>A new role is a schema change.
+A construct that needs a role the list lacks gets a <code>refused</code> row until one is added.
+It never gets an ad hoc mark.</p>
+</section>
+<section id="C1HWS4MMXN" data-kind="section">
+<h4>3.2.5 Binding columns</h4>
+<p>A binding says what implements a position:</p>
+<ul>
+<li>a field index;</li>
+<li>or a callable identity: method, getter, setter, static, field reader, field writer, constructor, constructor-value getter, overload adapter, generic dispatch callable or interface adapter.</li>
+</ul>
+<p>A binding may also carry a virtual or interface slot.</p>
+<p>The callables keep their current names, such as <code>&lt;field-read:x&gt;</code>.
+The names stop being the join, because the row names the identity.</p>
+</section>
+<section id="RF39Y3WF2S" data-kind="section">
+<h4>3.2.6 Refusal rows, not export refusals</h4>
+<p>A member the producer cannot describe gets a <code>refused</code> row with the library's reason.
+The library still compiles, and so do its synchronous and describable members.
+Only a use of that member fails, with the library's own reason.
+This keeps today's member-by-member behaviour: <code>ProjectTasks</code> judges a class member by member.</p>
+<p>Completeness is checked at the producer.
+Every exported position has a row, and every row is either described or refused with a reason.
+Nothing is silently missing.</p>
+</section>
+<section id="X3014NZXW2" data-kind="section">
+<h4>3.2.7 Encoding and determinism</h4>
+<p>Before G2 the table is text in UTF-8, with LF line ends:</p>
+<ul>
+<li>the first line is <code>caldril-named-types 1</code>;</li>
+<li>then one row per line, with fields in a fixed order;</li>
+<li>no comments and no optional whitespace;</li>
+<li>rows sorted by the bytes of their keys.</li>
+</ul>
+<p>Contract uses are written in the fingerprint's closed-type encoding (<code>module_image.cpp:535-695</code>), so the loader can later compare them byte for byte.</p>
+<p>The table is a function of the checked program alone.
+It does not depend on hash-map iteration order, host paths or time.
+The same source gives the same bytes on every host.</p>
+<p>After G2 the same rows move to a binary section (3.7), with the same canonical order.</p>
+<p>An importer that meets an unknown schema refuses the library with one diagnostic: "rebuild &lt;library&gt;: its named-type table is version N, this compiler reads 1".</p>
+</section>
+<section id="2F2M1ABW87" data-kind="section">
+<h4>3.2.8 An example (illustrative; encodings abbreviated)</h4>
+<pre><code data-lang="ts">// project Shapes, file geometry.ts
+export class Dim { constructor(readonly mm: number) {} }
+export type Scalar = number | Dim;
+export interface Options { min?: number }
+export class Part {
+  protected size: Scalar = 0;
+  constructor(o?: Options) {}
+  async done(): Promise&lt;string&gt; { return "ok"; }
+}</code></pre>
+<pre><code>caldril-named-types 1
+decl     Shapes geometry.ts Dim     0 class     nominal     A
+decl     Shapes geometry.ts Options 0 interface transparent A = object(min? prim(number))
+decl     Shapes geometry.ts Part    0 class     nominal     A
+decl     Shapes geometry.ts Scalar  0 alias     transparent A = union(prim(number), decl(Shapes,geometry.ts,Dim))
+dispatch Part 2 done method Part callable(Part.done)
+position Part.&lt;ctor&gt; param0 expr=union(decl(Shapes,geometry.ts,Options),absent) use=Object? role=object-holds bind=ctor
+position Part.done result expr=task(prim(string)) use=C(N Caldril.TypeScript.Runtime:&lt;&gt;Promise`1,[string]) role=task(prim(string)) bind=callable(Part.done) slot=2
+position Part.size field expr=decl(Shapes,geometry.ts,Scalar) use=Object role=object-holds bind=field(1)</code></pre>
+<p>The <code>Part.size</code> row is what row 103 needed.
+The <code>Part.done</code> row is what row 104 needed.</p>
+</section>
+</section>
+<section id="10H6MDZGQT" data-kind="section">
+<h3>3.3 The producer</h3>
+<p>The library's Lowerer writes each row where it makes the decision.
+It never recomputes a decision afterwards.</p>
+<table>
+<thead>
+<tr><th>Decision point</th><th>Rows written</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Lowerer.Unions.cs</code> <code>CommonBase</code></td><td><code>common-base</code></td></tr>
+<tr><td>the type lowering that chooses Object</td><td><code>object-holds</code></td></tr>
+<tr><td>the class lowering (the frontend assigns slots, <code>IrClass.VTable</code>)</td><td>Dispatch, adapters, Listing</td></tr>
+<tr><td>receiver analysis</td><td>Receiver</td></tr>
+<tr><td><code>Lowerer.ConstructorValues.cs</code></td><td>Value</td></tr>
+<tr><td>field readers and writers, statics</td><td>bindings</td></tr>
+<tr><td><code>Lowerer.Exports.cs:150-165</code> (<code>DeclareOverloadAdapters</code>; the generic-overload refusal is <code>:158-160</code>)</td><td>Overload</td></tr>
+<tr><td><code>Lowerer.Exports.cs:336</code></td><td>Obligation</td></tr>
+<tr><td>the async lowering</td><td><code>task</code></td></tr>
+</tbody>
+</table>
+<p>A recorder collects the rows.
+<code>ProjectDeclarations</code> sorts them and writes them as the reserved scope beside the per-file scopes.</p>
+<p>Facts the backend creates are written there.
+An adapter whose identity Caldril.Backend synthesizes is an example (<code>AsyncAdapterIdentity</code>, <code>Ir/Async.cs:59</code>).
+The backend passes such a fact back through the IR.
+Until it does, the position gets a <code>refused</code> row.
+Resolved at M0: only <code>task</code> rows need a fact the backend makes, the per-module task class (<code>AsyncLowering</code>), and those positions are <code>refused</code> rows until M4 moves the class to Caldril.TypeScript.Runtime.
+Every other row's fact is the frontend's: virtual slots (<code>IrClass.VTable</code>), generic slots (<code>IrClass.GenericSlots</code>), field indices, and callable and class identities, which the backend derives one-to-one from the IR's names, owners and namespaces (<code>ModuleEmitter.FunctionIdentity</code>, <code>classIdentities</code>).
+The async body, worker and start-environment classes the backend adds are kind D and reach no boundary.</p>
+</section>
+<section id="Z9WCMYA57B" data-kind="section">
+<h3>3.4 The importer</h3>
+<p>One reader, <code>NamedTypes</code>, parses and checks the table.
+Every lowering path that needs a library fact asks it, keyed by declaration, member and path.</p>
+<p>Before using a row, the reader checks four things:</p>
+<ol>
+<li><strong>The evidence exists.</strong>
+The callable, type, field or slot is in the library's EXPORTS with exactly that identity and signature.</li>
+<li><strong>The role is consistent with the contract use</strong> (table 3.2.4).
+A <code>common-base(c)</code> row must name a class that is an ancestor of every member, according to Ancestry rows that match the descriptors' bases.</li>
+<li><strong>The expression matches the checker.</strong>
+The row's declared expression equals the type the importer's checker resolved for that declaration from the <code>DECLARATIONS</code> text.
+This is the join that today is only a naming convention.</li>
+<li><strong>The slot matches the descriptor.</strong>
+A slot named in a Dispatch row equals the exported descriptor's <code>VirtualSlot</code> or <code>InterfaceSlot</code> where the descriptor has one.</li>
+</ol>
+<p>Any disagreement refuses the library: "&lt;library&gt;'s named-type table disagrees with its contract at &lt;position&gt;: rebuild it".</p>
+<p>Lowering then uses the recorded role.
+For a generic declaration it substitutes the instantiation's arguments into <code>param(i)</code> and <code>argument(i)</code>.
+It never re-runs the library's carrier algorithm on the library's types.</p>
+<p>The <code>DECLARATIONS</code> text stays the checker's input: overload text, documentation, tags and diagnostics.</p>
+</section>
+<section id="C49ANRDV71" data-kind="section">
+<h3>3.5 Verified and attested columns, and the safety argument</h3>
+<p>The spec states in writing which columns are checked.
+That way the boundary between checked and claimed is a stated rule, not a hidden one.</p>
+<p><strong>Verified columns.</strong>
+Before G2 the importer checks them (3.4).
+After G2 the loader also checks them (VM-LOAD-020):</p>
+<ul>
+<li>bindings;</li>
+<li>contract uses;</li>
+<li>roles against uses;</li>
+<li>Dispatch slots;</li>
+<li>ownership kinds;</li>
+<li>references to other modules' declaration rows.</li>
+</ul>
+<p><strong>Attested columns.</strong>
+These are pinned by digest but cannot be checked against the contract:</p>
+<ul>
+<li>receiver flags;</li>
+<li>refusal reasons;</li>
+<li>literal and optional detail beyond the carrier;</li>
+<li>obligation flags, where they map to no run-time form.</li>
+</ul>
+<p>The rule for attested columns (RMOD-NAMES-004): an attested column may make an importer refuse.
+It may also choose among alternatives that the VM verifies.
+It never admits an operation whose static safety, borrow, isolation or grant check the VM does not perform itself.
+No column, verified or attested, is ever the source of a register, field or override type the importer emits: that type is the EXPORTS contract use (see "Contract-typed importer code" below).
+A review checklist item enforces this for every new column.</p>
+<p>Why a wrong table cannot make a program unsafe, before G2 as well:</p>
+<ul>
+<li><strong>Pins.</strong>
+The importer checks the table against the library bytes it compiles against.
+The digest pin guarantees those are the bytes the loader loads (VM-LOAD-012).
+A compile-time check is therefore a check of the loaded module.</li>
+<li><strong>Contract-typed importer code.</strong>
+The VM does not check that a call's argument registers carry the callee's parameter types (VM-VER-008(4)), and VM-LOAD-006 matches only the import's contract signature key against the export's. So the argument is not "the VM verifies whatever the importer generates". It is this importer invariant, written into RMOD-NAMES-004: every register the importer passes, every field it stores and every override it binds is typed by the EXPORTS contract use at that position (check 1 makes the row's use equal it), and a row only chooses among conversions that are themselves verified, such as a checked cast from that use to the row's expression, which traps TypeMismatch.
+That is the trust the importer's own lowering already carries today; the table adds none.
+A wrong layout or slot is refused by the existing layout merge and dispatch checks (<code>module_image.cpp:2420-2545, 3406-3500</code>).
+The loader already checks every slot a class inherits, from a local or an imported base, against the base slot's signature (<code>module_image.cpp:3749-3756, 7487-7510</code>, "Class vtable slot does not match its base slot"), so a forged Dispatch row cannot bind an override at another signature; at worst it binds one at the same signature to the wrong member, a correctness error that check 4 and the matrix's forged-slot cell target.</li>
+<li><strong>No new authority.</strong>
+A library is code the program chose to link, under its own grants.
+The table gives it no new authority.</li>
+</ul>
+<p>What remains is a correctness risk, not a safety risk.
+A buggy producer could write a row that makes the importer compile code that traps where it should have been refused.
+The shadow mode of the migration (M2) and the matrix's negative cells target exactly that risk.</p>
+</section>
+<section id="ZPS3ZWE6TK" data-kind="section">
+<h3>3.6 One carrier function</h3>
+<p>The carrier decision currently lives twice:</p>
+<ul>
+<li>in the library's lowering (<code>Lowerer.Unions.cs</code>, and the Object-slot choice);</li>
+<li>in the importer (<code>ProjectClassUnion</code>, <code>HeldAs</code>).</li>
+</ul>
+<p>It moves into one class, <code>Carriers</code>.
+<code>Carriers</code> maps a type expression, together with the Ancestry facts of the classes it names, to a carrier and a role.</p>
+<ul>
+<li>The producer uses it to write rows.</li>
+<li>The importer uses it only for its own declarations.
+One example is an importer's own union of two library classes, decided from the libraries' Ancestry rows instead of by walking contract base chains.</li>
+</ul>
+<p>Profile 8.7's "every project holds a union of the same type in the same form" thus becomes a property of one function.
+The matrix checks it: a cell's result across projects equals its result within one project.</p>
+<p>The rows stay authoritative.
+Suppose two libraries built by different compiler versions hold one expression in different forms.
+For a value position (a parameter, result or the value read from a field) the importer converts between them explicitly: widening is free and narrowing is a checked cast, both verified.
+For a position whose role is <code>element-wise</code> (an array, <code>Map</code> or <code>Set</code>) there is no such conversion: the element carrier is part of the container's identity, so bridging means a copy, which breaks the identity and aliasing the profile keeps ("nothing converts at the boundary"; "an existing <code>number[]</code> is not a <code>Scalar[]</code>: copy it", profile 8.7, <code>03-profile.html:872, 875</code>).
+The importer refuses such a use, naming both libraries and asking for a rebuild with one compiler.
+No load-time rule requires program-wide agreement (section 10 explains why that rule was dropped).</p>
+<p><code>Carriers</code> lives in Caldril.TypeScript.Frontend.
+It moves to a shared assembly when Caldril starts writing tables (M8).</p>
+</section>
+<section id="9QK735HBHN" data-kind="section">
+<h3>3.7 Where the table lives</h3>
+<p><strong>Before G2.</strong>
+The table lives in a reserved <code>DECLARATIONS</code> scope named <code>&lt;caldril:named-types&gt;</code>.
+The section stays at schema 1 and the reader is unchanged:</p>
+<ul>
+<li>the name is not empty;</li>
+<li>the scope is placed at its ordinal position among the file scopes, so the names stay strictly ascending.
+It is not always first: <code>&lt;</code> is 0x3C, and digits, <code>-</code> and <code>.</code> sort before it, so <code>3d.ts</code> precedes it.
+The writer does not sort (<code>ModuleDeclarationsSection.Encode</code> refuses an unsorted list), so the producer inserts it in order;</li>
+<li>the text is one <code>STRINGS</code> entry.</li>
+</ul>
+<p>The producer adds the scope after its check that every scope parses as TypeScript (<code>ProjectDeclarations.cs:102-103</code>), or leaves reserved scopes out of that check.</p>
+<p>The content digest covers it, so an importer's pin covers the table.</p>
+<p>RMOD-SECTIONS-009(1) gains one sentence: a scope named with the prefix <code>&lt;caldril:</code> is a compiler record.
+The scopes of source files never begin with <code>&lt;</code>, and the producer refuses a source file whose project-relative path begins with <code>&lt;</code>.
+As written at M0 the sentence names CMP-OWNERSHIP-002, which defines the table until RMOD-NAMES exists (M6).</p>
+<p>An older importer never requests the reserved scope, because it looks scopes up by an import specifier's path (<code>ProjectImports.cs:49</code>).
+A new importer leaves reserved scopes out of a module's namespace set where it is built (<code>RillModules.cs:203</code>).
+That set is what <code>ProjectImports.Resolve</code> accepts (<code>ProjectImports.cs:44</code>) and what both "It has:" diagnostics list (<code>ProjectImports.cs:54</code>, <code>RillModules.cs:121</code>), so filtering only at <code>RillModules.cs:114-121</code> would still let <code>Shapes/&lt;caldril:named-types&gt;</code> resolve as a file.</p>
+<p><strong>After G2.</strong>
+The same rows move to a <code>NAMED_TYPES</code> section, with its schema in RMOD-NAMES-001 to -003, and the loader checks them (VM-LOAD-020, section 5.3).
+For one version an importer reads both and requires them to be equal.
+Then the reserved scope is retired.</p>
+</section>
+<section id="5M1GYK4JK9" data-kind="section">
+<h3>3.8 The shared task class</h3>
+<p>Caldril.TypeScript.Runtime defines and exports the task classes.
+They have the same layout as today:</p>
+<ul>
+<li><code>&lt;&gt;Task</code>, the closed base holding the fiber id;</li>
+<li><code>&lt;&gt;Promise</code>1`, the generic class over that base;</li>
+<li>the closed <code>&lt;&gt;Promise&lt;Void&gt;</code>.</li>
+</ul>
+<p>It also exports the generic callables that create a task, complete it and read its result.
+This follows the pattern the collections already use: <code>Map</code> and <code>Set</code> are imported generic classes reached through runtime helper templates (<code>Lowerer.Collections.cs:47</code>).</p>
+<p>In every other project the frontend gives the IR the task classes as imported definitions.
+The async lowering in Caldril.Backend uses those classes instead of making its own, and calls the exported callables for creation, completion and result reads.
+In the runtime library's own project (<code>IsRuntimeLibraryProject</code>) it defines and exports them.
+That is the same switch the Error classes use (<code>Lowerer.Exceptions.cs:47-53</code>), with one difference: the Error classes have source (<code>errors.ts</code>), and the task classes have none.
+The runtime library has no async function, and <code>AsyncLowering.Lower</code> returns early for a program with no task result and no relocating requirement (<code>ModuleEmitter.Async.cs:72-74</code>), so in the runtime library's project the classes and callables must be defined unconditionally, not by that pass.</p>
+<p>An await stays <code>fiber_await</code> on the fiber id stored in the shared class.
+The reserved-name guard (<code>ModuleEmitter.Async.cs:79</code>) becomes the producer's ownership check: no project but Caldril.TypeScript.Runtime defines a class with a reserved task name.</p>
+<p>Every async program then references Caldril.TypeScript.Runtime, and through it Std.
+An async program compiled with <code>--no-stdlib</code> is refused with the message the runtime module already uses (<code>Lowerer.RuntimeModule.cs:33</code>).
+The profile states this.</p>
+<p>Caldril's Std <code>Task&lt;T&gt;</code> and the TypeScript task remain separate models.</p>
+<p>Before the move, two probes run (section 5.4):</p>
+<ul>
+<li><strong>U4:</strong> a cross-module await, and a result write that relocates (VM-RELOC-003).</li>
+<li>Whether an importer can read the fields of a foreign stamped instance directly.
+If it can, the read and write callables can be dropped.</li>
+</ul>
+</section>
+<section id="5Z2SXBTMJQ" data-kind="section">
+<h3>3.9 Outside the component, written down</h3>
+<table>
+<thead>
+<tr><th>Item</th><th>Status</th></tr>
+</thead>
+<tbody>
+<tr><td>Row 109: generic dispatch beyond a closed root, and further overriding across projects</td><td>A VM template limit (RMOD-TEMPLATE-007). Dispatch rows can name the slots, but the VM cannot stamp an overridable template slot. Work item U1, after G2.</td></tr>
+<tr><td>Row 105: viewing a foreign value as a wider shape</td><td>The owner decided to keep the trap. Listing rows make each class's listing a checked fact. The trap stays.</td></tr>
+<tr><td>A generic class with no adapters, called through a source interface</td><td>This traps within one project too. Generic adapters are library lowering work, which the table can describe once it exists.</td></tr>
+<tr><td>Caldril tasks and TypeScript tasks</td><td>Two models. Unifying them changes fault delivery and the Task ABI, so it is a later language decision.</td></tr>
+<tr><td>A Caldril project importing a TypeScript library</td><td>Made possible by the language-neutral rows (M8). Not delivered here.</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="GJ54RKBM64" data-kind="section">
+<h2>4. What it resolves and what it retires</h2>
+<section id="MBWYWQA1Y4" data-kind="section">
+<h3>4.1 Gap by gap</h3>
+<table>
+<thead>
+<tr><th>Gap</th><th>How the table resolves it</th><th>What it retires</th></tr>
+</thead>
+<tbody>
+<tr><td>Accessors and statics (<code>764fcd34</code>)</td><td>Position rows with getter, setter and static paths, bound to their callables. Receiver rows.</td><td>the <code>get:x</code> and <code>Class.member</code> keys as the join; <code>UsesReceiverMark</code>, <code>FreeReceiverMark</code>, <code>HasMark</code> (<code>ProjectImports.cs:298-302</code>)</td></tr>
+<tr><td>Generic fields and methods</td><td>rows over <code>param(i)</code> and <code>own(i)</code> with reader and writer bindings</td><td><code>&lt;field-read:x&gt;</code> and <code>&lt;field-write:x&gt;</code> as the join; the arity-0 limits (<code>Lowerer.Projects.cs:390, 405, 421</code>)</td></tr>
+<tr><td>Classes as values and class aliases</td><td>Value rows</td><td><code>ClassAliasMark</code> (<code>ProjectImports.cs:244</code>)</td></tr>
+<tr><td>Row 102: a union of a primitive with another project's class, held the way the library holds it</td><td><code>object-holds</code> and <code>common-base</code> rows</td><td><code>ProjectClassUnion</code> and <code>ProjectClassChain</code> (<code>Lowerer.Projects.cs:233-330</code>), folded into <code>Carriers</code> over Ancestry rows</td></tr>
+<tr><td>Row 103: interface- and Object-typed members of an imported base</td><td>Position rows for every field, parameter, result and accessor, private ones included</td><td><code>HeldAs</code>, <code>DeclaredLayout</code>, <code>DeclaredFieldLayout</code>, <code>DeclaredMethod</code>, <code>HiddenSlot</code> (<code>Lowerer.Projects.cs:341-480</code>); the <code>ErrorOptions</code> special case; "the contract carrier alone cannot distinguish a shape, union or unknown" (<code>:179</code>)</td></tr>
+<tr><td>IGenerator and source-interface conformance</td><td>Listing rows; Dispatch rows for adapters, with exported identities</td><td>the inference in <code>SourceInterfaceContracts.Bind</code> and <code>CarriesConformance</code>; <code>IsInterfaceAdapter</code> by name (<code>Lowerer.Projects.cs:140</code>)</td></tr>
+<tr><td>Row 104: a Promise across projects</td><td>the kind B shared task (3.8) and <code>task</code> rows</td><td><code>ProjectTasks.cs</code> and its refusal tests; RILL0350 "does not export &lt;&gt;Promise"</td></tr>
+<tr><td>Block 6: generic contracts across projects</td><td>the schema 2 nodes; binders with bounds; <code>argument(i)</code> roles; Obligation rows</td><td>a separate encoding (block 6 "allocates no section kind"; it now has a home)</td></tr>
+<tr><td>Generic collection keys</td><td>Obligation rows (equality, text) checked at the importer's instantiation</td><td>the refusal for an unconstrained binder</td></tr>
+<tr><td>Generic overloads</td><td>Overload rows naming each adapter</td><td>the <code>overload:f:i</code> key as the join</td></tr>
+<tr><td>Row 106: an array of another project's base</td><td>Ancestry rows give the foreign class chain, so the backend's <code>Inject</code> can widen. Needs probe U3 and the backend window.</td><td>the "is not a widening" refusal</td></tr>
+<tr><td>Row 107: an imported base over an instantiation</td><td>Ancestry rows with arguments; member rows substituted at those arguments. Resolved at M0: the VM admits it. A class template's base may be a constructed class "local, or imported with its template contract" (VM-GEN-010(1)), a closed class over a closed constructed base and the closed classes below it are laid out and dispatched against the stamped base whatever its module (clauses 6 and 9), and recipe kind 2 has no locality condition (RMOD-TEMPLATE-004). <code>ProjectExportTests.AProgramExtendsAnImportedGenericClass</code> runs both forms over another project's <code>Box&lt;T&gt;</code>. The refusal is the importer's alone.</td><td>the refusal at <code>Lowerer.Projects.cs:50-52</code></td></tr>
+<tr><td>Row 108: a missing slot, adapter or layout evidence</td><td>complete Dispatch rows, checked against the descriptors and, after G2, against VTABLES and ITABLES</td><td>the inference from <code>VirtualSlot</code> order (<code>Lowerer.Projects.cs:97</code>)</td></tr>
+<tr><td>8.7 Not yet: an interface view of a separately compiled generic class</td><td>Listing rows over binders. The library must still emit generic adapters.</td><td>the indirect refusal, replaced by the library's own reason</td></tr>
+<tr><td>8.7 Not yet: an inherited member through a derived generic class</td><td>Ancestry rows with arguments</td><td>argument recovery at <code>Lowerer.Projects.cs:316, 413</code></td></tr>
+<tr><td>8.7 Not yet: a method call on a value that may be absent</td><td>the expression carries <code>absent</code> explicitly; the rest is ordinary lowering</td><td>guessing from an erased slot</td></tr>
+<tr><td>8.7 Not yet: an undescribable member, or an enum member with no finite value</td><td>a <code>refused</code> row with the library's reason</td><td>"the module and its declarations disagree"</td></tr>
+<tr><td>Unnameable or destructured exports</td><td>a Position row per binding, with a reader binding</td><td>the per-form refusals in <code>ProjectDeclarations.cs:272, 388, 491</code> that need only a binding</td></tr>
+<tr><td>Hard-coded runtime classes</td><td>kind B register entries</td><td>matching on <code>collections.ts</code> and <code>RuntimeErrorKind</code> (<code>Lowerer.Projects.cs:79, 104, 149, 158, 270, 314, 458, 498</code>)</td></tr>
+<tr><td>Version drift and "Older libraries"</td><td>the table's version line, with one rebuild diagnostic</td><td>the <code>externally extensible classes v1</code> header and the separate per-feature "rebuild" rules</td></tr>
+<tr><td>Caldril to TypeScript mapping (RillDeclarations refuses function types, unions, tuples, string choices and shapes, <code>RillDeclarations.cs:30-34</code>; an alias is already written as its target, <code>:18, 26</code>)</td><td>unions and string choices: once Caldril writes tables (M8), since Caldril's contract projects them to <code>object</code> and <code>string</code> (<code>ModuleTypeProjector.cs:184-185</code>). Tuples already reach the contract structurally (<code>:188</code>), so their refusal is a conversion question the table does not answer.</td><td>the union and string-choice refusals</td></tr>
+</tbody>
+</table>
+</section>
+<section id="N6W0DY3WGQ" data-kind="section">
+<h3>4.2 What is deleted</h3>
+<p>Code deleted outright:</p>
+<ul>
+<li><code>ProjectTasks.cs</code>;</li>
+<li><code>HeldAs</code>, <code>DeclaredLayout</code>, <code>DeclaredFieldLayout</code>, <code>DeclaredMethod</code>, <code>HiddenSlot</code> and <code>IsInterfaceAdapter</code>;</li>
+<li>the mangled-key branch of <code>ProjectImports.Map</code>;</li>
+<li><code>HasMark</code> and the three marks;</li>
+<li>the version header;</li>
+<li>the conformance inference in <code>SourceInterfaceContracts</code>;</li>
+<li>the <code>RepresentsProjectShape</code> walk;</li>
+<li>the eight hard-coded runtime-class matches.</li>
+</ul>
+<p>Code that shrinks rather than goes:</p>
+<ul>
+<li><code>ProjectClassUnion</code> and <code>ProjectClassChain</code> fold into <code>Carriers</code>;</li>
+<li><code>ResolveProjectBase</code> keeps its job but reads Ancestry and Dispatch rows instead of inferring them.</li>
+</ul>
+<p>In total that is several hundred lines of <code>Lowerer.Projects.cs</code> (846 lines), all of <code>ProjectTasks.cs</code> (167 lines) and most of <code>SourceInterfaceContracts.cs</code> (64 lines).
+Each construct's refusal diagnostics are replaced by one family: "rebuild", "disagrees", and the library's <code>refused</code> reason.</p>
+<p>What changes in kind: a new cross-project construct adds a row kind, a role or an expression node.
+It no longer adds a convention or a re-derivation.</p>
+</section>
+<section id="4N2AHNXMR0" data-kind="section">
+<h3>4.3 What it does not resolve</h3>
+<ul>
+<li>Row 109, until U1.</li>
+<li>Generic adapters for generic classes, which are library lowering work.</li>
+<li>Row 105, by decision.</li>
+<li>The owner has said that a separately compiled consumer cannot enumerate a closed shape at run time.
+That is unchanged.</li>
+</ul>
+</section>
+</section>
+<section id="JV81NYMRVY" data-kind="section">
+<h2>5. Format and loader changes, and sequencing with C2</h2>
+<section id="B9HE4Z7B7M" data-kind="section">
+<h3>5.1 Before G2: no RMOD format change and no VM change</h3>
+<ul>
+<li><strong>Spec text.</strong>
+One sentence in RMOD-SECTIONS-009(1) reserves the <code>&lt;caldril:</code> scope prefix.
+Also new: CMP-OWNERSHIP-001, and the table's version 1 encoding in an ENG decision.
+<ul>
+<li>The reader in <code>module_format.cpp</code> is unchanged, and so are schema 1 and the loader.</li>
+<li>Legacy writes no <code>DECLARATIONS</code>.</li>
+<li>By the freeze's own scope test, "what Legacy output depends on" (<code>caldril-compiler-c2-design.html:370-376</code>), this is not a format change.</li>
+<li>The freeze also says that a step which seems to need a format change stops for a decision.
+So the owner is asked to confirm this reading (decision 2).</li>
+</ul>
+</li>
+<li><strong>Library bytes grow.</strong>
+The frontend alone writes the table, and the backend copies <code>DECLARATIONS</code> unchanged (<code>ModuleEmitter.cs:66</code>).
+These are TypeScript output changes outside the C2 freeze scope.
+The C2 design says such work "keeps its own gates" (<code>:375-376</code>).
+C2 streams compare against their own merge base (exit criterion 5, <code>:275</code>), so they rebase onto the change in the ordinary way.</li>
+<li><strong>Async programs' bytes change at M4</strong>, when the shared task class replaces per-module task classes.
+That step is in Caldril.Backend (5.2).</li>
+</ul>
+</section>
+<section id="GN4TD8C0K8" data-kind="section">
+<h3>5.2 The backend window</h3>
+<p>Two changes sit in Caldril.Backend:</p>
+<ul>
+<li>the shared task class, in <code>AsyncLowering</code>;</li>
+<li><code>Inject</code> over a foreign class chain (row 106).</li>
+</ul>
+<p>Caldril.Backend is outside the Legacy freeze, but C2 streams are growing it under the TypeScript byte-identity invariant.
+So both changes land together, as one recorded TypeScript re-baseline at a named pin, between C2 family merges.
+The change is claimed on the stream coordination board, and in-flight C2 streams rebase onto it.
+Gaps row 104 already plans this as "the backend's next window".</p>
+<p>Legacy output is untouched, because Caldril async stays on Std <code>Task&lt;T&gt;</code>.</p>
+</section>
+<section id="84BAHFFZ4H" data-kind="section">
+<h3>5.3 After G2: the format and loader step</h3>
+<p><strong>RMOD.</strong>
+A new section, <code>NAMED_TYPES</code>, with a section-kind number reserved in the brief.
+The rules:</p>
+<ul>
+<li>RMOD-NAMES-001: layout and structural refusals;</li>
+<li>RMOD-NAMES-002: declaration keys, identity classes, ownership kinds and the kind B register;</li>
+<li>RMOD-NAMES-003: canonical expression encoding and the closed role list;</li>
+<li>RMOD-NAMES-004: verified and attested columns.</li>
+</ul>
+<p>A module with no boundary named types writes no section, and its bytes are unchanged.
+No change to:</p>
+<ul>
+<li>TYPES (no new identity kind);</li>
+<li>EXPORTS or IMPORTS;</li>
+<li>fingerprints;</li>
+<li>opcodes;</li>
+<li>verifier body rules;</li>
+<li>execution.</li>
+</ul>
+<p><strong>Loader rule VM-LOAD-020.</strong>
+The loader checks:</p>
+<ol>
+<li>
+<p><strong>Structure.</strong>
+Indices are in range.
+The graph is acyclic except through <code>decl</code> references.
+Canonical order holds.
+The schema is known.</p>
+</li>
+<li>
+<p><strong>Local truth.</strong>
+Each row's binding exists in the module's own EXPORTS, CLASSES and TYPES with the stated identity, signature, field and slot.
+Its role is consistent with the contract use there (table 3.2.4).
+The loader checks a role against the use.
+It never computes a TypeScript carrier, so the VM stays language-neutral.</p>
+</li>
+<li>
+<p><strong>Resolution.</strong>
+Every <code>decl</code> that names another module resolves to that module's declaration row, with equal kind, identity class and arity.
+The other module is a direct pinned dependency, or the reference is flattened as re-exports are (VM-LOAD-008(4)).
+A schema 5 re-export embeds the provider's bytes, so the provider's table travels with it.</p>
+</li>
+<li>
+<p><strong>Ownership.</strong>
+No kind D nominal appears, directly or inside a construction, in any of these positions:</p>
+<ul>
+<li>an EXPORTS signature, field, base or listing;</li>
+<li>a Type import.</li>
+</ul>
+<p>A module's own instantiation request over its own kind D nominal stays valid (3.1(2)).
+A kind B register type is defined only by its designated owner.</p>
+</li>
+<li>
+<p><strong>Dispatch.</strong>
+The Dispatch rows equal the module's VTABLES and ITABLES, adapters included.</p>
+</li>
+<li>
+<p><strong>Obligations.</strong>
+Wherever an obligation names a finite set of run-time forms, every instantiation request satisfies it.
+The rest stay attested.</p>
+</li>
+<li>
+<p><strong>Determinism.</strong>
+The result is independent of load order, and identical on native, WASM and .NET.</p>
+</li>
+</ol>
+<p>Cost at load: one map keyed by declaration per program, and a linear pass over each module's rows.
+The VM uses nothing in the section at run time.</p>
+<p><strong>Block 6's load validation is rules 2, 5 and 6.</strong> Its text asks to validate "substitutions against the stamped callee signature, field layout and dispatch evidence"; those rules do that.</p>
+<p><strong>U1, a separate VM template change.</strong>
+It relaxes RMOD-TEMPLATE-007 and the loader's GENERIC_DISPATCH handling, so a template slot can be overridden across modules.
+It closes row 109 only, and it is scheduled when a consumer needs it.</p>
+</section>
+<section id="1MTZGEVK2B" data-kind="section">
+<h3>5.4 Probes before M4</h3>
+<p>Each probe is one representative case, run once.</p>
+<table>
+<thead>
+<tr><th>Probe</th><th>Question</th><th>If it fails</th></tr>
+</thead>
+<tbody>
+<tr><td>U3</td><td>Does the verifier accept widening a foreign class to its foreign base for an array element, using the base the Type import's descriptor gives?</td><td>Row 106 waits for G2 and keeps its refusal.</td></tr>
+<tr><td>U4</td><td>Does <code>fiber_await</code> work on a fiber spawned by another module's code, and does a result written into a foreign task relocate (VM-RELOC-003)?</td><td>Tasks wait for G2 and keep today's precise refusal.</td></tr>
+<tr><td>Field access</td><td>Can an importer read the fields of a foreign stamped <code>&lt;&gt;Promise</code>1` instance directly?</td><td>Keep the exported read and write callables, which cost one call per await.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="KRD3QGF1X6" data-kind="section">
+<h3>5.5 Not needed</h3>
+<p>None of the following is needed:</p>
+<ul>
+<li>a new TYPES identity kind;</li>
+<li>a new intrinsic role;</li>
+<li>Task-role loader semantics;</li>
+<li>a structural Task identity;</li>
+<li>canonical names without a module identity;</li>
+<li>a program-wide carrier agreement rule.</li>
+</ul>
+</section>
+<section id="PE0C8BEX9A" data-kind="section">
+<h3>5.6 Sequencing summary</h3>
+<table>
+<thead>
+<tr><th>Phase</th><th>Work</th><th>RMOD or VM change</th><th>Freeze status</th><th>Owner exception</th></tr>
+</thead>
+<tbody>
+<tr><td>M0 to M3</td><td>rules, matrix, producer, shadow, switch</td><td>none (one spec sentence)</td><td>outside the freeze scope; TypeScript gates</td><td>none; confirm the reading of the spec sentence</td></tr>
+<tr><td>M4</td><td>shared task class and <code>Inject</code> in Caldril.Backend</td><td>none</td><td>backend window, one recorded TypeScript re-baseline</td><td>none</td></tr>
+<tr><td>M5</td><td>remaining row kinds, block 6 checked at the importer</td><td>none</td><td>TypeScript gates</td><td>none</td></tr>
+<tr><td>M6</td><td><code>NAMED_TYPES</code> and VM-LOAD-020</td><td>yes</td><td>after G2</td><td>none if after G2</td></tr>
+<tr><td>M7</td><td>U1</td><td>yes</td><td>after G2</td><td>none if after G2</td></tr>
+<tr><td>M8</td><td>Caldril writes tables</td><td>none</td><td>after C2 puts Caldril on Caldril.Backend</td><td>none</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="KQEGGT1SV7" data-kind="section">
+<h2>6. Migration</h2>
+<p>Each step ends tidy.
+Replaced code and its diagnostics are deleted in the same step, and the refusal register is kept in step with them.</p>
+<ul>
+<li><strong>M0.
+Rules and measuring stick.</strong>
+<ul>
+<li>An ENG decision, "Type ownership and named-type tables": CMP-OWNERSHIP-001 with the register, the version 1 encoding, and the vocabulary agreed once with block 6.</li>
+<li>The RMOD-SECTIONS-009 sentence.</li>
+<li>The matrix generator (section 7), run once to record today's result.
+That record is the baseline every later step is measured against.</li>
+<li>Profile 8.7 restated as "a construct crosses exactly as it works within one project, except as the register lists".</li>
+</ul>
+</li>
+<li><strong>M1.
+Producer.</strong>
+<ul>
+<li>The Lowerer writes rows at each decision point (3.3), using <code>Carriers</code>, with the completeness check and refusal rows.</li>
+<li>The existing marks and header are still written, for one window.</li>
+<li>Caldril.TypeScript.Runtime and every in-repo library are rebuilt.</li>
+</ul>
+</li>
+<li><strong>M1 as built.</strong>
+<ul>
+<li>The producer is <code>Lowering/Lowerer.NamedTypes.cs</code>, with the expression encoder <code>Lowering/CheckerTypes.NamedTypes.cs</code>, the text <code>Projects/NamedTypeTable.cs</code> and the carrier function <code>Projects/Carriers.cs</code>.
+Each export site records what a callable it synthesizes stands for, where it makes it (a binding's getter, a static or generic field's reader and writer, a generic dispatch bridge, an overload adapter, a constructor value's or a generic function value's getter).
+Once the backend has written the contract, the producer writes one row for every parameter, result and field of it, and checks that none is missing.</li>
+<li>A role is written through <code>Carriers</code> from the declared type (aliases read as what they stand for) and the contract use the library's own lowering emitted, so a row's role always agrees with its use.
+It does not re-run <code>CommonBase</code>; it reads the carrier <code>CommonBase</code> chose.</li>
+<li>The table is attached to the image after emission (the only way to read the contract uses without a Caldril.Backend change), and <code>TypeContractFingerprintBuilder</code> gained <code>EncodeReference</code>, a read-only accessor for the <code>use</code> column's encoding.</li>
+<li>Refused until a later step, each with its reason in the row: tasks (M4); generic dispatch bridges, a generic function's value getter (schema 1 has no generic function type) and callables the compiler synthesizes for shape slots and readonly views (<code>&lt;&gt;get:…</code>, <code>&lt;&gt;set:…</code>, <code>&lt;&gt;readonly:…</code>), which no row kind describes yet (M5).
+Listing rows write <code>-</code> for the slots a class supplies, and Obligation rows are not written yet (M5 (3) and (5)).</li>
+<li>Also refused, with "a declaration of no module": a profile-library type that no module declares, such as <code>ReadonlyMap&lt;K, V&gt;</code> and <code>ReadonlySet&lt;T&gt;</code> (carried as Caldril.TypeScript.Runtime's <code>Map</code> and <code>Set</code>), which cross today.
+Schema 1 has no readonly view of a collection.
+Like the constructor-value and generic function positions, these regress if M3 switches to the table as it stands, so they need a form (or today's path kept for them) before M3.
+<code>ErrorOptions</code> is not refused: it is Caldril.TypeScript.Runtime's declaration (review of M1).</li>
+<li>The producer's ownership check is on: an export that names a class of the module the contract does not export is refused, naming both.
+The per-module task classes are left to their refused rows until M4.</li>
+<li>The encoding choices the producer needed are written into CMP-OWNERSHIP-002: member atoms (<code>static:</code> for a static member), the paths of setters, static and generic field readers and writers, synthesized callables' rows, literal values, refused bounds and bodies, and how a role follows from the use.</li>
+<li>Only DECLARATIONS changes: every library gains the scope, and no program's code or contract changes.
+The matrix is unchanged in every cell.
+Caldril.TypeScript.Runtime and the fuzz seeds that are TypeScript libraries (Units, and the seeds that pin Caldril.TypeScript.Runtime) are rebuilt.</li>
+</ul>
+</li>
+<li><strong>M2.
+Shadow.</strong>
+<ul>
+<li><code>NamedTypes</code> reads and checks the table.</li>
+<li>In tests, the old re-derivation runs as well, and the suite asserts that both give the same carriers, layouts, slots and listings across the existing cross-project tests and the matrix.</li>
+<li>A difference is either a producer bug or a re-derivation bug, and it is fixed before M3.</li>
+</ul>
+</li>
+<li><strong>M3.
+Switch.</strong>
+<ul>
+<li>The importer uses only the table.</li>
+<li>Delete the code in 4.2.</li>
+<li>A library without a version 1 table is refused for cross-project use with one diagnostic: "rebuild &lt;library&gt;: it predates named-type tables v1".</li>
+<li>Stop writing the marks.</li>
+</ul>
+</li>
+<li><strong>M2 and M3 as built</strong> (branch <code>tsline</code>, one round).
+The owner accepted, on 2026-11-30, both the shadow check as run (the reader over the full matrix before the switch, rather than kept shadow code) and treating <code>throw-foreign-class</code> and <code>throw-foreign-union-traps</code> as defects: another project's class is thrown and caught as a class of the program.
+<ul>
+<li>The reader is <code>Projects/NamedTypes.cs</code>.
+It reads a library's table once, when the library is first imported, and checks the version and the row structure, then checks 1, 2 and 4 of 3.4 against EXPORTS: each position row's binding names a callable or field of the contract with that identity, its <code>use</code> equals the contract use byte for byte, its role is one table 3.2.4 allows for that use, its slot equals the descriptor's, each Dispatch row of a class the module exports binds the descriptor's slot, and a class's first Ancestry row names its descriptor's base.
+Check 3 runs where a lowering uses a row: the row's expression must equal what this program's checker encodes from the declarations text at that position.
+Every disagreement refuses the library: "<em>library</em>'s named-type table disagrees with its contract at <em>position</em>: rebuild it".</li>
+<li>Shadow.
+No shadow code was kept, since M3 deletes the old path in the same round.
+The reader ran, refusing, over every library of the full matrix and the cross-project suite before any path switched (nothing was refused, the matrix unchanged).
+Each switched decision was then compared through the full matrix against the oracle and the M1 baseline: every cell is unchanged except those of the register entries this round names as removed.</li>
+<li>Switched to the table: a library without a table is refused ("rebuild <em>library</em>: it predates named-type tables v1"); the Receiver and Value rows replace the <code>/*caldril: …*/</code> marks and the version header, which are no longer written (<code>HasMark</code> and the header check are deleted); an imported base's dispatch table is its Dispatch rows (the inference from <code>VirtualSlot</code> order and <code>IsInterfaceAdapter</code> are deleted); a member whose contract use holds Object is found by its row's member atom and checked against the row's expression (<code>DeclaredMethod</code>, <code>HiddenSlot</code> and <code>DeclaredFieldLayout</code> are deleted); a class chain is its Ancestry rows (<code>ProjectClassChain</code> no longer walks contract base chains).</li>
+<li>Kept, for a later step: <code>HeldAs</code>, <code>DeclaredLayout</code> and <code>ObjectStorage</code>, the check that the declared carrier is held as the use holds it, which the row's role now selects; the mangled-key branch of <code>ProjectImports.Map</code> (the callables keep their names; joining by the rows' bindings goes with Overload rows, M5 (4)); <code>RepresentsProjectShape</code> and the <code>SourceInterfaceContracts</code> inference (Listing rows write <code>-</code> for slots until M5 (3)); the runtime-class matches (the register is written in CMP-OWNERSHIP-001(4)); the importer's own union of library classes through <code>Carriers</code> (M5); <code>ProjectTasks.cs</code> (M4).</li>
+<li>At M2/M3, the importer fell back to the declaration type when an Object row was refused.
+Version 1.1 describes read-only maps and sets, constructor values and generic function values explicitly.
+Importers now diagnose a use of a refused member with its recorded reason (CMP-OWNERSHIP-002(2)).</li>
+<li>Register entries removed: <code>union-error-base</code> (a union with a runtime-error common base is held as that error class), <code>union-member-own-slot</code> (a method every member class binds at the base's slot, by their Dispatch rows, is called through it), <code>throw-foreign-class</code> and <code>throw-foreign-union-traps</code> (another project's class is thrown as a class of the program, by profile 8.7's boundary rule), and <code>binder-base-internal-error</code> (a compiler defect: the forwarder of an imported base's method has no type parameters of its own).
+The full matrix, 9,282 cells (1,133 per boundary): 3,992 equal B0 (3,807 at M1), and the cells the register covers fall from 725 to 540: 185 now equal B0, and the other 16 (all await or element positions) are now covered by <code>tasks</code> (8) and <code>foreign-element-widening</code> (8), which they reached once the union itself crossed.
+No cell differs from B0 without an entry.</li>
+<li>Gaps item 7 is closed with a test, <code>ProjectExportTests.ASubclassOfAnImportedBaseConvertsToTheBase</code>.</li>
+</ul>
+</li>
+<li><strong>M4.
+Backend window.</strong>
+The shared task identity shipped with N-1.
+Caldril.TypeScript.Runtime owns the task classes and other modules import them (CMP-OWNERSHIP-001(4)).
+The following list records the original work plan.
+<ul>
+<li>Run probes U3 and U4 and the field-access probe.</li>
+<li>Move the task classes to Caldril.TypeScript.Runtime and fix <code>Inject</code>.</li>
+<li>Delete <code>ProjectTasks.cs</code> and its tests, replacing them with matrix cells.</li>
+<li>Record the TypeScript re-baseline.</li>
+<li>Rebuild the libraries in the repository.</li>
+</ul>
+</li>
+<li><strong>M5.
+Remaining row kinds, one at a time.</strong>
+Each kind is proven by its matrix cells and removes exactly the register entries it claims, in this order:
+<ol>
+<li>generic base members;</li>
+<li>ancestry over an instantiation;</li>
+<li>interface views of generic instances;</li>
+<li>generic overloads;</li>
+<li>obligations;</li>
+<li>block 6's schema 2 nodes, checked at the importer.</li>
+</ol>
+</li>
+<li><strong>M6.
+After G2.</strong>
+<ul>
+<li><code>NAMED_TYPES</code> and VM-LOAD-020, with one negative image per loader rule.</li>
+<li>Producers write both homes for one version, and importers require them to be equal.</li>
+<li>Then the reserved scope is retired.</li>
+</ul>
+</li>
+<li><strong>M7.
+After G2.</strong>
+U1, when a consumer needs it.</li>
+<li><strong>M8.
+After C2 puts Caldril on Caldril.Backend.</strong>
+<ul>
+<li>Caldril writes tables (language-neutral rows), and <code>Carriers</code> moves to a shared assembly.</li>
+<li>RillDeclarations' refusals for unions and string choices retire (4.1).</li>
+<li>A Caldril project importing a TypeScript library becomes possible for constructs that have a Caldril surface.
+It is a separate decision.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="G1EEH2AM5J" data-kind="section">
+<h2>7. The cross-project conformance matrix</h2>
+<p><strong>Source of truth.</strong>
+A checked-in table holds:</p>
+<ul>
+<li>the axes;</li>
+<li>a validity table that prunes meaningless combinations;</li>
+<li>the refusal register, each entry with its diagnostic, reason and decision reference, such as "row 105, keep the trap" or "row 109, VM template limit".</li>
+</ul>
+<p>A generator in the TypeScript test project emits the cases.
+They are never written by hand.
+It also generates profile 8.7's "What crosses" and "Not yet" tables, so the written boundary is exactly what is tested.
+It is exposed as a new registry script, <code>ts.crossproject</code>; no such id exists yet, and it is added to the registry with the generator.</p>
+<p><strong>Constructs, about 34:</strong></p>
+<ul>
+<li>primitives, and a literal type;</li>
+<li>an enum member;</li>
+<li>classes: closed, abstract and derived;</li>
+<li>a generic class, at closed arguments and at the importer's binder;</li>
+<li>a class value, and a class alias;</li>
+<li>an interface or type literal, and an alias of a shape;</li>
+<li>unions:
+<ul>
+<li>a primitive with a foreign class;</li>
+<li>classes with a common base;</li>
+<li>classes from two projects;</li>
+<li>classes whose common base is a runtime error class;</li>
+</ul>
+</li>
+<li><code>unknown</code>;</li>
+<li>optional and absent values;</li>
+<li>an array, a readonly array and a tuple;</li>
+<li><code>Map</code> and <code>Set</code>;</li>
+<li>an Error subclass;</li>
+<li>a function type and a callback;</li>
+<li><code>Promise&lt;T&gt;</code> and <code>Promise&lt;void&gt;</code>;</li>
+<li>a source interface (IGenerator);</li>
+<li>a generic overload;</li>
+<li>a binder with an obligation;</li>
+<li>block 6's keyof and mapped forms.</li>
+</ul>
+<p><strong>Positions, about 31:</strong></p>
+<ul>
+<li>function positions: parameter (optional and rest too), result;</li>
+<li>exported bindings, read live;</li>
+<li>fields: public read and write, readonly, protected, private (layout only);</li>
+<li>statics: field read and write;</li>
+<li>accessors: get and set, and compound update;</li>
+<li>methods: instance parameter and result, static;</li>
+<li>constructor parameter;</li>
+<li>inheritance:
+<ul>
+<li>an importer override's parameter and result, reached from the library;</li>
+<li>extends;</li>
+<li>extends through a library-derived class;</li>
+<li>an implements listing used as a view;</li>
+</ul>
+</li>
+<li>container positions:
+<ul>
+<li>union member;</li>
+<li>array element;</li>
+<li><code>Map</code> or <code>Set</code> value;</li>
+<li>type argument;</li>
+<li>shape member;</li>
+</ul>
+</li>
+<li>control flow:
+<ul>
+<li>a library callback into importer code;</li>
+<li>a thrown and caught value;</li>
+<li>await, on either side.</li>
+</ul>
+</li>
+</ul>
+<p><strong>Boundaries.</strong>
+One column each:</p>
+<ul>
+<li><strong>B0:</strong> one file.
+This is the oracle.</li>
+<li><strong>B1:</strong> two files in one project.</li>
+<li><strong>B2:</strong> a library and an importer.</li>
+<li><strong>B3:</strong> two libraries and one importer.
+This covers "from two projects" and the diamond, where A and B both use C's type.</li>
+<li><strong>B4:</strong> a schema 5 re-export.</li>
+<li><strong>B5:</strong> a Caldril module seen through a package view.</li>
+<li><strong>B6:</strong> a TypeScript library imported by Caldril, from M8.
+Until then it is N/A.</li>
+</ul>
+<p><strong>Cell values:</strong></p>
+<ul>
+<li>PASS, with the expected output;</li>
+<li>REFUSED, with the diagnostic and reason key;</li>
+<li>TRAP, with the trap kind, only where the owner chose a trap;</li>
+<li>N/A, with a written reason.</li>
+</ul>
+<p><strong>Oracle.</strong>
+For every cell, B1 to B5 equal B0 in stdout, return code, trap kind and location text, except where the cell is in the refusal register.
+The register only shrinks, and each migration step names the entries it removes.
+Today's expected register:</p>
+<ul>
+<li>tasks, until M4;</li>
+<li>row 109, until M7;</li>
+<li>row 105, by decision;</li>
+<li>the 8.7 "Not yet" entries that M5 retires one kind at a time.</li>
+</ul>
+<p>A change of any other kind is a regression.</p>
+<p><strong>Negative cells.</strong>
+Each is one tampered library, with its expected message:</p>
+<ul>
+<li>before G2, checked at the importer:
+<ul>
+<li>a row whose binding names a missing callable;</li>
+<li>a role that contradicts the contract use;</li>
+<li>an expression that differs from the <code>DECLARATIONS</code> text;</li>
+<li>a forged slot;</li>
+<li>a library without a table;</li>
+<li>an unknown version;</li>
+</ul>
+</li>
+<li>at the producer:
+<ul>
+<li>a kind D nominal in an exported position;</li>
+</ul>
+</li>
+<li>through the VM's own checks:
+<ul>
+<li>a forged <code>object-holds</code> row whose value disagrees at run time, which traps TypeMismatch.
+This is the proof of the safety argument (3.5).</li>
+</ul>
+</li>
+<li>after G2, at load:
+<ul>
+<li>each VM-LOAD-020 rule gets one tampered image, refused at load.</li>
+</ul>
+</li>
+</ul>
+<p><strong>Size and running</strong>, proportionate as the owner asks:</p>
+<ul>
+<li>
+<p>About 500 cells apply per boundary.</p>
+</li>
+<li>
+<p>Cases are batched into one generated library and importer pair per construct family and boundary, which comes to roughly 150 builds.</p>
+</li>
+<li>
+<p>Each cell has one representative case, run once, on native only.
+Boundary transparency does not re-prove that native equals WASM.</p>
+</li>
+<li>
+<p>The full matrix runs in the daily tier.</p>
+</li>
+<li>
+<p>A change that touches cross-project code runs, as its own tests:</p>
+<ul>
+<li>a fixed slice of one cell per construct;</li>
+<li>the cells it claims to change;</li>
+<li>the negative cells.</li>
+</ul>
+<p>Cross-project code means <code>Projects/</code>, <code>Lowerer.Projects*.cs</code>, the table's reader or writer, <code>Carriers</code>, or <code>AsyncLowering</code>.
+The slice runs this way to match the current per-merge gate (<code>0425a328</code>).</p>
+</li>
+</ul>
+<p><strong>The M0 baseline.</strong>
+The generator (<code>components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/CrossProject/</code>, run by <code>rl run ts.crossproject</code>) has 39 constructs and 34 positions.
+B0 to B4 run; B5 and B6 are N/A with their reasons, as are a construct that is not a type at the positions it has no form for, and the meaningless combinations the validity table lists.
+1,133 cells apply per boundary.
+B1 equals B0 everywhere.
+The cells that differ at B2 to B4 are all in the register: tasks (M4), inexact imported-base members (M3), unions with a runtime error base and union members read through a foreign base (M3), foreign element widening (M4), generic overloads, unbounded keys and mapped types (M5).
+Three entries were found by the baseline itself and have no owner decision yet: a library cannot throw another project's non-Error class (<code>throw-foreign-class</code>), a union value holding one traps instead (<code>throw-foreign-union-traps</code>), and an importer's generic class over a foreign generic base at its own binder hits an internal compiler error (<code>binder-base-internal-error</code>).
+The full run takes about 90 seconds; the slice, about 5.</p>
+</section>
+<section id="2AY1WSXE1J" data-kind="section">
+<h2>8. Risks</h2>
+<ul>
+<li><strong>Producer bugs before G2.</strong>
+The loader does not read the table before G2.
+A buggy row can make the importer compile code that traps where it should have been refused.
+<ul>
+<li>Mitigation: the importer checks every row; shadow mode runs before any re-derivation is deleted; the negative cells.</li>
+<li>Safety holds, by 3.5.</li>
+</ul>
+</li>
+<li><strong>The reserved scope can look like a format change or a hidden rule.</strong>
+<ul>
+<li>Mitigation: it is written into RMOD-SECTIONS-009 and the ENG decision, it is ruled on by the owner (decision 2), and it is replaced by a real section at M6.</li>
+</ul>
+</li>
+<li><strong>Backend window conflicts.</strong>
+The task and <code>Inject</code> changes touch Caldril.Backend while C2 streams grow it.
+<ul>
+<li>Mitigation: one recorded re-baseline at a named pin between family merges, claimed on the board.</li>
+</ul>
+</li>
+<li><strong>U3 and U4 are unprobed.</strong>
+If either fails, that item waits for G2 and keeps its refusal.</li>
+<li><strong>Cost of the shared task class.</strong>
+It may cost a call per await and per completion.
+That is acceptable under the rule of determinism and correctness over speed, and it is measurable.</li>
+<li><strong>Async programs now need Caldril.TypeScript.Runtime and Std.</strong>
+<code>--no-stdlib</code> async is newly refused.
+This is a behaviour change, stated in the profile.</li>
+<li><strong>Two views of one declaration until the text is printed from the table.</strong>
+<ul>
+<li>Mitigation: check 3 of 3.4 refuses a mismatch.</li>
+</ul>
+</li>
+<li><strong>The table could grow into a second type system.</strong>
+<ul>
+<li>Mitigation: a closed node and role list per schema.
+Every role maps to a carrier the VM already has.
+Anything else is a <code>refused</code> row.</li>
+</ul>
+</li>
+<li><strong>Old libraries.</strong>
+After M3 an old library is refused for cross-project use until it is rebuilt.
+Libraries in the repository rebuild together.</li>
+<li><strong>Matrix maintenance.</strong>
+The generator is new code.
+Unpruned, the grid is thousands of cells.
+<ul>
+<li>Mitigation: the validity table, batching, and running it daily.</li>
+</ul>
+</li>
+<li><strong>Two vocabularies.</strong>
+If block 6 proceeds on its own encoding, two vocabularies return.
+<ul>
+<li>Mitigation: agree the vocabulary at M0, before block 6 code starts.</li>
+</ul>
+</li>
+<li><strong>The component does not close every lowering gap.</strong>
+Row 109 and generic adapters remain.
+"These cases stop being separate rules" is true of the information channel, not of every lowering gap.</li>
+</ul>
+</section>
+<section id="8CB01PKE5B" data-kind="section">
+<h2>9. Decisions for the owner</h2>
+<ol>
+<li><strong>Accept the component.</strong>
+Adopt the ownership rule plus the named-type table as the single channel for named type information between modules.
+New cross-project constructs add rows, roles or nodes, never marks, mangled keys or re-derivation.
+<em>Recommended: yes.</em></li>
+<li><strong>Where the table lives before G2.</strong>
+A reserved <code>DECLARATIONS</code> scope, <code>&lt;caldril:named-types&gt;</code>, with one sentence in RMOD-SECTIONS-009 and no reader, schema or Legacy byte change.
+Confirm that this is not an RMOD format change under the C2 freeze.
+The alternative is to wait for G2, which keeps point fixes until then.
+<em>Recommended: the reserved scope; it is not a format change.</em></li>
+<li><strong>The shared task class.</strong>
+Caldril.TypeScript.Runtime owns the task classes.
+Every async TypeScript program references it and Std, and <code>--no-stdlib</code> async is refused.
+Caldril's <code>Task&lt;T&gt;</code> stays separate.
+The alternative, each library exporting its own task, leaves importers handling several task types.
+<em>Recommended: the shared class.</em></li>
+<li><strong>How the kind B register is keyed.</strong>
+Either by the designated owner's module identity, written in the spec, or by names without a module identity with a "one definer per program" loader rule.
+<em>Recommended: the owner's identity.
+No new kind of name is needed.</em></li>
+<li><strong>The backend window.</strong>
+Land the task class and <code>Inject</code> as one recorded TypeScript re-baseline between C2 family merges, after probes U3 and U4.
+<em>Recommended: yes.</em></li>
+<li><strong>Members the library cannot describe.</strong>
+Either <code>refused</code> rows, which refuse at use with the library's reason, or refusing the export at the library.
+<em>Recommended: refused rows.
+No library that compiles today stops compiling.</em></li>
+<li><strong>Older libraries.</strong>
+After one shadow window, a library without a table gets a single "rebuild" refusal, with no permanent fallback.
+<em>Recommended: yes.</em></li>
+<li><strong>Block 6.</strong> Adopt the table's vocabulary as schema 2. Ship it before G2, checked at the importer, with load validation at M6.
+This departs from block 6 twice: from its "at load" wording, though the VM still stamps and verifies every instantiation; and from "the producer ... diagnoses an unsupported dependency at the export" (<code>typescript-carriers-design.html:110</code>), which becomes a <code>refused</code> row diagnosed at the use (decision 6).
+<em>Recommended: yes.</em></li>
+<li><strong>The loader step after G2.</strong>
+Schedule <code>NAMED_TYPES</code> and VM-LOAD-020.
+The loader checks local truth, resolution, ownership and dispatch.
+It has no program-wide carrier-agreement rule, and importers write no rows describing their own uses.
+<em>Recommended: yes, as stated.</em></li>
+<li><strong>U1</strong>, generic dispatch beyond a closed root: after G2, as its own step, when a consumer needs it.
+<em>Recommended: yes.</em></li>
+<li><strong>Row 105.</strong>
+Keep the trap, as already decided.
+Listing rows make the published listing a fact but add no rule about where a value came from.
+<em>Recommended: unchanged.</em></li>
+<li><strong>The matrix.</strong>
+The full matrix runs daily.
+Changes to cross-project code run the slice, their claimed cells and the negative cells.
+The generated 8.7 tables replace the hand-written ones.
+<em>Recommended: yes.</em></li>
+<li><strong>Caldril writes tables (M8).</strong>
+This opens Caldril-to-TypeScript mapping of unions and string choices.
+Whether a Caldril project may import a TypeScript library is a separate decision, taken then.
+<em>Recommended: yes in principle; schedule it after C2.</em></li>
+<li><strong>Print the <code>DECLARATIONS</code> text from the table</strong>, so there is one source.
+<em>Recommended: not now.
+The text stays the checker's input, and check 3 of 3.4 keeps the two views equal.</em></li>
+</ol>
+</section>
+<section id="KX7FR8JKM7" data-kind="section">
+<h2>10. How the two designs compared</h2>
+<p><strong>Design 1</strong> ("TYPE_NAMES") proposed a loader-checked section from the start, with these parts:</p>
+<ul>
+<li>declaration rows with Declared, Canonical and Local origins;</li>
+<li>an expression graph;</li>
+<li>member rows;</li>
+<li>rows that importers write for their own uses;</li>
+<li>a program-wide carrier agreement rule.</li>
+</ul>
+<p>Before G2 it built the same table in memory, derived from EXPORTS and <code>DECLARATIONS</code>.</p>
+<p><strong>Design 2</strong> ("ownership rule plus published representation table") proposed these parts:</p>
+<ul>
+<li>a four-kind ownership rule;</li>
+<li>a table that the producer writes where it makes each decision;</li>
+<li>the table carried before G2 in a reserved <code>DECLARATIONS</code> scope and checked by the importer;</li>
+<li>a shadow-mode migration;</li>
+<li>probes for the unknowns;</li>
+<li>an optional loader section after G2.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Criterion</th><th>Design 1</th><th>Design 2</th><th>This design</th></tr>
+</thead>
+<tbody>
+<tr><td>Correctness before G2</td><td>Weak. The derived table re-derives from the same lossy inputs, so facts missing from EXPORTS stay missing: complete dispatch, adapter identities, generic member carriers. It consolidates the re-derivation but does not stop it.</td><td>Strong. The producer records the decisions, and the importer checks them.</td><td>As design 2.</td></tr>
+<tr><td>Safety</td><td>Strong after G2: loader checks, and an explicit list of verified and attested columns.</td><td>Sound by its argument (pins and VM verification). It did not write down which columns are attested.</td><td>Design 2's argument, plus design 1's written verified/attested rule (RMOD-NAMES-004).</td></tr>
+<tr><td>Determinism</td><td>Canonical encodings. Its global agreement rule makes any change to the carrier rules a program-wide load failure between compiler versions.</td><td>Canonical encodings; rows sorted.</td><td>Canonical encodings. One <code>Carriers</code> function. Explicit checked conversion where versions differ. No global rule.</td></tr>
+<tr><td>Completeness against the gaps</td><td>Nearly all, but mostly after G2. It added refusal rows and Nominal/Transparent identity.</td><td>Nearly all before G2. It refused undescribable exports at the library, which would stop some libraries that compile today. Honest probes U3 and U4.</td><td>Nearly all before G2. Refusal rows instead of export refusals. Nominal/Transparent identity. Probes kept.</td></tr>
+<tr><td>Cost</td><td>High. Two program-wide maps, importer-written rows in every module, a global agreement pass, and work on all three VMs before any gap closes.</td><td>Moderate before G2, all in the frontend. An optional loader step after G2.</td><td>As design 2, plus a smaller VM-LOAD-020 after G2 (local truth only).</td></tr>
+<tr><td>C2 freeze</td><td>Gaps wait for G2 or need an exception.</td><td>No exception, apart from a ruling on the spec sentence.</td><td>As design 2. The ruling is asked for explicitly (decision 2).</td></tr>
+<tr><td>Point-fix code retired</td><td>All of it in the end. Before G2 it is moved, not retired.</td><td>Retired at M3, before G2. Tasks at M4.</td><td>As design 2.</td></tr>
+</tbody>
+</table>
+<p><strong>Taken from design 2:</strong></p>
+<ul>
+<li>the ownership rule and its producer check;</li>
+<li>a table written at the decision points;</li>
+<li>the reserved-scope home before G2;</li>
+<li>importer checking, with the safety argument;</li>
+<li>the shadow mode;</li>
+<li>the probes;</li>
+<li>the shared task class through the runtime-library switch;</li>
+<li>the "rebuild" policy;</li>
+<li>the matrix's PASS / REFUSED / TRAP / N/A cells, batching and gate slice.</li>
+</ul>
+<p><strong>Taken from design 1:</strong></p>
+<ul>
+<li>the written split between verified and attested columns, and the rule that attested columns never admit a safety-relevant operation;</li>
+<li>the Nominal/Transparent identity class, which protects program-wide shape identities;</li>
+<li>refusal rows in place of export refusals;</li>
+<li>the loader rules for local truth, ownership and dispatch;</li>
+<li>the single carrier function;</li>
+<li>the diamond and re-export boundaries in the matrix;</li>
+<li>the Caldril phase (M8).</li>
+</ul>
+<p><strong>Dropped, with reasons:</strong></p>
+<ul>
+<li><strong>Design 1's program-wide carrier agreement.</strong>
+Soundness does not need it: differing carriers are bridged by verified conversions.
+It would also turn any future change to the carrier rules into a load failure for programs that mix library versions.</li>
+<li><strong>Design 1's importer-written use rows.</strong>
+The digest pin already ties the importer's compile-time check to the loaded bytes, and the VM verifies the importer's code.
+The rows would add bytes to every importer and gain no safety.</li>
+<li><strong>Design 1's canonical keys without a module identity.</strong>
+The register names each owner, which needs no new kind of program-wide name and no new uniqueness rule.</li>
+<li><strong>Design 1's permanent derived-table fallback.</strong>
+In-repo libraries rebuild together.
+A fallback would keep the re-derivation code alive indefinitely, which is the pattern this design removes.</li>
+<li><strong>Design 2's export-time refusal for undescribable members.</strong>
+It would regress libraries that compile today.
+A refusal row gives the same exact message at the use instead.</li>
+</ul>
+</section>
+<section id="FPJ8F93XTF" data-kind="section">
+<h2>11. Review</h2>
+<p>An adversarial review against <code>main</code> at <code>0425a328</code> (read only) made these fixes.
+Each is a claim that was false at the cited code or spec, or a gap the design left open.</p>
+<ol>
+<li><strong>Kind D as another module's type argument (3.1(2), VM-LOAD-020(4)).</strong>
+The rule forbade a module-private nominal as an instantiation argument of another module's template.
+Every unexported class is kind D by rule 1, and programs already instantiate Caldril.TypeScript.Runtime's <code>Map</code>2<code> over one (</code>Lowerer.Collections.cs:47<code>; </code>ViewsAndRecursionTests.cs:10-12`).
+With the shared task class, every async function returning an unexported class would do the same.
+The rule would have refused programs that compile today, and at M6 refused them at load.
+Fixed: a module may use its own kind D nominal as a type argument in its own code; kind D is forbidden, directly or inside a construction, only in EXPORTS positions and Type imports.
+Rule 1 now names unexported classes as kind D.</li>
+<li><strong>The safety argument's premise (3.5).</strong>
+It said whatever the importer generates is verified by the VM and every call is matched against EXPORTS.
+The VM does not check call argument registers against parameter types (VM-VER-008(4)), and VM-LOAD-006 matches only signature keys.
+Fixed: the argument now rests on a written importer invariant, added to RMOD-NAMES-004: register, field and override types come from the EXPORTS contract use, never from a row, and a row only selects verified conversions.
+The open VERIFY on override signatures is resolved: the loader checks every inherited slot, local or imported, against the base slot's signature (<code>module_image.cpp:3749-3756, 7487-7510</code>).
+So the fallback the paper described, signature checks at each call site, which do not exist, is not needed.</li>
+<li><strong>Bridging carriers between library versions (3.6).</strong>
+It said differing carriers are always bridged by free widening or a checked cast.
+For <code>element-wise</code> positions (arrays, <code>Map</code>, <code>Set</code>) the bridge is a copy, which breaks identity and aliasing, and the profile refuses it ("copy it", "nothing converts at the boundary", <code>03-profile.html:872, 875</code>).
+Fixed: such a use is refused with a rebuild diagnostic naming both libraries.
+Dropping design 1's global agreement rule still holds.</li>
+<li><strong>Where the reserved scope sits (3.7).</strong>
+"<code>&lt;</code> sorts before every letter and digit" is false: digits, <code>-</code> and <code>.</code> sort before 0x3C.
+The section writer does not sort and refuses an unsorted list (<code>ModuleDeclarationsSection.Encode</code>).
+The producer also parses every scope as TypeScript (<code>ProjectDeclarations.cs:102-103</code>).
+The namespace set an importer resolves against is built at <code>RillModules.cs:203</code> and used by <code>ProjectImports.cs:44, 54</code>, not only at <code>RillModules.cs:114-121</code>.
+Fixed: ordered insertion, exclusion from the parse check, and filtering where the set is built.</li>
+<li><strong>Task classes in the runtime library (3.8).</strong>
+The paper said the runtime library defines them by the Error classes' switch.
+The Error classes have source and the task classes have none.
+The runtime has no async function, and <code>AsyncLowering.Lower</code> returns early for such a program (<code>ModuleEmitter.Async.cs:72-74</code>).
+Fixed: the runtime library defines them unconditionally.</li>
+<li><strong>The kind B register (3.1(4)).</strong>
+It omitted <code>TemplatePieces</code>, a Caldril.TypeScript.Runtime class every module imports for template strings (<code>string.ts:549</code>, <code>Lowerer.Templates.cs:23-26</code>).
+The register is meant to be complete and written.
+Fixed: added.</li>
+<li><strong>Block 6 departures (decision 8).</strong>
+Only the "at load" departure was listed.
+Block 6 also says the producer "diagnoses an unsupported dependency at the export" (<code>typescript-carriers-design.html:110</code>), which refusal rows replace.
+Fixed: both are listed.</li>
+<li><strong>RillDeclarations' refusals (4.1, M8, decision 13).</strong>
+The paper said it refuses aliases.
+It writes an alias as its target (<code>RillDeclarations.cs:18, 26</code>).
+It refuses function types, unions, tuples, string choices and shapes (<code>:30-34</code>).
+Tuples already reach Caldril's contract structurally (<code>ModuleTypeProjector.cs:188</code>), so a table does not retire that refusal.
+Fixed: only the union and string-choice refusals, whose structure Caldril's contract drops (<code>:184-185</code>), are claimed.</li>
+<li><strong>The Overload decision point (3.3).</strong>
+<code>Lowerer.Exports.cs:128</code> is the generic virtual bridge.
+Overload adapters are <code>DeclareOverloadAdapters</code> (<code>:150-165</code>), and the generic-overload refusal is <code>:158-160</code>.
+Fixed.</li>
+</ol>
+<p>Checked and found to hold: the C2 freeze reading (<code>caldril-compiler-c2-design.html:275, 366-376</code>); the <code>DECLARATIONS</code> rule and reader (RMOD-SECTIONS-009, <code>module_format.cpp:3539-3567</code>); the backend copying <code>DECLARATIONS</code> (<code>Ir/Exports.cs</code>, <code>ModuleEmitter.cs:66</code>); the async lowering's task classes and reserved-name guard; the importer re-derivations cited in 2.4; and gaps rows 102 to 109.
+Caldril keeps Std <code>Task&lt;T&gt;</code>, so Caldril.Backend's <code>&lt;&gt;Promise</code> lowering stays TypeScript-only (C2 design lines 44-50).</p>
+</section>
+</article>

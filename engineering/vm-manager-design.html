@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>A VM manager for prepared programs, shared modules and host threads</title>
+<article id="PHNP96RY4K" data-kind="log">
+<section id="243YWW1BNH" data-kind="section">
+<h1>A VM manager for prepared programs, shared modules and host threads</h1>
+<p>Status: <strong>Settled</strong>.
+The owner accepted the recommendations M1 to M7 of section 10 on 2026-12-20.
+The manager belongs in caldril-vm at the Host ABI beside <code>rill_program_*</code>; the verbs below are the design to build, and change only with the owner's decision.
+Date: 2026-12-20.
+Basis: caldril-system <code>6096429cd56ecad80794f6aed07c27c76e08358a</code>, caldril-vm <code>fd156656645c1b8f4d36b605b781b4eaebf43c36</code>, Host ABI 4.2.</p>
+<section id="T63SDRVM8H" data-kind="section">
+<h2>1. What to keep warm</h2>
+<p><strong>Prepare a known program before its first request and keep the handle.</strong>
+On a repeat invocation of the TypeScript policy, making a Ready machine took 0.17 µs.
+Preparing the program took 15.93 ms. The existing prepared program already removes almost all the work a pool could remove for that policy.</p>
+<p>For different programs with common libraries, cache the immutable result of reading each RMOD and the checks completed at that point.
+Give the linker private working data.
+Repeat every pin comparison, link and linked check.
+The estimated saving on a new program sharing all three TypeScript libraries is about 6.36 ms. The cache costs about 4.04 MB extra for those libraries under the simple copying design.</p>
+<p>Offer bounded root workers to hosts that want to hand off jobs.
+Keep direct acquisition available.
+A parked worker beat starting a thread per request here, and calling on the host's current thread was fastest.
+Allow a small queue of never-used Ready machines, initially empty by default.
+A worker can take many jobs.
+A machine takes exactly one.
+Keep the existing private copy of eligible initialization at drive time (<code>CONTRACT-HOST-011</code>, <code>CONTRACT-HOST-012</code>, <code>VM-ISO-011</code>).</p>
+</section>
+<section id="4QMX56EFKA" data-kind="section">
+<h2>2. What costs time today</h2>
+<p>Linux x86-64 KVM, Ryzen AI 9 HX 470, GCC 13.4 Release with ordinary metering.
+Times are median wall µs on a shared host.
+Each preparation series ran three warm-ups and 31 measured loads with files in the OS page cache.
+Timings include host file reads.
+They exclude compiler, process startup, search, download and installation.
+The host supplied an explicit list in the order below.
+A first run here is the first machine from each newly prepared program.
+These are native C ABI measurements, with no browser or managed transition.</p>
+<ul>
+<li><strong>Caldril</strong> runs the prepared-program benchmark's <code>floor.caldril</code> with no libraries.
+Its literal check returns 1.</li>
+<li><strong>TS</strong> runs the benchmark's <code>policy.ts</code>, a Set membership check.
+It returns normally with exit value 0.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Uninstrumented ABI, µs</th><th>Caldril</th><th>TS</th></tr>
+</thead>
+<tbody>
+<tr><td>Create program through prepare, including reads and registration</td><td>21.06</td><td>15,931.28</td></tr>
+<tr><td>First create from program to Ready</td><td>0.23</td><td>1.84</td></tr>
+<tr><td>First native grants</td><td>none</td><td>none</td></tr>
+<tr><td>First begin</td><td>2.87</td><td>6.36</td></tr>
+<tr><td>First step through exit collection</td><td>1.79</td><td>51.65</td></tr>
+<tr><td>First run, begin through exit</td><td>4.66</td><td>60.48</td></tr>
+<tr><td>First machine, create through exit including grants</td><td>4.94</td><td>62.64</td></tr>
+<tr><td>Prepare plus first machine through exit</td><td>25.91</td><td>15,993.92</td></tr>
+<tr><td>Destroy first machine</td><td>2.09</td><td>6.38</td></tr>
+<tr><td>Initializer units / first drive units</td><td>0 / 27</td><td>949 / 1,617</td></tr>
+</tbody>
+</table>
+<p>The fixed total and first slice were both 10,000,000 units.
+One step reached exit in every sample.
+The Caldril floor has no initializer.
+The TypeScript program captured a snapshot and installed one copy per first drive in the timed phase build.</p>
+<p>For attribution a second Release build timed the same calls internally.
+File covers open, size, allocation, bulk read and close.
+Decode is <code>readModuleFile</code> less the canonical SHA-256 call and local <code>verifyFunction</code> calls.
+It includes structural validation and making the canonical input.
+Exact SHA is the ABI's additional hash.
+Load includes all three internal phases and the exact hash, copying input and recording names and references.
+Each median is taken independently.
+Times do not add exactly, and the very small values include clock overhead.</p>
+<table>
+<thead>
+<tr><th>Case and module</th><th>Bytes</th><th>File µs</th><th>Decode µs</th><th>Local verify µs</th><th>Canonical SHA µs</th><th>Exact SHA µs</th><th>Load µs</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril / floor</td><td>818</td><td>2.69</td><td>4.10</td><td>0.49</td><td>3.29</td><td>3.29</td><td>11.57</td></tr>
+<tr><td>TS / policy</td><td>9,968</td><td>23.68</td><td>80.19</td><td>24.87</td><td>30.18</td><td>29.63</td><td>171.22</td></tr>
+<tr><td>TS / Std</td><td>510,233</td><td>59.38</td><td>1,634.43</td><td>305.19</td><td>1,702.31</td><td>1,667.86</td><td>5,527.03</td></tr>
+<tr><td>TS / Prelude</td><td>2,966</td><td>24.25</td><td>32.94</td><td>0.00</td><td>9.52</td><td>9.26</td><td>55.90</td></tr>
+<tr><td>TS / Caldril.TypeScript.Runtime</td><td>418,019</td><td>40.34</td><td>1,385.23</td><td>254.87</td><td>1,368.25</td><td>1,259.28</td><td>4,336.95</td></tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr><th>Phase in instrumented build, µs</th><th>Caldril</th><th>TS</th></tr>
+</thead>
+<tbody>
+<tr><td>Check direct import pins</td><td>0.03</td><td>3.46</td></tr>
+<tr><td>Other linking, including type and contract checks</td><td>5.49</td><td>2,729.26</td></tr>
+<tr><td>Function verification inside link</td><td>0.50</td><td>738.39</td></tr>
+<tr><td>Final function verification</td><td>0.50</td><td>728.91</td></tr>
+<tr><td>Resolve natives</td><td>0.03</td><td>0.96</td></tr>
+<tr><td>Host bind callbacks</td><td>none</td><td>none</td></tr>
+<tr><td>Initializer probe including capture</td><td>0.03</td><td>88.09</td></tr>
+<tr><td>Whole preparation including files</td><td>21.82</td><td>14,583.40</td></tr>
+<tr><td>Private restore within first step</td><td>none</td><td>4.52</td></tr>
+</tbody>
+</table>
+<p>Other linking subtracts pin checking and nested function verification from <code>loadProgram</code>.
+Final verification times the verifier alone.
+The surrounding pass also prepares root scans.
+Entry lookup, bookkeeping, those scans and timer overhead remain in the total.
+Verification during reading, during link and in the final pass made respectively 1 / 1 / 1 calls for Caldril and 598 / 663 / 663 for TS.
+Equal counts in two passes do not establish equivalent inputs.</p>
+</section>
+<section id="9VVYFKHMZA" data-kind="section">
+<h2>3. What a hit can save</h2>
+<table>
+<thead>
+<tr><th>One prepared program, repeated machines</th><th>Caldril</th><th>TS</th></tr>
+</thead>
+<tbody>
+<tr><td>Create to Ready, µs</td><td>0.220</td><td>0.170</td></tr>
+<tr><td>Stepped job including creation, setup, exit and destruction, µs</td><td>6.24</td><td>24.07</td></tr>
+<tr><td>Prepared program, bytes</td><td>19,535</td><td>3,963,286</td></tr>
+<tr><td>Additional Ready machine, bytes</td><td>6,600</td><td>6,600</td></tr>
+<tr><td>Additional machine after begin, bytes</td><td>14,484</td><td>15,400</td></tr>
+<tr><td>Additional machine after exit, bytes</td><td>13,822</td><td>20,834</td></tr>
+</tbody>
+</table>
+<p>Repeated timings cover 1,001 machines after 50 warm-ups.
+The three memory rows for machines are alternative points in their lifetime.
+Five separate runs counted outstanding requested bytes through ordinary C++ new and delete, including the prepared handle, retained graph, native tables and any snapshot.
+All returned to baseline after teardown.
+These are neither peaks nor RSS.
+Allocator overhead, thread stacks, external host state and untracked allocations are extra.</p>
+<ul>
+<li><strong>Many short jobs.</strong>
+At these medians, 1,000 TS jobs need about 40 ms for one preparation and 1,000 repeat cycles, against 15.93 seconds for 1,000 preparations alone.
+This comparison uses arithmetic on medians.
+Existing prepared handles already buy that reuse.
+Pre-creating every machine could move about 0.17 ms of creation off those 1,000 request paths before queue costs.
+It still has to happen.
+Eight unused TS machines retain 52,800 additional bytes.
+</li>
+<li><strong>Different entries.</strong>
+A hit for the three TS libraries can remove 6.731 ms of reading the in-memory RMODs, including 3.083 ms of canonical hashing.
+Comparing the bytes and copying the three decoded images took 0.371 ms. The difference is 6.36 ms.</li>
+<li><strong>Limits of that estimate.</strong>
+The estimates leave file I/O, exact byte hashing (2.94 ms for the TS libraries), pins and the entire linked pipeline in place.
+The copy test excludes cache lookup, locks, miss population, eviction and interference with subsequent linking.
+It measures the current value type in isolation.
+There is no implemented manager speedup here.
+Retaining the original decoded images and exact bytes adds about 4,040,821 bytes before indexing.
+Cloning still leaves each prepared program paying for its linked images.</li>
+<li><strong>First job.</strong>
+A cold manager has to prepare in full and may pay extra to populate the cache.
+Preparing ahead moves the first TS request from about 15.99 ms of combined work to a measured first machine cost of 62.64 µs before scheduling.
+For a one-shot Caldril floor, skip warming.
+A cached module and a prepared entry have quite different payoffs.</li>
+</ul>
+<p>A separate native experiment used one outstanding job, rotating the order of the three paths for 501 rounds after 50 warm-ups on CPUs 6 and 7. Each job creates a machine, supplies grants, calls blocking <code>rill_machine_run</code>, checks the exit and destroys the machine.
+The parked path includes a semaphore handoff and reply.
+The new-thread path includes start and join.</p>
+<table>
+<thead>
+<tr><th>Native round trip, µs</th><th>Caldril</th><th>TS</th></tr>
+</thead>
+<tbody>
+<tr><td>Direct</td><td>24.87</td><td>77.70</td></tr>
+<tr><td>One parked worker</td><td>67.66</td><td>116.74</td></tr>
+<tr><td>One new thread per job</td><td>94.17</td><td>142.24</td></tr>
+</tbody>
+</table>
+<p>Parking a worker saved about 26 µs over starting a thread and added 39 to 43 µs over direct execution.
+Use a pool for bounded offload or parallel jobs.
+These measurements say nothing about concurrent throughput or tail latency.
+Compare columns within this experiment.
+The stepped trials used a different drive, CPU placement and host load.</p>
+</section>
+<section id="18PH8GFR5T" data-kind="section">
+<h2>4. Where module ownership ends</h2>
+<p>Paths below are relative to caldril-vm.
+The prepared path in <code>src/host_abi/caldril_host.cpp:634–710, 754–881</code> keeps decoded images in the builder and moves them into <code>linkAndVerifyModules</code>.
+The legacy machine keeps bytes and <code>loadModules</code> reads them again at selection.
+The measurements use the prepared path throughout.</p>
+<table>
+<thead>
+<tr><th>Inputs</th><th>Work and evidence</th><th>Reuse boundary</th></tr>
+</thead>
+<tbody>
+<tr><td>One file on this build</td><td><code>src/runtime/vm/module_format.cpp</code>, <code>readModuleFile</code> and <code>readRmodFunctions</code> (2732–2846, 5164 onward) check envelope, directory, lengths, strings, references, types, layouts as encoded, sections, templates, frames, code lengths, patches and evidence. They project functions, parse pins and derive the canonical digest. <code>verifyFunctionInternal</code> in <code>verifier.cpp</code> checks such things as slot tables, handlers, memory ranges, instruction boundaries, registers and branches.</td><td>Retain only a successful, origin-free, pre-link image including its owned storage, both digests and exactly the local checks performed. Keep external references symbolic. Enforce <code>RMOD-ENVELOPE-001</code>, <code>VM-LOAD-002</code>, <code>VM-LOAD-013</code>, <code>VM-LOAD-019</code>, <code>VM-VER-001</code> through <code>VM-VER-021</code> at their existing stages.</td></tr>
+<tr><td>Importer and actual providers</td><td><code>module_image.cpp:4596–4665, 5376–5444</code> finds the direct edges, authenticates content, matches identities and compares the requested type fingerprint with the export and a rebuilt contract. Callable signatures, type arguments, slots and referenced tokens need their providers too. Uniqueness and actual resolution still use the program maps.</td><td>An isolated comparison could be remembered only with all its inputs. Repeat it in the first version. No resolved index or pointer survives a new link. Preserve <code>VM-LOAD-003</code>, <code>VM-LOAD-004</code>, <code>VM-LOAD-006</code> through <code>VM-LOAD-008</code>, <code>VM-LOAD-012</code> and <code>RMOD-DEPENDENCY-001</code>.</td></tr>
+<tr><td>Whole supplied set</td><td><code>loadProgram</code> builds the type universe, runtime IDs, layouts, union and tuple identities, imports, tokens and provisions. It merges dispatch and closures, instantiates templates, resolves interface, shape, generic and closure sites, patches operands, links error codes and orders initializers. See <code>module_image.cpp:4667–4700, 5142, 6064, 9095–9142, 9501–9528, 9607, 9850–9866</code>.</td><td>Keep in one prepared program. Even another module outside the import chain can contribute a provider or affect tables. Preserve <code>VM-LOAD-005</code>, <code>VM-LOAD-009</code> through <code>VM-LOAD-011</code>, <code>VM-LOAD-014</code> through <code>VM-LOAD-018</code>, <code>VM-LOAD-020</code>, <code>VM-GEN-010</code>, <code>VM-GEN-011</code> and the linked provider queries of <code>CONTRACT-HOST-013</code>.</td></tr>
+<tr><td>Linked bodies</td><td>Instantiation verifies new functions. <code>applyRmodCallableRelocations</code> writes into <code>image.functions[...].code</code> and verifies ordinary functions. <code>module_loader.cpp:228–286</code> keeps the images alive for program pointers, verifies every function again and builds its GC root scan. The verifier reads the current functions, imports, signatures and layouts (<code>verifier.cpp:668–692, 880–882</code>).</td><td>Repeat all these passes. Preserve the final root plans under <code>VM-GC-005</code> and <code>VM-GC-010</code>. Two programs using identical input bytes can have different relocated operands and stamped bodies.</td></tr>
+<tr><td>Set, entry, native registrations and options</td><td><code>selectEntry</code> calls <code>bindNatives</code> (<code>natives/natives.cpp:887–1099</code>), selects the export, runs bind callbacks against the temporary view and calls <code>VmSession::prepareInitialization</code>. Contract matching covers versions, signatures, factories, slots, required rights and witnesses.</td><td>Bind once for each new preparation. Keep the selected entry, resolved contracts and eligible snapshot with its program. Keep the host registration lifetime explicit. Preserve <code>VM-MACH-001</code>, <code>VM-NATIVE-001</code>, <code>VM-NATIVE-002</code>, <code>CONTRACT-HOST-011</code> and <code>CONTRACT-HOST-012</code>.</td></tr>
+</tbody>
+</table>
+<p>In particular, the early function loop defers template and generic virtual patches, import and native calls, indirect windows, raw-receiver interface calls and token relocations.
+A successful read cannot authorize execution.
+The separate <code>verifyLocalModuleMetadata</code> path for metadata readers even refuses cases needing dependency evidence (<code>module_image.cpp:4465–4495</code>, <code>HOST-ABI-021</code>).
+Keep that path separate.</p>
+</section>
+<section id="3JPX98894X" data-kind="section">
+<h2>5. A bounded cache for different programs</h2>
+<ol>
+<li><strong>Bind the cache to one manager in one loaded runtime.</strong>
+Its namespace includes the exact VM build, ABI major and minor, target, RMOD profile, verifier features and effective acceptance limits.
+Use an internal runtime-instance identity as well.
+A rebuild starts empty even if the ABI number stays the same.
+No host-supplied attestations, executable files on disk, process-wide lookup by module name or interchange across native and Wasm.</li>
+<li><strong>Own the input.</strong>
+Enforce host limits on file size, module count and total input before copying.
+Take the ordinary ABI copy, then compute SHA-256 over that exact buffer.
+Index by namespace, exact SHA-256 and length.
+Require byte equality with the retained input before reuse.
+A same-key byte disagreement is a diagnostic refusal.
+A new digest under a familiar filename is a new candidate.
+The host must still choose and authenticate its entry and supply its intended files.
+A missing file cannot be satisfied by a name in the cache.</li>
+<li><strong>On a miss</strong> use the ordinary reader, bounded checks and local verifier.
+Retain a private candidate before linking mutates the working image.
+Publish only candidates from successful preparation.
+A candidate carries no origin, host pointers, linked addresses, lazy state or blanket verified flag.
+On a hit copy the immutable pre-link image into private builder storage.
+Audit owned vectors and all transitive references, including embedded provider images.
+Rebase any interior views, retain only deeply immutable owners and use fresh decoding where independent ownership cannot be demonstrated.
+For an optional cache insertion, allocation failure must leave the working image intact.
+A later split into immutable sections and per-link projections could save copies.</li>
+<li><strong>Replay the host and link pipeline.</strong>
+Reapply the current origin, duplicate-name/provider rules, virtual Prelude checks, reference reporting, load order and entry selection.
+Always build the current provider map.
+Compare required pins for every direct edge including cycles.
+<code>module_format.cpp:5209–5236</code> zeros only the dependency digest fields for the provider content SHA-256.
+The exact SHA-256 in <code>rill_program_identity</code> covers those fields too.
+Two files differing only in their pins can have the same content digest.
+They must take different cache entries.
+Keep the ordinal-zero virtual Prelude exception of <code>RMOD-DEPENDENCY-001(2)</code> and <code>VM-CONF-004(2)</code>.
+Native versions follow the native contract.</li>
+<li><strong>Refuse a torn set.</strong>
+Missing providers, bad, surplus or duplicate records, <code>ImportDigestMissing</code>, <code>ImportDigestMismatch</code>, bad fingerprints, ambiguous symbols and conflicting native signatures take the ordinary refusal path.
+Never substitute a cached provider for the supplied one, search an older generation or retry with weaker verification.
+Keep the same first failure, stage, names, expected and actual hashes and current file labels in text and structured diagnostics.
+A failed prepare is terminal.
+Preserve <code>CONTRACT-HOST-003</code>, <code>CONTRACT-HOST-004</code>, <code>VM-LOAD-001</code>, <code>VM-LOAD-012</code>, <code>VM-LOAD-019</code> and <code>VM-VER-001</code>.</li>
+<li><strong>For any later provider-dependent fact</strong> extend the exact importer key with the check kind and an ordered vector of reference ordinal, provider identity, expected pin, actual canonical SHA-256 and exact provider SHA-256 for every dependency consulted.
+Include transitive inputs if consulted.
+Represent cycles by the finite list of modules and edges.
+Require equality of the underlying entries and recheck all current pins first.
+If the check observes global maps, numbering, work history or any other set contribution, leave it in the linker.
+No such entries in version one.</li>
+</ol>
+<p><strong>Work limits apply on hits.</strong>
+Keep count and range checks, recursion bounds, frame limits and instantiation limits.
+The 16,777,216-unit <code>LoaderWorkScope</code> in <code>loadProgram</code> starts anew.
+Re-execute all its charged passes, including type keys and inherited dispatch merging.
+A future cached check drawing on a shared allowance would need to reproduce debits, order and failure point exactly.
+Otherwise rerun it.
+Never cache acceptance across a changed policy.</p>
+<p><strong>Concurrency and space.</strong>
+Use a mutex per manager for lookup, reference acquisition, recency, reservations and publication.
+Do file work, hashing, comparison, decode, cloning, link, callbacks and destruction outside it.
+Take a strong reference before unlocking.
+Build privately, then publish a complete const entry under the lock.
+Concurrent misses may compute twice under a bounded preparation limit.
+One wins insertion, the other validates equality and drops its copy.
+Readers never see an in-progress entry.
+Keep no negative entries.</p>
+<p>Charge owned input, image capacities, shared subobjects once, keys, index, control blocks and reserved candidates against <code>cache_bytes</code>.
+Use allocation accounting for the cache, including allocator overhead, with checked arithmetic.
+Evict least recently used unpinned entries first.
+Keep pinned and retiring storage charged until freed.
+If an entry will not fit, skip admission and continue ordinary verified preparation.
+Failed optional allocation releases the reservation.
+Preserve a valid input for ordinary loading if copying fails.
+Required allocation failure still fails the operation.
+Cap concurrent builders, registered programs, pending jobs and live machines separately.
+Program graphs, snapshots, stacks, execution heaps and working copies require their own host memory policy.
+A cache cap alone cannot bound process memory.</p>
+<p><strong>Equivalence argument.</strong>
+A hit has the same input bytes and reader semantics as a previously successful read.
+Copying recovers the same pre-link values.
+No previous host label or mutable link result is reachable.
+The rest of the pipeline sees those values in the caller's order and spends the same logical allowances.
+Consequently the same program or refusal follows under the same resources.
+The same drive then has the existing fresh-load guarantee of <code>CONTRACT-HOST-011(5)</code> and <code>VM-DIAG-003(5)</code>.
+Section 9 tests each premise.</p>
+</section>
+<section id="TBKQ0KZK89" data-kind="section">
+<h2>6. Proposed Host ABI</h2>
+<p>Add optional features <code>manager</code> and <code>manager-workers</code> in an additive ABI minor under <code>CONTRACT-HOST-006</code>.
+Keep the existing verbs and RMOD unchanged.
+The manager can make ordinary program builders.
+Registration gives the host an explicit handle for an immutable program generation.
+That handle selects the queue, so the manager never has to guess whether two registrations mean the same thing.</p>
+<pre><code data-lang="c">typedef struct rill_manager rill_manager;
+typedef struct rill_pool rill_pool;
+typedef struct rill_lease rill_lease;
+typedef struct rill_job rill_job;
+
+typedef struct rill_manager_options {
+    uint32_t struct_size, root_threads, warm_per_program;
+    uint32_t max_builders, max_programs, max_machines, max_pending;
+    uint64_t cache_bytes;
+} rill_manager_options;
+
+RILL_HOST_API rill_status rill_manager_create(
+    const rill_manager_options* options, rill_manager** out);
+RILL_HOST_API rill_status rill_manager_program_create(
+    rill_manager* manager, const rill_machine_options* options, rill_program** out);
+RILL_HOST_API rill_status rill_manager_register(
+    rill_manager* manager, const rill_program* prepared, rill_pool** out);
+RILL_HOST_API rill_status rill_pool_acquire(
+    rill_pool* pool, const rill_machine_options* options, rill_lease** out);
+RILL_HOST_API rill_machine* rill_lease_machine(rill_lease* lease);
+RILL_HOST_API void rill_lease_release(rill_lease* lease);
+RILL_HOST_API void rill_pool_release(rill_pool* pool);
+
+/* Optional worker path. The driver borrows the machine for this call. */
+typedef rill_status (*rill_job_drive_fn)(void* state, rill_machine* ready);
+typedef void (*rill_job_done_fn)(void* state, rill_status status);
+RILL_HOST_API rill_status rill_pool_submit(
+    rill_pool* pool, rill_job_drive_fn drive, rill_job_done_fn done,
+    void* state, rill_job** out);
+RILL_HOST_API rill_status rill_job_cancel(rill_job* job);
+RILL_HOST_API void rill_job_release(rill_job* job);
+
+RILL_HOST_API rill_status rill_manager_shutdown(rill_manager* manager);
+RILL_HOST_API rill_status rill_manager_join(rill_manager* manager);
+RILL_HOST_API void rill_manager_release(rill_manager* manager);</code></pre>
+<ol>
+<li><strong>Create.</strong>
+Validate sizes, counts and products before allocating.
+Require positive builder, program and machine limits.
+Zero cache, warm count or threads disables that facility.
+Zero pending disables submission.
+Require enough machine capacity for the requested workers.
+Refuse unsupported thread settings.
+On partial creation failure stop and join all started workers before returning.
+Set output handles to null on failure, <code>RILL_E_INVALID_ARGUMENT</code> for bad options, <code>RILL_E_STATE</code> for wrong phase and <code>RILL_E_FULL</code> for admission pressure.
+Never wait for a free slot on a drive thread.</li>
+<li><strong>Prepare.</strong>
+One thread drives each builder with existing <code>rill_program_load_module_from</code>, unresolved queries, native registration and <code>rill_program_prepare</code>.
+Keep the ordinary diagnostic, identity, initialization and provider queries.
+Existing prepared programs can register directly, with no retroactive cache admission.
+Register only successfully prepared, eligible programs.
+Retain the program data and effective defaults independently of the caller's handle.
+An in-progress builder retains the cache owner through its last operation.
+Release its builder slot on terminal preparation or abandonment.</li>
+<li><strong>Select a generation.</strong>
+<code>CONTRACT-HOST-011(4)</code> identifies the selected entry and ordered exact byte digests.
+For a host choosing a reusable handle also match VM build and ABI, options including GC threshold, native contract and registration generation, callable and lifecycle identities, host binding lifetime and any observable origins.
+Prefer the explicit pool handle.
+Rebinding or replacing a library requires a new preparation.
+Swap handles only after success.
+Existing jobs finish against their original generation.
+A failed replacement is reported to the caller and cannot serve the new request from the previous generation.</li>
+<li><strong>Acquire.</strong>
+Under the admission lock reserve a live slot or take one unused Ready machine for that generation and effective options.
+Outside the lock make a fresh one with <code>rill_machine_create_from_program</code> on a miss.
+Keep stock only for default options.
+A different effective threshold gets a new machine.
+The warm count is a ceiling and target.
+Fill at registration and replenish opportunistically when idle, yielding slots to jobs.
+Count stock, reservations, leases and executing machines together.
+Drop unused stock before refusing demand for another program.
+Failure to replenish leaves a smaller queue.
+A failed acquisition returns its own error.</li>
+<li><strong>Use once.</strong>
+The lease owner configures, drives, reads results and copies any needed diagnostics or host references before releasing.
+The borrowed pointer cannot be separately destroyed.
+Release consumes the lease and destroys the machine even if unused, partially configured, refused, trapped or cancelled.
+No reset or return to stock.
+For a grant refusal the same owner may retry while still Ready.
+<code>admitMachine</code> and <code>nextNativeMachineGeneration</code> consume a finite, nonwrapping generation even for discarded stock.
+Stop speculative fills on exhaustion, surface the ordinary state error and never recycle callback identities (<code>CONTRACT-NATIVES-004(7)</code>).</li>
+<li><strong>Submit.</strong>
+In worker mode enqueue a bounded FIFO job retaining its pool.
+Dequeue only when a machine slot is available.
+A worker acquires the default machine and calls the host driver once for setup, drive and result extraction.
+It destroys the machine before completion.
+Refused submission retains nothing and calls neither function.
+Accepted submission calls done exactly once outside locks, including on acquisition failure or queued cancellation.
+State must be ready before submission and valid through done.
+Completion may race submit's return.
+Dropping a job handle releases only the caller's reference.
+A host records the actual exit separately from the ABI status.
+No exceptions cross callbacks.</li>
+</ol>
+<p>The manager keeps one strong reference for each queued or running operation.
+The host retains a handle across any concurrent use.
+Last external pool release closes that pool to new work and drops unleased stock.
+Accepted jobs may finish.
+Count retiring registrations until their last user leaves.
+Do not hold a queue or cache lock across VM execution, host calls, join or finalization.</p>
+</section>
+<section id="XES397F5GN" data-kind="section">
+<h2>7. Roots, authority and teardown</h2>
+<p><strong>Each request starts at Ready.</strong>
+<code>caldril_host.cpp:1052–1072</code> shares const program data, sets configuration, copies the native defaults and admits the machine.
+<code>beginMachine</code> creates the actual session.
+<code>VmSession::create</code> makes the entry and initializer frames.
+A parked worker holds no live guest between jobs.
+Keep the following boundaries.</p>
+<ul>
+<li><strong>Per machine and isolate.</strong>
+Start with no grants.
+Configure each job's finite resource limits, service contracts, explicit grants, native userdata, context provider, trace, trap stream and inbox before driving.
+Keep authority tables, budget tree and counts, heaps, stores, handle generations, module state, constants, lazy caches, scheduler, timers, pending work and results private.
+Capabilities resolve only in the executing isolate.
+Spawn and transfer remint allowed bindings.
+A worker's previous job supplies none of these.
+Preserve <code>CONTRACT-HOST-001</code> through <code>CONTRACT-HOST-003</code>, <code>CONTRACT-HOST-005</code>, <code>VM-MACH-004</code>, <code>VM-CAP-001</code> through <code>VM-CAP-009</code>, <code>VM-VAL-003</code>, <code>VM-STORE-002</code> and <code>VM-STORE-007</code>.
+C leaves four subtree limits open by default.
+A bounded manager host must set them explicitly.
+A worker count grants no spawn rights.</li>
+<li><strong>Natives.</strong>
+Required rights describe a contract.
+Check actual grants on every drive entry, including debug and fixed-share starts.
+An ambient interface still has its normal registration and child grant rules.
+<code>ProgramData</code> today retains registration and default implementation pointers.
+Const storage cannot make their targets immutable.
+Never put these pointers in the module cache.
+For managed registration require stateless defaults with null invocation userdata and per-machine overrides for stateful libraries.
+Separate any immutable bind metadata and callback lifetime into a host-owned registration retained through teardown.
+The host must declare this lifetime explicitly at registration.
+The ABI can check null pointers and reject missing declarations but cannot verify a callback’s internal state.
+Refuse incompatible registrations for pooling.
+The host must scope pools to the intended native environment, including ambient libraries.
+No cached allow decision, host object or live instance.
+Preserve <code>CONTRACT-HOST-011(1–3)</code>, <code>CONTRACT-NATIVES-001(4)</code>, <code>VM-NATIVE-001</code> through <code>VM-NATIVE-006</code>.</li>
+<li><strong>Initialization.</strong>
+Keep the grant-free, service-free probe before entry with its 1,048,576 work units, 64 MiB logical heap and portable limits.
+Reached effects, trapping, blocking or exceeding the allowance leave ordinary initialization and its reason.
+A snapshot belongs to the prepared program.
+<code>vm_exec.cpp:415–426, 602–676</code> and <code>module_initialization.cpp:510–575</code> show why a Ready queue should never preinstall it.
+Check empty heap, matching root scan and GC threshold, no trace, debug or cancellation, allocation and quota fit, first positive slice and remaining share.
+On ineligibility or copy failure execute the original prefix.
+Guest-spawned children initialize after bootstrap and readiness.
+Preserve slot and free-list order, stores, GC counters, continuation metadata, private module state and constants, live and peak accounting.
+Debit saved C0 units once on a counted drive, including the fixed share.
+No guest work while parked.
+Keep <code>CONTRACT-HOST-012</code>, <code>VM-ISO-009</code>, <code>VM-ISO-011</code>, <code>VM-EXEC-016</code>, <code>OPCODE-006</code>, <code>OPCODE-007</code> and <code>VM-DIAG-014</code>.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Host</th><th>Placement and drive</th></tr>
+</thead>
+<tbody>
+<tr><td>Native</td><td><code>src/tools/host/cli_host.cpp</code> already supplies files and selects blocking or bounded execution. Keep the one-shot CLI direct. For a server, allow N parked OS threads or let existing host threads acquire directly. Each drives one root at a time. Concurrent machines can retain the same program. A blocking run owns its calling thread to exit. Children use the machine's provider, separately budgeted. Never queue a child behind its waiting parent in a full root pool. A blocking drive cannot defer children. A stepped drive can defer or use separate admitted contexts (<code>CONTRACT-HOST-007</code>, <code>HOST-NATIVE-001</code> through <code>HOST-NATIVE-003</code>, <code>HOST-STEP-003</code>, <code>HOST-STEP-005</code>).</td></tr>
+<tr><td>Caldril.Hosting</td><td>Use SafeHandles for manager, pool and lease. Prefer zero native workers with a bounded managed scheduler. Follow <code>RillProgram.cs</code>'s <code>CreateMachine</code> gate and retained registration reference and <code>RillMachine.Adopt</code>'s nine finite <code>RillBudget.Default</code> fields. Give the adopted machine a lease-aware release path to avoid double destruction. Hold delegates, per-job state and the program reference through finalizers. Set native state separately on every machine. Retain the one-drive guard and exception translation. <code>Run()</code> is cooperative. <code>Run(limits, token)</code> checks cancellation and deadlines between bounded slices, reports stopped reasons and does no more guest work after a hard stop (<code>CONTRACT-HOST-010</code>, <code>CONTRACT-HOST-011(6)</code>).</td></tr>
+<tr><td>Browser</td><td>Require zero root threads. Keep a bounded FIFO of jobs and a queue of unused Ready machines on the event loop. <code>src/tools/browser/browser_host.cpp</code> has one current machine and associated reply state. Activate one lease at a time in that adapter. Refill stock in bounded idle turns. Begin once, step in finite slices, yield on runnable, arm the reported timer on idle, await completion or inbox wake on blocked, collect exit on exited or exhausted. Cancel pending wakes by generation. Deferred isolates share that drive. Do not block the page or assume shared memory. Concurrent active roots would first need separate adapter state. Preserve <code>HOST-STEP-001</code> through <code>HOST-STEP-007</code>.</td></tr>
+</tbody>
+</table>
+<p><strong>Cancellation.</strong>
+Linearize dequeue and cancellation under the job lock.
+Queued cancellation finishes once with proposed status <code>RILL_E_ENDED</code> and no guest work.
+During acquisition remember cancellation and discard before dispatch if it wins.
+Once handed to a driver, pin the machine through any concurrent shutdown call, signal <code>rill_machine_request_shutdown</code> outside the lock and let the driver supply the actual outcome.
+Never destroy under an active call.
+The driver owns all other verbs except the shutdown, request and inbox operations allowed by <code>HOST-NATIVE-003</code>.
+A completed job rejects late cancellation.
+Do not allow stale callbacks to reach the next job.</p>
+<p>Cooperative shutdown reaches descendants, cancels service requests and abandons outstanding replies.
+A cleanup trap wins over shutdown (<code>HOST-NATIVE-004</code>, <code>VM-ISO-007(3)</code>, <code>VM-TRAP-011(3)</code>, <code>VM-FIBER-003(3)</code>).
+For hard limits use a fixed-share stepped drive with a finite total, respecting crossing instructions, owed work, deferred and independent shares.
+A slice alone does not limit total work.
+Never convert a completed exit or trap into a timeout.
+Inboxes require blocking or open-ended stepping (<code>CONTRACT-HOST-009</code>, <code>CONTRACT-HOST-014</code>, <code>HOST-STEP-002</code>, <code>HOST-STEP-003</code>, <code>OPCODE-007</code>).</p>
+<p><strong>Shutdown.</strong>
+Idempotently close admission, stop refill, detach stock and cache entries, cancel queued jobs and schedule cooperative shutdown of active jobs and leases.
+Dispatch cancellation notifications outside the admission lock.
+Keep the shutdown call free of waits and host callbacks.
+Builders already admitted may finish under their own limits without republishing.
+Owners release direct leases after their drive returns.
+Join drains in-flight operations and callbacks, waits for leases and builders to retire and joins workers.
+From a worker or callback reject self-join.
+On a threadless host report pending with <code>RILL_E_STATE</code> until drained and let the event loop process cancellation and retry.
+Release after join.
+Outstanding handles retain closed state.
+No promise of bounded join if host code or cooperative cleanup does not return.</p>
+<p>Destroying a suspended machine runs no more guest instructions.
+End requests and contexts, retain callback targets through host-object finalization and isolate close, and finalize a returned host object last (<code>caldril_host.cpp:591–610</code>, <code>VM-MACH-005</code>, <code>CONTRACT-HOST-015</code>).
+A guest failure ends that job.
+Process faults and a host that shares mutable callback state remain host concerns.</p>
+</section>
+<section id="JN3SJBC7JD" data-kind="section">
+<h2>8. Compact interpreter records</h2>
+<p>There are two decodes.
+The file reader projects RMOD into a module.
+<code>vm_interpreter.cpp:827–923</code> still calls <code>decodeInst</code> on the linked function at dispatch.
+The proposed second representation belongs after relocation, stamping and successful final verification, once per selected function in one prepared program.
+Build it before publication under a separate byte cap.
+Keep raw code for diagnostics, the probe and fallback.
+Do not put record indices, embedded runtime IDs or patched targets in the file cache.</p>
+<p>Use compact common opcode and operand fields, a side table for uncommon wide operands, branch targets translated once to record indices, cheap sequential advance, original byte PCs and a sparse reverse map for handlers, resumes and breakpoints.
+Keep only immutable records and maps shared.
+Keep the cursor, frame pointers, counters and observations local.
+If optional allocation or admission fails, execute the verified raw bytes.
+A verification failure always refuses the program.</p>
+<p>On this build <code>vm_decode.h</code>'s full <code>DecodedInst</code> is 48 bytes.
+Walking all linked functions counted 14, 24,525 and 73,764 instructions in 84, 140,646 and 426,091 code bytes respectively.
+A full record array alone would add 672, 1,177,200 and 3,540,672 bytes, about eight times the code size.
+These are size calculations.
+The compact loop is still proposed.</p>
+<p>Follow the interpreter plan with a fixed function list from separate profiles.
+Compare raw, compact and full records on identical workloads.
+Measure resident bytes per code byte, cache misses, extra preparation time P and CPU per dispatch and per run.
+For each host require positive savings S per run and more than P/S runs.
+For one-shot jobs first measure profile-guided and link-time optimization with the same floating-point rules.</p>
+<p>Test a separate unobserved loop only outside tracing, stepping, breakpoint handling and initializer probing.
+Cache module and function lookups only while the frame is stable.
+Refresh after calls, returns, unwinds, suspension and stack movement.
+Inspect optimized assembly before changing <code>Dispatcher::knows</code> or virtual calls.
+Keep cancellation polling and <code>Meter::Boundary</code> at each original dispatch, MOV refusal propagation, last PC, trace order, breakpoint rewind and parked completion without redispatch (<code>VM-EXEC-001</code>, <code>VM-EXEC-003</code>, <code>VM-DIAG-001</code>, <code>VM-DIAG-002</code>, <code>VM-DIAG-010</code>, <code>OPCODE-006</code>).
+If dispatch still dominates, compare a scalar basic-block compiler separately with reconstructible state at every boundary and interpreter exits at calls, traps and allocation.
+Keep an interpreter for Wasm and hosts disallowing executable memory.</p>
+</section>
+<section id="7HPD9ANY1R" data-kind="section">
+<h2>9. Evidence required before enabling reuse</h2>
+<ol>
+<li>Run the same corpus through fresh machines, uncached preparation, empty and full caches, mixed hits, eviction, direct leases and worker jobs.
+Compare acceptance, first refusal and structured load details including new origins.
+On success compare exact identity, module order, provider JSON, witnesses, initialization mode and units, output, typed results, traps and stream order, PCs, handles, C0 and resource reports under identical inputs and drive settings.
+Check native and Wasm parity and the managed binding (<code>CONTRACT-HOST-004</code>, <code>CONTRACT-HOST-009</code> through <code>CONTRACT-HOST-015</code>, <code>VM-DIAG-003(5)</code>).</li>
+<li>Alternate two entries that share providers but instantiate different templates, add a provision and change dispatch, initialization order and error tables.
+Vary load order, cyclic pins, only pin fields, stale and missing providers, duplicate names, bad metadata, native signatures, callback generations, entry, options and build namespace.
+Repeat allowance-boundary refusals on hits.
+Compare pristine images before and after linking both consumers.</li>
+<li>Race concurrent builders, eviction, registration replacement, release and shutdown.
+Bound retained bytes during storms and failed allocations.
+Repeat jobs with different grants, native state, limits, inbox tags and service responses.
+Test grant refusal and retry, a trapped initializer, trace, debug, short slices, quota failures, fixed shares, spawned children, late completions, cancelled callbacks and exactly-once finalization.
+Verify that a retained machine outlives the caller's program handle.</li>
+<li>Measure hit and miss latency, p95 and p99 queue delay, throughput, peak memory including stacks, admission losses, refill waste and time to drain on each host.
+Compare to a retained prepared program driven directly.
+Ship warm stock or workers as defaults only with workload evidence.</li>
+</ol>
+</section>
+<section id="FMGP61M577" data-kind="section">
+<h2>10. Decisions</h2>
+<table>
+<thead>
+<tr><th>Question</th><th>Decision</th></tr>
+</thead>
+<tbody>
+<tr><td>M1. Which reuse should land first?</td><td>Keep programs explicitly registered. Add the bounded pre-link cache first for hosts loading many programs. Leave provider-dependent comparisons and all linked verification in place. Start with private copies and measure actual hits before splitting the image representation.</td></tr>
+<tr><td>M2. How much to retain?</td><td>Default to zero speculative machines and opt-in cache bytes. Trial 16 MiB for shared libraries on native hosts, allowing for metadata and checking actual admission. Size browser storage independently. Never promise residency. Keep program and interpreter budgets separate.</td></tr>
+<tr><td>M3. Who supplies root threads?</td><td>Default to direct acquisition. Offer a bounded worker feature for native offload, let .NET reuse its scheduler and keep the browser on one stepped root. Require workload data before enabling worker creation by default.</td></tr>
+<tr><td>M4. May a host return a configured machine or install an initialization copy early?</td><td>Consume every lease on release. Keep only unused Ready machines in stock. Reuse the existing probe and drive-time eligibility test. No reset or early private heap.</td></tr>
+<tr><td>M5. Which hosts may share a registration?</td><td>Use explicit per-environment handles with stateless native defaults. Require per-machine invocation state and a retained registration owner. Leave incompatible registrations on the existing direct path. Never infer interchangeability from program identity alone.</td></tr>
+<tr><td>M6. How should hosts stop work?</td><td>Keep shutdown nonblocking with a separate drain operation. Leave hard stops to bounded drives.</td></tr>
+<tr><td>M7. When should we prepare interpreter records?</td><td>Give compact records an independent opt-in experiment and cap, with no new instruction representation in the ABI.</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+</article>

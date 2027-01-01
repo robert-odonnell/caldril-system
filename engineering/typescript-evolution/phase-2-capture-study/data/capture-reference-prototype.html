@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>CaptureRef prototype (mechanism B): results</title>
+<article id="MD9NTS35RE" data-kind="log">
+<h1>CaptureRef prototype (mechanism B): results</h1>
+<blockquote>
+<p><strong>Superseded.</strong>
+A design tried during the capture study and not adopted.
+See the study's <a href="../README.html#NN68XT0GVN">Outcome</a> for what replaced it.</p>
+</blockquote>
+<p>Worktree <code>capture-study/caldril-proto-b</code>, branch <code>capture-study-proto-b</code>, three commits on top of <code>0b5fa33</code> (<code>eb3fd9a</code> VM, <code>f3147a5</code> tests, <code>005e157</code> benchmark).
+VM only.
+Nothing was pushed.
+No C# and no spec file was changed.</p>
+<section id="VBG0YRYE2R" data-kind="section">
+<h2>Summary</h2>
+<ul>
+<li>A CaptureRef works as a small addition to the VM: 3 opcodes, 1 handler header, 1 verifier case, 3 heap special cases (GC mark, promotion, isolate transfer).
+About 240 lines of VM source, 820 lines of tests and benchmark.</li>
+<li>All existing tests still pass, natively (Debug and Release) and in WebAssembly.
+No existing C++ test had to change.</li>
+<li>Per cell, a CaptureRef is charged 36 bytes (32-bit scalar or reference) or 40 bytes (64-bit scalar), against 40 and 44 for a one-field class object.
+Both are one allocation.</li>
+<li>A load-add-store round trip through a CaptureRef is about 10% faster than through a class field, native and WASM alike (about 11 ns of 104 ns native).
+Instruction dispatch dominates both; the gap is real but small.</li>
+<li>Allocation plus initialisation is about 13% faster than <code>NEW_OBJ</code> + <code>ST_FIELD</code> and 21% faster than <code>CONST_TID</code> + <code>NEW_OBJ_TID</code> + <code>ST_FIELD</code> (native), mostly because it is one instruction instead of two or three.</li>
+<li>The safety gain over a one-field class object is at run time, not in the verifier: a cell can only be read or written at the kind it was allocated with, and the platform can recognise a cell (it refuses to copy one to another isolate).</li>
+<li>Not done: the C# side, specs, RMOD metadata for a cell-typed field, host and debugger value readers, isolate transfer of cells (refused).
+The C# opcode parity test will fail against this branch; it was not run.</li>
+</ul>
+</section>
+<section id="1WAPXPTMCY" data-kind="section">
+<h2>Representation</h2>
+<p>A CaptureRef is an ordinary object-heap slot (<code>ObjSlot</code>) with one of three new built-in type ids (<code>module_image.h</code>):</p>
+<table>
+<thead>
+<tr><th>Kind (immediate)</th><th>Type id</th><th align="right">Slots</th><th>Holds</th><th>Traced by GC</th></tr>
+</thead>
+<tbody>
+<tr><td><code>I32</code> (0)</td><td><code>0xFFFFFFFA</code></td><td align="right">1</td><td>i32, u8, f32, bool</td><td>no</td></tr>
+<tr><td><code>I64</code> (1)</td><td><code>0xFFFFFFF9</code></td><td align="right">2</td><td>i64, f64</td><td>no</td></tr>
+<tr><td><code>Ref</code> (2)</td><td><code>0xFFFFFFF8</code></td><td align="right">1</td><td>a heap reference</td><td>yes</td></tr>
+</tbody>
+</table>
+<p>Why this shape:</p>
+<ul>
+<li><strong>The kind lives in the type id, not in a tag slot.</strong>
+<code>ObjSlot</code> has no spare field, so a per-instance tag (as <code>Result</code> does with its flags slot) would cost a slot, 4 charged bytes, and a second read on every access.
+The kind never changes after allocation, so the type id can carry it.
+The kind check on access is then the same comparison that proves the object is a cell at all.</li>
+<li><strong>No header slot.</strong>
+Class objects carry one header slot (<code>VmModule::kObjectHeaderSlots == 1</code>); a cell has nothing to put there.</li>
+<li><strong>Sized by kind</strong> rather than always two slots.
+A uniform two-slot cell would cost 40 bytes for every kind and gain nothing.</li>
+<li><strong>It reuses the object heap</strong>, so handles, generations, store ownership, store liveness, sweeping and budget accounting needed no change.</li>
+</ul>
+<p>Charged bytes and allocation counts, read from <code>AllocationBudget::used</code> / <code>liveAllocations</code> and <code>HeapStats::bytesObjects</code> for 100,000 live cells of each shape (identical native and WASM; also asserted in <code>vm_gc_tests.cpp</code>):</p>
+<table>
+<thead>
+<tr><th>Shape</th><th align="right">Charged bytes per cell</th><th align="right">Allocations per cell</th><th align="right">Field bytes (stats) per cell</th></tr>
+</thead>
+<tbody>
+<tr><td>(A) class object, one 32-bit or reference field</td><td align="right">40</td><td align="right">1</td><td align="right">8</td></tr>
+<tr><td>(A) class object, one 64-bit or wide (type-parameter) field</td><td align="right">44</td><td align="right">1</td><td align="right">12</td></tr>
+<tr><td>(B) CaptureRef, 32-bit scalar</td><td align="right">36</td><td align="right">1</td><td align="right">4</td></tr>
+<tr><td>(B) CaptureRef, reference</td><td align="right">36</td><td align="right">1</td><td align="right">4</td></tr>
+<tr><td>(B) CaptureRef, 64-bit scalar</td><td align="right">40</td><td align="right">1</td><td align="right">8</td></tr>
+</tbody>
+</table>
+<p>The survey's figure of 40 charged bytes for a one-field class object is confirmed (<code>fieldCount*4 + 32</code>, two slots).
+The charge is a logical figure; the real cost of either shape is an <code>ObjSlot</code> plus a separately allocated <code>std::vector&lt;int32_t&gt;</code>, which neither mechanism changes.</p>
+</section>
+<section id="GX3YT6CJF6" data-kind="section">
+<h2>Encoding</h2>
+<p>Three opcodes, ordinals 127 to 129, all in the existing <code>U16_U16_U16</code> layout (7 bytes), so the decoder is untouched and the disassembler needed no code:</p>
+<table>
+<thead>
+<tr><th align="right">Ordinal</th><th>Mnemonic</th><th>Operands</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">127</td><td><code>CAPREF_NEW</code></td><td><code>rd, rs, kind</code></td></tr>
+<tr><td align="right">128</td><td><code>CAPREF_LD</code></td><td><code>rd, cell, kind</code></td></tr>
+<tr><td align="right">129</td><td><code>CAPREF_ST</code></td><td><code>cell, rs, kind</code></td></tr>
+</tbody>
+</table>
+<p>A kind immediate was chosen over nine separate opcodes because each opcode is repeated by hand in about eight tables on the two sides.
+The immediate costs nothing in size (the layout has a third u16 anyway).
+It is not redundant with the cell's own kind: it lets the verifier check the value register statically, and lets the handler pick the 32-bit or 64-bit path without first reading the cell.</p>
+</section>
+<section id="ABD15JNRPA" data-kind="section">
+<h2>Semantics implemented</h2>
+<ul>
+<li><code>CAPREF_NEW rd, rs, kind</code>: allocates a cell of that kind in the fiber's current store, initialises it from <code>rs</code>, writes the handle to <code>rd</code>, then calls <code>maybeCollect</code> like <code>NEW_OBJ</code>.
+For <code>Ref</code>, the initial value takes the store write barrier.</li>
+<li><code>CAPREF_LD rd, cell, kind</code>: <code>I32</code> and <code>Ref</code> load the slot sign-extended into the register cell, as <code>LD_FIELD</code> does; <code>I64</code> loads the whole 64-bit cell.</li>
+<li><code>CAPREF_ST cell, rs, kind</code>: stores the low 32 bits or the whole cell.
+For <code>Ref</code> it runs <code>checkWriteBarrier</code>, the same function <code>ST_FIELD</code> uses.</li>
+</ul>
+<p>Traps (all existing codes):</p>
+<table>
+<thead>
+<tr><th>Condition</th><th>Trap</th></tr>
+</thead>
+<tbody>
+<tr><td>Register out of range</td><td><code>InvalidReg</code></td></tr>
+<tr><td>Kind immediate not 0..2 (unverified code)</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>Null handle</td><td><code>NullDeref</code></td></tr>
+<tr><td>Negative value, wrong reference tag (string, array), index zero</td><td><code>InvalidHandle</code></td></tr>
+<tr><td>Stale generation, dead slot, cell in an exited store</td><td><code>InvalidHandle</code></td></tr>
+<tr><td>Object that is not a cell, or a cell of another kind</td><td><code>TypeMismatch</code></td></tr>
+<tr><td><code>Ref</code> store or initial value that the store hierarchy forbids</td><td><code>CrossStoreRef</code></td></tr>
+<tr><td><code>LD_FIELD</code> / <code>ST_FIELD</code> applied to a cell</td><td><code>TypeMismatch</code> (existing behaviour: no class layout)</td></tr>
+</tbody>
+</table>
+<p>Differences from <code>ST_FIELD</code>'s barrier: a <code>Ref</code> cell has no exact field type, so the barrier's exemption for scalar bits in a generic ABI slot does not apply.
+Anything stored in a <code>Ref</code> cell is treated as a reference.</p>
+</section>
+<section id="RCEVZDA9H3" data-kind="section">
+<h2>GC, promotion, isolate transfer</h2>
+<table>
+<thead>
+<tr><th>Function</th><th>File</th><th>State</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GcMemoryManager::markObject</code></td><td><code>memory/gc_heap.cpp</code></td><td>Implemented. A <code>Ref</code> cell marks its slot; scalar cells return. Without the case a <code>Ref</code> cell's referent is collected (checked by disabling it: the survival test fails).</td></tr>
+<tr><td><code>RootPromoter::promoteObjectReferences</code></td><td><code>memory/promotion.cpp</code></td><td>Implemented. Copies the cell to the root store, and its referent for <code>Ref</code>.</td></tr>
+<tr><td><code>RootPromoter::validateReferenceType</code></td><td><code>memory/promotion.cpp</code></td><td>Not changed. A cell reached through a field with an exact class, function or interface type witness would be rejected as a type mismatch. Only untyped or dynamically typed fields reach the new case. Production needs a runtime type kind for a cell-typed field.</td></tr>
+<tr><td><code>objectReferenceMask</code></td><td><code>isolate/bootstrap_transfer.cpp</code></td><td>Fails safely: <code>InvalidTransfer</code>, "a capture reference cannot cross to another isolate". The encoder's node walk and the decoder would need a cell case to transfer one.</td></tr>
+</tbody>
+</table>
+<p>Promotion copies a cell, so sharing survives only inside the promoted graph (two closures promoted together still share; tested).
+A holder outside it, such as the declaring frame, keeps the old cell and the binding splits.
+Mechanism A has the same behaviour for its class objects.
+With A, isolate transfer would copy a cell silently as an ordinary object; B can refuse because the platform can tell what it is.</p>
+</section>
+<section id="0QTSAR5EZ0" data-kind="section">
+<h2>Verifier</h2>
+<p>One case for the three opcodes (<code>verifier.cpp</code>):</p>
+<ul>
+<li>both registers in range; kind immediate below 3 (checked even without register types);</li>
+<li>with register types: the cell register is <code>Object</code>; the value register is <code>I64</code>/<code>F64</code> for kind 1, a traced reference kind (<code>String</code>, <code>Array</code>, <code>Handle</code>, <code>Object</code>) for kind 2, and <code>I32</code>/<code>Bool</code>/<code>U8</code>/<code>F32</code> for kind 0. A capability, address, token or type-id register is rejected for every kind.</li>
+</ul>
+</section>
+<section id="4RWWZFCHP4" data-kind="section">
+<h2>Tests</h2>
+<p>Run with the CMake presets directly (<code>cmake --preset linux-gcc</code>, <code>cmake --build --preset linux-gcc-{debug,release}</code>, <code>ctest --preset ...</code>), not through <code>rl</code>.</p>
+<table>
+<thead>
+<tr><th>Suite</th><th>Before (0b5fa33)</th><th>After</th><th>Failures</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rill_vm_native_tests</code>, Debug and Release</td><td>454 cases</td><td>460 cases</td><td>0</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, native Debug and Release</td><td>32 cases</td><td>42 cases</td><td>0</td></tr>
+<tr><td><code>rill_vm_portable_tests</code>, WASM (Emscripten 3.1.56, Node 24.22.3)</td><td>not built</td><td>42 cases</td><td>0</td></tr>
+<tr><td>CTest, Debug and Release (8 suites)</td><td>8/8</td><td>8/8</td><td>0</td></tr>
+</tbody>
+</table>
+<p>New cases:</p>
+<ul>
+<li><code>tests/portable/capture_ref_tests.cpp</code> (10, native and WASM): two handles to one cell; a callee mutating the caller's variable; a 64-bit cell; a <code>Ref</code> cell reachable only through an object field surviving a forced collection (also with a collection at every allocation); an object/cell cycle across a collection; <code>CrossStoreRef</code> on store and on a later store after a legal initial value; load and store after store exit; null, wrong-kind, non-cell, string handles and a cell used as a class object; scalar bits not traced; an out-of-range kind rejected by the verifier and trapping when unverified.</li>
+<li><code>vm_gc_tests.cpp</code> (1, three subcases): charged bytes per shape; a <code>Ref</code> cell keeps its referent while scalar cells holding the same bits do not; an unrooted object/cell cycle is reclaimed and the budget returns to zero.</li>
+<li><code>vm_verifier_tests.cpp</code> (2): 30 table rows covering register bounds, the kind immediate and value-register agreement for each opcode; a truncated instruction for each opcode.</li>
+<li><code>promotion_tests.cpp</code> (1), <code>isolate_tests.cpp</code> (1), <code>vm_disasm_tests.cpp</code> (1).</li>
+</ul>
+<p>No existing test pins the opcode count on the C++ side: <code>vm_debug_tests.cpp</code> iterates <code>opCount()</code> and passed unchanged with the three new handlers.
+The pins are in the C# tests and the spec (below).</p>
+<p>Not tested: <code>LD_FIELD_ADDR</code> applied to a cell; a cell passed to a host native; a cell seen by the debugger.</p>
+</section>
+<section id="RMYEG49AZF" data-kind="section">
+<h2>Benchmark</h2>
+<p><code>vm/tests/benchmarks/capture_ref_bench.cpp</code>, target <code>rill_vm_capture_bench</code> (excluded from default builds).</p>
+<p>Method:</p>
+<ul>
+<li>Each variant is one interpreted bytecode loop: the round trip, then <code>I32_ADD</code>, <code>I32_LT</code>, <code>BR_TRUE</code> for the counter.
+10,000,000 iterations per run for access, 2,000,000 for allocation.</li>
+<li>Variants run interleaved, 7 runs each; the table gives median, minimum and maximum ns per iteration.
+Every run's result is checked.</li>
+<li>Native: GCC 13.4, <code>linux-gcc</code> preset, Release, <code>-O3 -DNDEBUG -ffp-contract=off -fno-fast-math</code>, no LTO.
+WASM: Emscripten 3.1.56, <code>-O3 -DNDEBUG -fwasm-exceptions</code>, run under Node 24.22.3.</li>
+<li>AMD Ryzen AI 9 HX 470, pinned with <code>taskset -c 5</code>. The machine was shared (load average 4 to 8 during the runs).</li>
+<li>A second native process run gave medians within 5% of the first on every row, with the same ordering.
+Raw output: <code>capture-study/logs/captureref-bench-native.txt</code>, <code>-native-2.txt</code>, <code>-wasm.txt</code>.</li>
+</ul>
+<section id="1XX6CNAHKE" data-kind="section">
+<h3>Native (ns per iteration)</h3>
+<table>
+<thead>
+<tr><th>Round trip</th><th>Variant</th><th align="right">Median</th><th align="right">Min</th><th align="right">Max</th></tr>
+</thead>
+<tbody>
+<tr><td>32-bit load, add, store</td><td>(d) register</td><td align="right">64.10</td><td align="right">63.20</td><td align="right">65.09</td></tr>
+<tr><td></td><td>(d') <code>LD_LOCAL</code> / <code>ST_LOCAL</code></td><td align="right">88.89</td><td align="right">87.25</td><td align="right">89.25</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD</code> / <code>ST_FIELD</code>, one-field class</td><td align="right">103.91</td><td align="right">102.24</td><td align="right">106.74</td></tr>
+<tr><td></td><td>(b) <code>LD_FIELD_WIDE</code> / <code>ST_FIELD_WIDE</code></td><td align="right">105.22</td><td align="right">104.57</td><td align="right">108.34</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">92.65</td><td align="right">92.03</td><td align="right">96.24</td></tr>
+<tr><td>64-bit load, add, store</td><td>(d) register</td><td align="right">63.78</td><td align="right">63.50</td><td align="right">70.01</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD64</code> / <code>ST_FIELD64</code></td><td align="right">105.20</td><td align="right">104.64</td><td align="right">109.66</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">93.18</td><td align="right">92.57</td><td align="right">120.48</td></tr>
+<tr><td>Reference load, store</td><td>(d) register <code>MOV</code>, <code>MOV</code></td><td align="right">72.06</td><td align="right">67.55</td><td align="right">80.34</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD</code> / <code>ST_FIELD</code>, reference field</td><td align="right">92.58</td><td align="right">89.74</td><td align="right">97.62</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">89.16</td><td align="right">83.59</td><td align="right">98.82</td></tr>
+<tr><td>Allocate and initialise</td><td>loop only</td><td align="right">46.45</td><td align="right">46.30</td><td align="right">46.78</td></tr>
+<tr><td></td><td>(A) <code>CONST_TID</code>, <code>NEW_OBJ_TID</code>, <code>ST_FIELD</code></td><td align="right">151.81</td><td align="right">150.86</td><td align="right">153.32</td></tr>
+<tr><td></td><td>(A') <code>NEW_OBJ</code>, <code>ST_FIELD</code></td><td align="right">138.08</td><td align="right">137.28</td><td align="right">139.47</td></tr>
+<tr><td></td><td>(B) <code>CAPREF_NEW</code>, 32-bit</td><td align="right">119.99</td><td align="right">119.67</td><td align="right">121.01</td></tr>
+<tr><td></td><td>(A) <code>NEW_OBJ</code>, <code>ST_FIELD64</code></td><td align="right">138.13</td><td align="right">137.88</td><td align="right">138.61</td></tr>
+<tr><td></td><td>(B) <code>CAPREF_NEW</code>, 64-bit</td><td align="right">119.88</td><td align="right">119.60</td><td align="right">120.40</td></tr>
+</tbody>
+</table>
+</section>
+<section id="2C3EXT15ZA" data-kind="section">
+<h3>WebAssembly (ns per iteration)</h3>
+<table>
+<thead>
+<tr><th>Round trip</th><th>Variant</th><th align="right">Median</th><th align="right">Min</th><th align="right">Max</th></tr>
+</thead>
+<tbody>
+<tr><td>32-bit load, add, store</td><td>(d) register</td><td align="right">119.48</td><td align="right">117.87</td><td align="right">133.99</td></tr>
+<tr><td></td><td>(d') <code>LD_LOCAL</code> / <code>ST_LOCAL</code></td><td align="right">159.21</td><td align="right">158.03</td><td align="right">175.66</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD</code> / <code>ST_FIELD</code>, one-field class</td><td align="right">198.06</td><td align="right">193.77</td><td align="right">202.48</td></tr>
+<tr><td></td><td>(b) <code>LD_FIELD_WIDE</code> / <code>ST_FIELD_WIDE</code></td><td align="right">199.64</td><td align="right">192.71</td><td align="right">206.01</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">177.74</td><td align="right">171.89</td><td align="right">183.26</td></tr>
+<tr><td>64-bit load, add, store</td><td>(d) register</td><td align="right">124.75</td><td align="right">121.01</td><td align="right">142.41</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD64</code> / <code>ST_FIELD64</code></td><td align="right">205.72</td><td align="right">199.10</td><td align="right">225.15</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">186.36</td><td align="right">176.98</td><td align="right">205.35</td></tr>
+<tr><td>Reference load, store</td><td>(d) register <code>MOV</code>, <code>MOV</code></td><td align="right">128.94</td><td align="right">123.56</td><td align="right">138.78</td></tr>
+<tr><td></td><td>(a) <code>LD_FIELD</code> / <code>ST_FIELD</code>, reference field</td><td align="right">175.87</td><td align="right">165.28</td><td align="right">191.02</td></tr>
+<tr><td></td><td>(c) <code>CAPREF_LD</code> / <code>CAPREF_ST</code></td><td align="right">157.17</td><td align="right">155.32</td><td align="right">173.58</td></tr>
+<tr><td>Allocate and initialise</td><td>loop only</td><td align="right">92.80</td><td align="right">86.73</td><td align="right">95.08</td></tr>
+<tr><td></td><td>(A) <code>CONST_TID</code>, <code>NEW_OBJ_TID</code>, <code>ST_FIELD</code></td><td align="right">249.58</td><td align="right">240.13</td><td align="right">259.75</td></tr>
+<tr><td></td><td>(A') <code>NEW_OBJ</code>, <code>ST_FIELD</code></td><td align="right">211.06</td><td align="right">206.99</td><td align="right">227.00</td></tr>
+<tr><td></td><td>(B) <code>CAPREF_NEW</code>, 32-bit</td><td align="right">179.96</td><td align="right">169.95</td><td align="right">237.18</td></tr>
+<tr><td></td><td>(A) <code>NEW_OBJ</code>, <code>ST_FIELD64</code></td><td align="right">211.02</td><td align="right">206.60</td><td align="right">220.01</td></tr>
+<tr><td></td><td>(B) <code>CAPREF_NEW</code>, 64-bit</td><td align="right">180.78</td><td align="right">173.06</td><td align="right">186.60</td></tr>
+</tbody>
+</table>
+</section>
+<section id="BG8YD68ZW4" data-kind="section">
+<h3>Reading</h3>
+<ul>
+<li>Scalar round trips: the CaptureRef ranges do not overlap the field ranges for the 32-bit case, native or WASM.
+Median gap about 11 ns native (10.8%) and 20 ns WASM (10.3%).
+Over the register floor, a field pair adds about 40 ns native and a CaptureRef pair about 29 ns.</li>
+<li>The 64-bit rows show the same gap in the medians; the CaptureRef row has one outlier run each (120 ns native, 205 ns WASM) that overlaps the field range.</li>
+<li>Reference round trips: the ranges overlap natively.
+The median gap is 3 to 6 ns across the two native runs and 19 ns in WASM.
+Treat native as no clear difference.</li>
+<li>Wide fields cost about the same as plain fields.</li>
+<li>Allocation: the ranges are tight and separate.
+Most of the gap is instruction count (one against two or three), not the allocation itself.</li>
+<li>An interpreted instruction costs roughly 16 to 21 ns native and 30 to 40 ns in WASM whatever it does (the three-instruction empty loop is 46 ns and 93 ns).
+A CaptureRef round trip is only 4 ns more than <code>LD_LOCAL</code>/<code>ST_LOCAL</code> natively.
+Dispatch is the dominant cost for both mechanisms.</li>
+<li>The benchmark flatters mechanism A slightly: its synthetic module has no <code>runtimeClasses</code> metadata, so <code>ST_FIELD</code>'s linear search for the field's exact type has nothing to scan.
+A compiled module would pay that search on every <code>ST_FIELD</code>.</li>
+<li>This measures the interpreter on one machine under shared load.
+It does not measure a whole TypeScript program.</li>
+</ul>
+</section>
+</section>
+<section id="FT5AE5HAEF" data-kind="section">
+<h2>Does a CaptureRef give a guarantee a one-field class object does not?</h2>
+<p>Given the verifier model (a fixed kind per register, no flow typing, no exact types):</p>
+<p><strong>Statically, little.</strong>
+In this prototype the cell register is declared <code>Object</code>, the same kind as any class instance, so the verifier cannot tell a cell handle from an object handle.
+What it does add:</p>
+<ul>
+<li>The value register's kind must agree with the kind immediate.
+<code>LD_FIELD</code> and <code>ST_FIELD</code> have no register-kind check at all in the verifier (bounds only); <code>LD_FIELD64</code>/<code>ST_FIELD64</code> check only i64/f64.</li>
+<li>A capability, address, token or type id can never be moved into or out of a cell.</li>
+</ul>
+<p>A dedicated register kind for cells would let the verifier separate cell registers from object registers inside a frame, but values arriving through fields, arguments and arrays would still be unchecked, so it would not become a proof.</p>
+<p><strong>At run time, yes:</strong></p>
+<ul>
+<li>A <code>CAPREF_LD</code>/<code>CAPREF_ST</code> only ever touches a cell of exactly the stated kind.
+With A, <code>LD_FIELD r, obj, 0</code> on an object of a different class with at least one field succeeds and reads the wrong thing; only layout bounds are checked.</li>
+<li>A cell cannot be read at the wrong width, and scalar bits can never be traced as a reference or the reverse, because the kind is fixed at allocation and is not taken from module-supplied class metadata.</li>
+<li>A cell is opaque to <code>LD_FIELD</code>/<code>ST_FIELD</code> (they trap).</li>
+<li>The platform can recognise a cell.
+That is what lets isolate transfer refuse one instead of silently snapshotting a shared binding, and would let a debugger show a captured variable as a variable.</li>
+</ul>
+<p><strong>What A has and B lacks:</strong> an exact field type.
+A's class field carries a type witness that promotion and the write barrier use (typed promotion, aggregate boxes, scalar bits in generic slots).
+A <code>Ref</code> cell's referent is untyped, so promotion falls back to the dynamic copy and the barrier treats every value as a reference.</p>
+</section>
+<section id="RZF2V8RZG8" data-kind="section">
+<h2>Tables and switches touched</h2>
+<p>VM, changed:</p>
+<table>
+<thead>
+<tr><th>Place</th><th>File</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enum class Op</code>, <code>opCount()</code>, <code>kOpInfo</code></td><td><code>vm_opcodes.h</code></td></tr>
+<tr><td><code>Dispatcher::knows</code>, <code>Dispatcher::execute</code> (the two switches), include</td><td><code>vm_interpreter.cpp</code></td></tr>
+<tr><td>Three handlers (new header)</td><td><code>opcodes/capture_ops.h</code></td></tr>
+<tr><td>Verifier opcode switch</td><td><code>verifier.cpp</code></td></tr>
+<tr><td>Built-in type ids, <code>CaptureRefKind</code></td><td><code>module_image.h</code></td></tr>
+<tr><td><code>markObject</code></td><td><code>memory/gc_heap.cpp</code></td></tr>
+<tr><td><code>promoteObjectReferences</code></td><td><code>memory/promotion.cpp</code></td></tr>
+<tr><td><code>objectReferenceMask</code></td><td><code>isolate/bootstrap_transfer.cpp</code></td></tr>
+<tr><td>Test builder helpers</td><td><code>tests/support/bytecode_builder.{h,cpp}</code></td></tr>
+<tr><td>Test and benchmark targets</td><td><code>CMakeLists.txt</code></td></tr>
+</tbody>
+</table>
+<p>VM, checked and not needing a change: <code>vm_decode.h</code> (existing layout), <code>vm_disasm.cpp</code> (table driven), the loader's per-opcode checks in <code>module_format.cpp</code> and <code>module_image.cpp</code> (branches, calls, constants only).</p>
+<p>A production version would additionally need:</p>
+<ul>
+<li><strong>VM</strong>
+<ul>
+<li>a runtime type kind and descriptor for a cell-typed field, and <code>validateReferenceType</code> in <code>promotion.cpp</code>;</li>
+<li>possibly a register value kind (<code>VmValueType</code>, <code>valueTypeName</code>, <code>isRefValueType</code>, <code>markFrameRoots</code>);</li>
+<li>encode and decode cases in <code>bootstrap_transfer.cpp</code> if cells are to cross isolates, or a specified refusal;</li>
+<li>the host native value classification in <code>natives/natives.cpp</code> (<code>exactType</code>, <code>unionMember</code> and neighbours);</li>
+<li>the host ABI and debugger readers (<code>src/host_abi/caldril_host.cpp</code>, <code>src/tools/host/debug_session.cpp</code>);</li>
+<li><code>vm/HARDENING.md</code>.</li>
+</ul>
+</li>
+<li><strong>C# compiler</strong> (none changed, none built)
+<ul>
+<li><code>Caldril.Rmod.Assembler/Bytecode/OpCode.cs</code> (ordinals 127 to 129);</li>
+<li><code>Caldril.Rmod.Assembler/RmodV6Catalog.cs</code> (descriptor rows);</li>
+<li><code>Caldril.Rmod.Assembler/Bytecode/BytecodeAssembler.cs</code> (emit methods);</li>
+<li><code>Caldril.Rmod.Assembler/Modules/BytecodeVerifier.cs</code> (operand kind rules);</li>
+<li><code>Caldril.Compiler.Emit/BodyEmitter.cs</code>, and <code>RegisterPlan.cs</code> if cells get a register kind;</li>
+<li><code>Caldril.Compiler.Mir</code>: <code>Model/MirModel.cs</code>, <code>Lowering/MirCompiler.cs</code>, <code>Lowering/ConstructionAndRuntimeLowerer.cs</code>, <code>Verification/MirVerifier.cs</code>, <code>Formatting/MirFormatter.cs</code>;</li>
+<li><code>Caldril.Compiler.Semantics/Hir/CaptureAnalyzer.cs</code> (which captures are assigned);</li>
+<li><code>Modules/RmodV6FunctionSchema.cs</code> / <code>RmodV6WireEnums.cs</code> if a value kind or type kind is added to RMOD.</li>
+</ul>
+</li>
+<li><strong>C# tests</strong>
+<ul>
+<li><code>Caldril.Rmod.FragmentTests/OpcodeCatalogParityTests.cs</code> parses <code>kOpInfo</code> from <code>vm_opcodes.h</code> and will fail against this branch (130 rows against 127).
+Not run.</li>
+<li><code>Caldril.Rmod.FragmentTests/RmodV6CatalogTests.cs</code> pins 127 on lines 26 and 27.</li>
+</ul>
+</li>
+<li><strong>Specs</strong> (at least, from a search for the neighbouring opcodes)
+<ul>
+<li><code>spec/60-contracts-and-host-profiles/03-opcode-contract.html</code> ("127 instructions", the ordinal table);</li>
+<li><code>spec/60-contracts-and-host-profiles/02-rmod.html</code>;</li>
+<li><code>spec/50-virtual-machine/</code> (README, traps, and the GC, store, promotion and isolate chapters);</li>
+<li><code>spec/40-compiler/</code>.</li>
+</ul>
+</li>
+</ul>
+<p>The MIR and emitter file list comes from searching for the existing field and object instructions; I did not read those files in depth.</p>
+</section>
+<section id="DDV1C5V127" data-kind="section">
+<h2><code>git diff --stat 0b5fa33 HEAD</code></h2>
+<table>
+<thead>
+<tr><th>File</th><th align="right">Added</th><th align="right">Removed</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vm/CMakeLists.txt</code></td><td align="right">25</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/isolate/bootstrap_transfer.cpp</code></td><td align="right">5</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/gc_heap.cpp</code></td><td align="right">6</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/memory/promotion.cpp</code></td><td align="right">9</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/module_image.h</code></td><td align="right">29</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/opcodes/capture_ops.h</code></td><td align="right">139</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/verifier.cpp</code></td><td align="right">34</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/vm_interpreter.cpp</code></td><td align="right">7</td><td align="right">0</td></tr>
+<tr><td><code>vm/src/runtime/vm/vm_opcodes.h</code></td><td align="right">10</td><td align="right">1</td></tr>
+<tr><td><code>vm/tests/benchmarks/README.md</code></td><td align="right">15</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/benchmarks/capture_ref_bench.cpp</code></td><td align="right">240</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/native/isolate_tests.cpp</code></td><td align="right">15</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/native/promotion_tests.cpp</code></td><td align="right">35</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/native/vm_disasm_tests.cpp</code></td><td align="right">13</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/native/vm_gc_tests.cpp</code></td><td align="right">84</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/native/vm_verifier_tests.cpp</code></td><td align="right">76</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/portable/capture_ref_tests.cpp</code></td><td align="right">299</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/support/bytecode_builder.cpp</code></td><td align="right">12</td><td align="right">0</td></tr>
+<tr><td><code>vm/tests/support/bytecode_builder.h</code></td><td align="right">7</td><td align="right">0</td></tr>
+<tr><td><strong>19 files</strong></td><td align="right"><strong>1060</strong></td><td align="right"><strong>1</strong></td></tr>
+</tbody>
+</table>
+<p>VM source is 239 added lines in 8 files; the rest is tests, the benchmark and build wiring.</p>
+</section>
+<section id="KKH1WF8HT4" data-kind="section">
+<h2>Surprises</h2>
+<ul>
+<li><strong>Dispatch dominates.</strong>
+At 16 to 21 ns per interpreted instruction natively, the choice between the two mechanisms moves a shared-variable access by about 10%.
+Removing an instruction (as <code>CAPREF_NEW</code> does for allocation) matters more than making one cheaper.</li>
+<li><strong>Promotion splits a shared binding, in both mechanisms.</strong>
+Promoting a closure copies its cells to the root store; the declaring frame keeps the originals.
+This is a semantic question for TypeScript closures that escape a store, independent of A or B.</li>
+<li><strong>Store rules reach captured variables, in both mechanisms.</strong>
+A cell lives in the store current at the declaration.
+Assigning an object from a deeper store to a captured variable traps <code>CrossStoreRef</code>, where the same assignment to an uncaptured local would be legal.</li>
+<li><strong>No C++ test pins the opcode count.</strong>
+The hand-maintained pins are all on the C# side and in the spec.</li>
+<li><strong>In-memory test modules run unverified.</strong>
+<code>exec(module, ...)</code> on a module built in a test does not run the verifier (the file loader does), so the handlers' own checks are what the negative execution tests exercise.</li>
+<li><strong>The loader needed nothing.</strong>
+No RMOD section, class table entry or type id is needed per captured variable, where A, as described, needs a class in the module's type table for each cell type.</li>
+</ul>
+</section>
+</article>

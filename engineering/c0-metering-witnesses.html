@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>C0 witnesses before metered primitives</title>
+<article id="9FGF50BSSS" data-kind="log">
+<h1>C0 witnesses before metered primitives</h1>
+<p>Captured against <code>50b93603</code>.
+The sources are in <code>components/caldril-vm/tests/portable/proofs</code>.
+The native VM was built in this checkout.
+The WebAssembly artifact was copied from the matching main checkout.
+Four existing metering parity tests passed with Node and Emscripten 3.1.56.</p>
+<table>
+<thead>
+<tr><th>Witness</th><th>Observation with operand billing</th></tr>
+</thead>
+<tbody>
+<tr><td><code>metering_shapes.caldril</code></td><td>105,177 units, 52,645 dispatch trace rows. Output: <code>65536 14 2093781102 999 31 30 300</code>. Limits of 1,000, 4,200 and 52,588 stop at 1,245, 4,365 and 52,588 units. The search finds a match at byte 14 but pays for the full remaining span and needle.</td></tr>
+<tr><td>Same source, heap limited to 32,768 bytes</td><td>2,293 units. Heap refusal at <code>main pc=0x0050</code> before allocating the concatenation.</td></tr>
+<tr><td><code>metering_frame_copies.caldril</code></td><td>354 units, 176 dispatch trace rows, output <code>42</code>. Limit 160 stops at 186. The second aggregate return pays for 32 copied bytes and 24 reuse probes.</td></tr>
+<tr><td><code>metering_owed_delivery.caldril</code></td><td>838 units. One limit stops at an owed receive, whose poll adds 258 units.</td></tr>
+<tr><td><code>metering_initializer_frame.ts</code>, enlarged initializer frame</td><td>Adding 1 MiB of local memory adds 65,536 units. A browser run with that budget and total reports exhaustion after two steps and one poll.</td></tr>
+</tbody>
+</table>
+<p>Native trace SHA-256 digests, including the final exit record:</p>
+<ul>
+<li><code>metering_shapes</code>: <code>a0b0c190cd027ba26ed553ad4ffe38721e13d4bb9e88a8afc3e731ed5588ac86</code></li>
+<li><code>metering_frame_copies</code>: <code>5083f8d8cbe6ddca74f79da4d0931df5e840d299ee20b791f7a18c77060a68dc</code></li>
+</ul>
+<p>The scripted clock witness in <code>machine_drive_tests.cpp</code> separates dispatch and delivery.
+A first step of five units spends one, the next spends nine creating the empty request array, and the rest of the request spends seven until it parks.
+An idle drive spends zero.
+Its successful poll spends 17 and the last six guest instructions spend six.</p>
+<section id="CHF0H7KSR4" data-kind="section">
+<h2>Work-based billing</h2>
+<table>
+<thead>
+<tr><th>Witness</th><th align="right">Before</th><th align="right">Work-based</th></tr>
+</thead>
+<tbody>
+<tr><td>Strings, graph work and mail delivery (<code>metering_shapes</code>)</td><td align="right">105,177</td><td align="right">116,790</td></tr>
+<tr><td>Same program, heap refusal at <code>main pc=0x0050</code></td><td align="right">2,293</td><td align="right">2,283</td></tr>
+<tr><td>Fiber frames and aggregate returns (<code>metering_frame_copies</code>)</td><td align="right">354</td><td align="right">669</td></tr>
+<tr><td>Parked mailbox delivery (<code>metering_owed_delivery</code>)</td><td align="right">838</td><td align="right">1,099</td></tr>
+<tr><td>Seven deferred isolates exchanging mailbox gates</td><td align="right">6,275</td><td align="right">7,932</td></tr>
+<tr><td>Clock response, in the poll that completes it</td><td align="right">17</td><td align="right">21</td></tr>
+<tr><td>1 MiB native string, including dispatch</td><td align="right">65,545</td><td align="right">65,546</td></tr>
+<tr><td>Same native string refused by the single-allocation limit</td><td align="right">1</td><td align="right">2</td></tr>
+<tr><td>Successful three-element native string array</td><td align="right">37</td><td align="right">42</td></tr>
+<tr><td>Malformed UTF-8 split across two native string elements</td><td align="right">26</td><td align="right">4</td></tr>
+<tr><td>Native batch length table ending early</td><td align="right">18</td><td align="right">4</td></tr>
+<tr><td>Native batch staging faults at four successive allocation sites</td><td align="right">37 each</td><td align="right">2, 8, 8, 9</td></tr>
+<tr><td>Native callback exception after builder allocation or validation failure</td><td align="right">18 each</td><td align="right">2, 4</td></tr>
+<tr><td>Native string-array result followed by an opportunistic-GC allocation fault</td><td align="right">16,905</td><td align="right">19,466</td></tr>
+</tbody>
+</table>
+<p>The shape and aggregate traces still contain 52,645 and 176 dispatch rows.
+The parked mailbox trace moves from 47 to 46 dispatches when its continuation stops redispatching the original opcode.
+The shape witness prints the same bytes.
+Limits of 1,000, 4,200 and 52,588 now stop at 1,219, 4,339 and 52,588.
+The aggregate witness prints <code>42</code> and limit 160 stops at 187.
+In the mailbox witness, limit 577 stops at 1,086 after a poll adds 509 units for selecting, allocating, filling and copying the message.
+With the enlarged initializer, the extra local memory still adds 65,536 units.
+The browser reaches its stop in one step and one poll.
+The refused native string and the collection-fault witness retain their ordinary traps after crossing the one-unit slice.</p>
+<table>
+<thead>
+<tr><th>Category</th><th>Source of guest-visible count changes</th></tr>
+</thead>
+<tbody>
+<tr><td>Dispatch and suspension</td><td>One unit buys admission while credit remains. A partly spent slice can now cross in the instruction itself. A completion emits no second dispatch and uses the meter of the step or poll that delivers it. Exhaustion appears when execution would next dispatch.</td></tr>
+<tr><td>Frame and aggregate work</td><td>Callee registers and locals count at eight bytes per cell alongside local memory. Copies of aggregate arguments, aggregate return staging and delivery, reference-offset scans and transient buffer probes charge where performed. Host entry and first initializer setup are outside C0. Subsequent initializer frames are execution work.</td></tr>
+<tr><td>Heap slots, packed arrays and growth</td><td>The logical 1-, 4- or 8-byte element widths determine fills and copies. A separate staging or destination fill has its own tally. Append charges a backing prefix only on deterministic logical growth and charges its filled and copied suffix. Heap allocations, boxes and result carriers charge as they publish. A refused allocation pays the work that preceded it.</td></tr>
+<tr><td>Text and parsing</td><td>Comparisons and two-way search use actual probes. Floating-point parsing charges the full input. Integer parsing charges its consumed prefix and the test of a trailing byte. Lazy validation charges the first classification and later text queries charge their own walks. Native creating validation covers the logical ingress copy and preserves its facts. Numeric formatting retains the two-unit surcharge.</td></tr>
+<tr><td>Graphs and stores</td><td>Record fields, promotion staging and heap copies, relocation edges, retags, address resolution and relocating write barriers charge the visits or transfers they make. Promotion bills the four-byte staging chunks and the packed destination. Store ancestry and type lookups can stop early.</td></tr>
+<tr><td>Native builders</td><td>Allocation, array fills, string validation, result-graph visits, map growth and invocation ancestry contribute to the call. The invalid batch and allocation-fault fixtures retain their actual prefixes. The native callback's computation is host work.</td></tr>
+<tr><td>Isolate bootstrap, ports and services</td><td>The spawning instruction pays for manifest inspection, encoding, decoding, allocation and entry/first-initializer storage. Child bytecode on a deferred context is charged to its own share. Mailbox and service delivery charge result work when ready. The readiness check alone carries no debit whether a waiter parked or completed synchronously.</td></tr>
+<tr><td>Waiters, unwind and collection</td><td>Explicit waiter and wait-cycle traversal, handler and frame visits, and explicit collection root and graph walks contribute work. The sweep charge uses capped allocation and store-creation counts, so the host's collection threshold cannot change the count. Opportunistic GC is outside C0.</td></tr>
+<tr><td>Preparation and total accounting</td><td>A fitting saved initializer prefix debits its measured units once. A smaller first share runs the original prefix. Physical snapshot copying is setup. Total counts saturate and include any overshoot and owed completions.</td></tr>
+</tbody>
+</table>
+<section id="A8XTHEEBT1" data-kind="section">
+<h3>Differential execution</h3>
+<p>Two frozen C2 native cases were replayed using their recorded RMODs in each compiler world.
+In both B and L, the iterator case <code>Driver.IterationExecutionTests.ForeachWalksAnIteratorOnce</code> moved from 217 to 286 units and <code>Driver.TupleDestructuringTests.DestructuringBindsEachElementAfterOneEvaluation</code> moved from 502 to 519.
+All eight VM executions preserved stdout and the exit outcome.
+A fresh targeted <code>bn-ln</code> comparison also found both cases equal, with zero faults.
+Its global manifest guard found 20 missing cases in the available recording and three pre-existing native proof files absent from the manifest.</p>
+</section>
+</section>
+</article>

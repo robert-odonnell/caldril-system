@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Traps and unwinding</title>
+<article id="VM-TRAPS" data-kind="specification">
+<h1>Traps and unwinding</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Traps and unwinding</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.5</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies how the Caldril VM names, raises, and resolves runtime faults: the single closed set of catalogue trap identities (<code>TrapCode</code>), beside which modules may declare their own error codes (VM-TRAP-014); the two structurally distinct raise paths — uncatchable hard traps, raised by the VM itself or by a frontend through <code>@trap_raise</code>, versus catchable throws; how a function's try/catch/finally tables are searched and matched while unwinding a fiber's call stack; and the terminal shape of a trap or fault that escapes the whole stack.
+It also states, at the mechanism level only, how isolate-cancellation injection and fiber-level trap outcomes ride the same search machinery; the isolate-level meaning of a cancellation or a joined fiber's fault is owned by VM-ISOLATES, not here.</p>
+<p>Input is a running fiber's call stack together with a pending fault — an opcode-validation failure, an arithmetic hard fault, a throw/rethrow, an <code>assert()</code> failure, or an isolate-cancellation request.
+Output is either a resumed frame at a matched handler, or a terminal <code>VmExecResult</code> (trapped, faulted, or cancelled) that the scheduler and host propagate onward.</p>
+<section id="C7JAHX5R1G" data-kind="section">
+<h2>Model</h2>
+<p>Two raise paths feed two different resolutions; only one of them ever consults a function's handler tables.</p>
+<pre><code data-lang="mermaid">flowchart TD
+  A[Fault occurs during an instruction] --&gt;|decode failure, missing dispatch entry, or invalid frame| B1[interpreter dispatch loop returns a trap result directly]
+  A --&gt;|per-operand validation or @trap_raise, inside a handler| B2["OpcodeHandler::trap() throws TrapException, caught by the same dispatch loop"]
+  B1 --&gt; D["FiberStop::Trapped — uncatchable, no handler search"]
+  B2 --&gt; D
+
+A --&gt;|THROW / RETHROW_HANDLER / END_FINALLY exceptional resume / assert| E[VmException stored as fiber's pending exception]
+  E --&gt; F["unwindFrom(): search try/handler tables innermost-first"]
+  F --&gt;|Catch matches| G[resume execution at the catch handler]
+  F --&gt;|only a Finally is present| H[run the finally, continue searching outward]
+  F --&gt;|stack exhausted| I["trap at original throw site — FiberStop::Faulted"]
+
+  J[Isolate cancellation requested] --&gt; K["synthetic VmException, kind = IsolateCancellation"]
+  K --&gt; F
+  F --&gt;|only Finally can observe it, reaches bottom of stack| L["VmExecResult.cancelled = true — FiberStop::Cancelled"]</code></pre>
+</section>
+<section id="V2Q69WE9QP" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-TRAP-001" data-kind="rule">
+<h3>VM-TRAP-001 — One closed trap taxonomy</h3>
+<ol>
+<li id="VM-TRAP-001(1)" data-kind="clause">
+<p>Every fault the VM can produce is named by a single closed <code>TrapCode</code> enumeration (<code>None</code> plus 30 concrete faults, e.g. <code>InvalidReg</code>, <code>NullDeref</code>, <code>TypeMismatch</code>, <code>DivByZero</code>, <code>IntegerOverflow</code>, <code>AssertFail</code>, <code>CrossStoreRef</code>), followed by <code>ProgramCode</code> (31, clause 8), then <code>FloatingPointEnvironment</code> (32, clause 9), and the catalogue ends with <code>ProviderNotFound</code> (33, clause 10).</p>
+</li>
+<li id="VM-TRAP-001(2)" data-kind="clause">
+<p>The authority codes <code>InvalidCapability</code>, <code>CapabilityWidening</code>, <code>GrantMissing</code>, <code>BudgetExhausted</code>, and <code>PeerTerminated</code> (22..26) name capability faults (<code>VM-PORTS</code>, <code>VM-CAPABILITIES</code>, <code>CONTRACT-WORLD-SERVICES</code>): <code>GrantMissing</code> for absent world-service or spawn authority, and <code>PeerTerminated</code> for a world service that vanished or dropped a request.</p>
+</li>
+<li id="VM-TRAP-001(3)" data-kind="clause">
+<p><code>ServiceFailed</code> (27) is raised by library wrappers whose signatures cannot report a failed world-service request.</p>
+</li>
+<li id="VM-TRAP-001(4)" data-kind="clause">
+<p><code>ServiceContractMismatch</code> (28) is raised by <code>@service_bind</code> when a client binds a service whose host registered a different contract, or an older version of the client's own (<code>CONTRACT-SERVICE-004</code>).</p>
+</li>
+<li id="VM-TRAP-001(5)" data-kind="clause">
+<p>Every subsystem that raises a trap — opcode validation, arithmetic, the throw/rethrow path, and the <code>assert()</code> intrinsic — draws its code from this one enumeration; no subsystem raises an ad hoc or unnamed fault.</p>
+</li>
+<li id="VM-TRAP-001(6)" data-kind="clause">
+<p><code>NativeFailed</code> (29) is raised by <code>CALL_NATIVE</code> when the host's implementation of a native reports a failure (<code>VM-NATIVE-003</code>).</p>
+</li>
+<li id="VM-TRAP-001(7)" data-kind="clause">
+<p><code>InvalidStore</code> (30) and <code>CrossStoreRef</code> keep their numbers and are no longer raised, since an isolate has one store.</p>
+</li>
+<li id="VM-TRAP-001(8)" data-kind="clause">
+<p><code>ProgramCode</code> (31) is the name a program-defined error code (VM-TRAP-014) has wherever only a catalogue code fits: <code>VmExecResult.code</code>, <code>IsolateExit.code</code>, a catch's <code>r1</code> and the Host ABI's <code>trap_code</code>.
+Its display name always accompanies it.
+It never appears in bytecode (VM-TRAP-016), and the VM never raises it.</p>
+</li>
+<li id="VM-TRAP-001(9)" data-kind="clause">
+<p><code>FloatingPointEnvironment</code> (32) is raised when an isolate would start or resume in a native execution context whose floating-point controls are not the canonical ones, or when a native method or factory returns or unwinds with them changed (<code>VM-EXEC-018(1)</code>, <code>CONTRACT-NATIVES-004(9)</code>).
+Like <code>ProgramCode</code> it lies beyond the codes a program may throw or catch: it never appears in bytecode, and no catch selector names it.</p>
+</li>
+<li id="VM-TRAP-001(10)" data-kind="clause">
+<p><code>ProviderNotFound</code> (33) is a runtime-only trap that <code>@provider_not_found</code> raises for a verified exact-key miss (<code>INTRINSIC-008(2)</code>).
+Its message contains the requested key's module, digest and type and the provision token's declaring module and scoped name.
+Bytecode <code>THROW</code>, catch selectors and <code>@trap_raise</code> cannot name it.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-002" data-kind="rule">
+<h3>VM-TRAP-002 — Hard traps bypass handler search</h3>
+<ol>
+<li id="VM-TRAP-002(1)" data-kind="clause">
+<p>Decode failures, missing opcode handlers, invalid function frames, and execution past the end of a function's code must terminate the fiber step with a hard trap.</p>
+</li>
+<li id="VM-TRAP-002(2)" data-kind="clause">
+<p>Operand-validation failures, including invalid registers, locals, branches, handles, call arguments, or intrinsic references, must also raise hard traps.
+No arithmetic instruction traps (<code>VM-EXEC-019(4)</code>): <code>DivByZero</code> and <code>IntegerOverflow</code> are raised only through <code>@trap_raise</code>.</p>
+</li>
+<li id="VM-TRAP-002(3)" data-kind="clause">
+<p>A hard trap must bypass all catch and finally handlers.</p>
+</li>
+<li id="VM-TRAP-002(4)" data-kind="clause">
+<p>No catch may intercept it and no <code>finally</code> runs because of it.</p>
+</li>
+<li id="VM-TRAP-002(5)" data-kind="clause">
+<p>Scheduler-level consequences are specified by VM-TRAP-011.</p>
+</li>
+<li id="VM-TRAP-002(6)" data-kind="clause">
+<p>A hard trap may also be raised by <code>@trap_raise</code> (VM-TRAP-013), with a catalogue code and message the program chooses; it is a hard trap in every respect above.
+A frontend lowers the bug checks it inserts to it: a bug traps and bad input throws, so a program cannot catch a bug and carry on.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-003" data-kind="rule">
+<h3>VM-TRAP-003 — Only explicit throws are catchable</h3>
+<ol>
+<li id="VM-TRAP-003(1)" data-kind="clause">
+<p><code>THROW</code>, lexical rethrow (<code>RETHROW_HANDLER</code>), the exceptional resumption branch of <code>END_FINALLY</code>, the <code>assert()</code> intrinsic, the <code>AssertFail</code> of a join cycle, the <code>InvalidArray</code> of <code>@render_value</code> for text it cannot represent, and the delivery of a joined fault (<code>VM-FIBER-005(4)</code>) are the only ways to raise an exception eligible for interception by a <code>catch</code> or <code>finally</code>.</p>
+</li>
+<li id="VM-TRAP-003(2)" data-kind="clause">
+<p>Each builds or reuses a <code>VmException</code>, stores it as the fiber's pending exception, and calls the same handler-search entry point; isolate-cancellation injection is the only other caller of that same search.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-004" data-kind="rule">
+<h3>VM-TRAP-004 — Protected regions search innermost-first</h3>
+<ol>
+<li id="VM-TRAP-004(1)" data-kind="clause">
+<p>A function's exception protection is two parallel tables: <code>VmTryRegion</code> half-open PC ranges, each indexing a slice of <code>VmHandler</code> (<code>Catch</code> or <code>Finally</code>) entries.</p>
+</li>
+<li id="VM-TRAP-004(2)" data-kind="clause">
+<p>For a given PC, matching regions are ranked innermost first — narrower start PC wins, ties broken by narrower end PC, remaining ties broken by ascending table order — so a region's position in the module is semantically load-bearing whenever two regions describe an otherwise-identical range.</p>
+</li>
+<li id="VM-TRAP-004(3)" data-kind="clause">
+<p>Regions that share an identical range and the same handler slice describe one logical protected region.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Nesting orders unequal protected ranges, but equal ranges have no innermost winner.
+Table order gives producers and consumers the same deterministic answer and lets the emitter express priority.</p>
+</section>
+<section id="VM-TRAP-005" data-kind="rule">
+<h3>VM-TRAP-005 — Catch match, finally fallback, continue outward</h3>
+<ol>
+<li id="VM-TRAP-005(1)" data-kind="clause">
+<p>Within a matched region, a <code>Catch</code> handler intercepts only when it is catchable and it names the propagating code's identity exactly: the same catalogue code, or the same program-defined code, resolved once at load (VM-TRAP-014, VM-LOAD-017(4)); the first such match in table order wins.</p>
+</li>
+<li id="VM-TRAP-005(2)" data-kind="clause">
+<p>If no <code>Catch</code> in the region matches, an unmatched <code>Finally</code> present in that region's slice still runs; if neither matches, the search continues outward through the remaining regions and then caller frames until a <code>Catch</code> matches, a <code>Finally</code> intercepts, or the stack is exhausted.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-006" data-kind="rule">
+<h3>VM-TRAP-006 — Finally nesting is strict LIFO; a match truncates the stack</h3>
+<ol>
+<li id="VM-TRAP-006(1)" data-kind="clause">
+<p>Entering a <code>finally</code> while one is already active on the same frame suspends the current unwind state and exception before installing the new one, restoring one level at a time as each finally leaves or is abandoned — nested finally-during-finally is strictly LIFO.</p>
+</li>
+<li id="VM-TRAP-006(2)" data-kind="clause">
+<p>When the search resolves a match in an outer frame, intervening call frames are discarded, and a finally still active on the matched frame but scoped entirely inside the newly matched region is abandoned rather than executed.</p>
+</li>
+<li id="VM-TRAP-006(3)" data-kind="clause">
+<p>A finally that is itself in the middle of unwinding is skipped so it cannot re-catch the same propagating exception a second time.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-007" data-kind="rule">
+<h3>VM-TRAP-007 — Caller catch context survives nested calls; targeted rethrow is per-handler</h3>
+<ol>
+<li id="VM-TRAP-007(1)" data-kind="clause">
+<p>A caller's own catch/finally state is unaffected by a callee whose own exception was thrown and fully caught inside that callee; a <code>RETHROW_HANDLER</code> in the caller re-raises the caller's previously caught exception undisturbed by the nested call.</p>
+</li>
+<li id="VM-TRAP-007(2)" data-kind="clause">
+<p><code>RETHROW_HANDLER</code> instead re-raises whichever exception one specifically named catch handler most recently caught, tracked per handler PC, so it can propagate the original exception outward even after a lexically nested catch on the same trap code intervened.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-008" data-kind="rule">
+<h3>VM-TRAP-008 — An unhandled exception reports the original raise site</h3>
+<ol>
+<li id="VM-TRAP-008(1)" data-kind="clause">
+<p>An exception that reaches the bottom of the stack unhandled traps using the original throw site's module, function, PC, and span — not the frame where the search exhausted the stack.</p>
+</li>
+<li id="VM-TRAP-008(2)" data-kind="clause">
+<p>The message is "assert failed" for <code>AssertFail</code> and a generic unhandled-exception message for every other code.</p>
+</li>
+<li id="VM-TRAP-008(3)" data-kind="clause">
+<p>The resulting <code>VmExecResult</code> carries that span plus an ordered stack trace from the innermost frame outward, which <code>formatTrap()</code> renders as a trap-code line, a message, and per-frame stack lines.</p>
+</li>
+<li id="VM-TRAP-008(4)" data-kind="clause">
+<p>The report's first frame is the raise site, recorded with the raising frame's identity: the frames of the stack where the search ended follow it, the raising frame included once, whichever frame ran a rethrow.
+After a callee's throw is caught and rethrown by a caller, the report starts at the callee's throw.</p>
+</li>
+<li id="VM-TRAP-008(5)" data-kind="clause">
+<p>A program-defined code reports as <code>ProgramCode</code> with its display name (VM-TRAP-014(3)), and the trap-code line names the display name: <code>trap &lt;display name&gt;: &lt;message&gt;</code>.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-009" data-kind="rule">
+<h3>VM-TRAP-009 — Handler tables are verified structurally at load time</h3>
+<p>The verifier must reject a module at load time if any handler PC falls outside its function's code, if two <code>Catch</code> handlers share the same handler PC, if a try region has <code>startPc &gt;= endPc</code> or an <code>endPc</code> beyond the code size, if a region's handler slice exceeds the function's handler table, or if a <code>RETHROW_HANDLER</code> branch target does not land exactly on a registered <code>Catch</code> handler.
+A handler's code is a code operand (VM-TRAP-016).</p>
+</section>
+<section id="VM-TRAP-010" data-kind="rule">
+<h3>VM-TRAP-010 — Isolate cancellation shares the search but only finally can see it</h3>
+<ol>
+<li id="VM-TRAP-010(1)" data-kind="clause">
+<p>Isolate cancellation is injected as a synthetic <code>VmException</code> with kind <code>IsolateCancellation</code>, routed through the same handler search used for throws, but it is never catchable by a <code>Catch</code> handler — only <code>Finally</code> handlers can observe it.</p>
+</li>
+<li id="VM-TRAP-010(2)" data-kind="clause">
+<p>Injection is deferred while a finally is already active on the fiber or another exception is already pending, and is (re-)checked only at instruction boundaries.</p>
+</li>
+<li id="VM-TRAP-010(3)" data-kind="clause">
+<p>Reaching the top of the stack with a cancellation still pending yields cancellation completion, not a trap.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-011" data-kind="rule">
+<h3>VM-TRAP-011 — A trapped fiber always ends the run; a faulted fiber is scoped unless it is the entry fiber</h3>
+<ol>
+<li id="VM-TRAP-011(1)" data-kind="clause">
+<p>A non-entry fiber whose exception escapes unhandled (<code>FiberStop::Faulted</code>) is marked faulted and reports the fault to its join-waiters without ending the isolate's other running fibers; <code>@fiber_await</code> rethrows its original exception in the joiner (<code>VM-FIBER-005</code>), and a fault no join delivers becomes the run's terminal outcome once the scheduler quiesces (<code>VM-FIBER-011</code>).
+A faulted entry fiber (fiber 0 of that scheduler run) instead ends the whole run at once, with that result becoming the run's terminal outcome.</p>
+</li>
+<li id="VM-TRAP-011(2)" data-kind="clause">
+<p>A fiber that hits an uncatchable hard trap (<code>FiberStop::Trapped</code>) always ends the whole scheduler run and becomes its terminal outcome, whether or not it is the entry fiber — hard traps are never scoped to a single fiber.</p>
+</li>
+<li id="VM-TRAP-011(3)" data-kind="clause">
+<p>A trap or fault that arrives while that same fiber's own cancellation cleanup is already in progress is captured as a cancellation failure instead of applying either rule, and that capture takes precedence over completing the cancellation once the scheduler becomes quiescent.</p>
+</li>
+<li id="VM-TRAP-011(4)" data-kind="clause">For a typed task the unobserved report retains its original position and frames after the worker retires.
+AWAIT delivers through the joiner's handler search at the await site.
+A hard trap still ends the run under clause 2.</li>
+</ol>
+</section>
+<section id="VM-TRAP-012" data-kind="rule">
+<h3>VM-TRAP-012 — A thrown trap may carry a message and a payload</h3>
+<ol>
+<li id="VM-TRAP-012(1)" data-kind="clause">
+<p>A thrown trap carries its code and, optionally, one message, a string, and one payload, a heap reference.
+It carries no other value a program can read; the VM may also attach the trapped child isolate that caused it (<code>VM-ISO-006(4)</code>), which only the trap record shows (<code>CONTRACT-HOST-015(4)</code>).</p>
+</li>
+<li id="VM-TRAP-012(2)" data-kind="clause">
+<p><code>@trap_set_message</code> (intrinsic 138) and <code>@trap_set_payload</code> (intrinsic 168, the <code>Object</code> method <code>attach_trap_payload</code>) attach a message and a payload to the next <code>THROW</code> their fiber runs; that <code>THROW</code> takes both, and the child isolate a four-cell outcome attached (<code>VM-ISO-006(4)</code>).
+Every other raise path — <code>assert()</code>, the VM's synthesized <code>AssertFail</code> for a join cycle or a failed module constant, isolate cancellation, a fault delivered by <code>@fiber_await</code>, and every hard trap — discards all three, so none is ever attached to a later or unrelated throw; <code>@trap_raise</code> alone takes the pending message as its reason (<code>VM-TRAP-013(1)</code>) and discards the others.
+Null clears a pending payload.
+The verifier requires <code>@trap_set_payload</code>'s operand register to hold a reference, so a scalar is never taken for a handle.</p>
+</li>
+<li id="VM-TRAP-012(3)" data-kind="clause">
+<p>In a catch handler, <code>@trap_message</code> is the message of the trap the handler caught, or null when it carried none, and <code>@trap_payload</code> (intrinsic 169) is its payload, or null when it carried none; outside a catch both are null, and neither traps.
+A rethrow (<code>RETHROW_HANDLER</code>, <code>END_FINALLY</code>'s exceptional resume, or <code>@fiber_await</code> delivering a fault) keeps the message, the payload and the attached child isolate with the code.</p>
+</li>
+<li id="VM-TRAP-012(4)" data-kind="clause">
+<p>An unhandled trap that carries a message reports the message as its reason, where one without reports the reason its code implies.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-013" data-kind="rule">
+<h3>VM-TRAP-013 — <code>@trap_raise</code> raises a hard trap</h3>
+<ol>
+<li id="VM-TRAP-013(1)" data-kind="clause">
+<p><code>@trap_raise(code)</code> (intrinsic 164) raises a hard trap with <code>code</code>, any catalogue code other than <code>None</code>; the reason it reports is the message <code>@trap_set_message</code> left pending on its fiber (VM-TRAP-012(2)), which it consumes, or <code>trap raised without a message</code> when none is pending.</p>
+</li>
+<li id="VM-TRAP-013(2)" data-kind="clause">
+<p>No catch, even one naming its code, intercepts it, and no finally runs because of it (VM-TRAP-002(3), (4)); from any fiber it ends the whole run (VM-TRAP-011(2)).
+It gives a program no new power: an unhandled <code>THROW</code> already ends a run with any catalogue code and its own message (VM-TRAP-008, VM-TRAP-012(4)).</p>
+</li>
+<li id="VM-TRAP-013(3)" data-kind="clause">
+<p>A code that is <code>None</code>, negative, or beyond the last catalogue code (<code>ProgramCode</code> included) traps <code>InvalidIntrinsic</code>.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-014" data-kind="rule">
+<h3>VM-TRAP-014 — Modules may declare error codes</h3>
+<ol>
+<li id="VM-TRAP-014(1)" data-kind="clause">
+<p>A module declares its own error codes in <code>ERROR_CODES</code> (<code>RMOD-ERRORS-001</code>); each is identified by its defining module's identity, a namespace path and a name, so codes of two modules never match, whatever they are called.
+At a catch of one, <code>r1</code> receives <code>ProgramCode</code> (31) and <code>r0</code> receives 0: a program never observes a code's runtime id.</p>
+</li>
+<li id="VM-TRAP-014(2)" data-kind="clause">
+<p>A <code>Catch</code> handler naming a program code intercepts only a throw of that identity (VM-TRAP-005(1)), and no handler intercepts every program code, so one language's catch never intercepts another library's errors; a <code>Finally</code> runs for a program code as for every throw.
+The VM raises no program code itself, and no program code is ever a hard trap.</p>
+</li>
+<li id="VM-TRAP-014(3)" data-kind="clause">
+<p>A program code's display name is its defining module's identity, namespace path and name, joined by <code>.</code>; wherever only a catalogue code fits (<code>VmExecResult</code>, <code>IsolateExit</code>, the Host ABI's exit record) it reports as <code>ProgramCode</code> with that name.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-015" data-kind="rule">
+<h3>VM-TRAP-015 — A code's payload contract is checked at every THROW</h3>
+<ol>
+<li id="VM-TRAP-015(1)" data-kind="clause">
+<p>A code that names a payload type, a closed class, is thrown only with a non-null payload that is an instance of that class or of a class derived from it; a code without one, every catalogue code included, is thrown only without a payload.
+A violation is a hard <code>TypeMismatch</code> trap at the <code>THROW</code>, before anything is thrown, so every catch of a code can rely on its payload's type.</p>
+</li>
+<li id="VM-TRAP-015(2)" data-kind="clause">
+<p><code>@trap_set_payload</code> attaches the value itself, handle and aliases unchanged.
+A stale handle traps <code>InvalidHandle</code> and attaches nothing.
+A payload is never copied, and is legal in every catch, on every fiber.</p>
+</li>
+</ol>
+</section>
+<section id="VM-TRAP-016" data-kind="rule">
+<h3>VM-TRAP-016 — Code operands name a catalogue code or an ERROR_CODES entry</h3>
+<ol>
+<li id="VM-TRAP-016(1)" data-kind="clause"><code>THROW</code>'s <code>u16</code> immediate and a <code>Catch</code> handler's code are code operands: <code>1..30</code> name a catalogue code and <code>0x8000 + i</code> names entry <code>i</code> of the module's <code>ERROR_CODES</code> (<code>RMOD-ERRORS-001</code>).
+Everything else — 0, 31, <code>32..0x7FFF</code>, and an entry beyond the table — is refused at load: a handler's by the module reader, <code>THROW</code>'s by the verifier.
+A stamped template instance resolves its operands through its template's module.
+<code>THROW</code> resolves its operand in O(1) through the module's linked code table (VM-LOAD-017).</li>
+</ol>
+</section>
+</section>
+<section id="PZVS18ZEKT" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="94DKWACPWC" data-kind="table-row"><td>VM-TRAP-001(1)</td><td><code>vm_debug_tests::the closed trap taxonomy preserves every published name and authority ordinal</code></td><td>structural</td></tr>
+<tr id="MFZF4R1WDP" data-kind="table-row"><td>VM-TRAP-001(2)</td><td><code>vm_debug_tests::the closed trap taxonomy preserves every published name and authority ordinal</code></td><td>structural</td></tr>
+<tr id="Z2EC0NBSK7" data-kind="table-row"><td>VM-TRAP-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GZJ5BFKHA7" data-kind="table-row"><td>VM-TRAP-001(4)</td><td><code>vm_debug_tests::the closed trap taxonomy preserves every published name and authority ordinal</code></td><td>structural</td></tr>
+<tr id="RPAEW264PE" data-kind="table-row"><td>VM-TRAP-001(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AF68MB754A" data-kind="table-row"><td>VM-TRAP-001(6)</td><td><code>native_interface_tests::natives: a failing native traps NativeFailed with its message</code></td><td>structural</td></tr>
+<tr id="JQVX2ET2CX" data-kind="table-row"><td>VM-TRAP-001(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="4SK6JTAV51" data-kind="table-row"><td>VM-TRAP-001(8)</td><td><code>ErrorCodeCatalogueTests.RillThrowsAndCatchesEveryCatalogueCode</code>, <code>TrapCodeParityTests.TheVmAndAssemblerTrapCatalogsAreEqual</code></td><td>structural</td></tr>
+<tr id="Y1RZNDVZ7A" data-kind="table-row"><td>VM-TRAP-001(9)</td><td><code>native_interface_tests::natives: non-default floating-point controls refuse a drive or trap a native</code></td><td>structural</td></tr>
+<tr id="E1MQF2SM7K" data-kind="table-row"><td>VM-TRAP-001(10)</td><td><code>TrapCodeParityTests.TheVmAndAssemblerTrapCatalogsAreEqual</code>, <code>vm_exec_tests::provider_not_found raises ProviderNotFound only for a verified exact-key miss</code></td><td>structural and executable</td></tr>
+<tr id="E4ZPMSYR78" data-kind="table-row"><td>VM-TRAP-002</td><td><code>ForeignFaultCleanupTests.AHardTrapRunsNoCleanup</code>, <code>NativeObjectTests.AHostsRefusalEndsTheRunWithItsMessage</code></td><td>unattributed</td></tr>
+<tr id="419NBZWA8X" data-kind="table-row"><td>VM-TRAP-002(1)</td><td><code>scheduler_tests::interpreter rejects corrupted frame identity and code position before dispatch</code></td><td>structural</td></tr>
+<tr id="E597NMP8Y1" data-kind="table-row"><td>VM-TRAP-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="RNFBABZM1W" data-kind="table-row"><td>VM-TRAP-002(3)</td><td><code>ExceptionTests.ATrapIsNeitherCaughtNorCleanedUpAfter</code>, <code>ThrownObjectTests.ACatchStillNeverCatchesATrap</code></td><td>structural and executable</td></tr>
+<tr id="AT6E8DPX2Z" data-kind="table-row"><td>VM-TRAP-002(4)</td><td><code>ExceptionTests.ATrapIsNeitherCaughtNorCleanedUpAfter</code></td><td>structural</td></tr>
+<tr id="HEYZK406JS" data-kind="table-row"><td>VM-TRAP-002(5)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code></td><td>structural</td></tr>
+<tr id="KQ35RPPF4P" data-kind="table-row"><td>VM-TRAP-002(6)</td><td><code>HardTrapTests.ARillCatchOfTheTrapsCodeDoesNotCatchIt</code>, <code>HardTrapTests.ARillFinallyDoesNotRunForIt</code>, <code>trap_raise_tests::trap_raise is caught by no handler, even one naming its code</code>, <code>trap_raise_tests::trap_raise runs no finally</code>, <code>TrapRaiseTests.TrapRaiseIsCaughtByNoRillCatchAndRunsNoFinally</code></td><td>structural</td></tr>
+<tr id="CAVZHBQAQ5" data-kind="table-row"><td>VM-TRAP-003(1)</td><td><code>ExceptionTests.AnErrorThrownInATryIsCaughtByItsCatch</code>, <code>vm_exec_tests::vm_exec rethrows a caught exception through a finally handler</code></td><td>structural</td></tr>
+<tr id="GPE7HTHYVP" data-kind="table-row"><td>VM-TRAP-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PWP7C5YGPF" data-kind="table-row"><td>VM-TRAP-004(1)</td><td><code>vm_exec_tests::exception protected ranges include their start and exclude their end</code></td><td>structural</td></tr>
+<tr id="A9BDNXHG8W" data-kind="table-row"><td>VM-TRAP-004(2)</td><td><code>ExceptionTests.AFinallyIsProtectedOnlyByTheTriesAroundItsStatement</code>, <code>vm_exec_tests::vm_exec continues from a nonmatching inner catch to an outer catch</code>, <code>vm_exec_tests::vm_exec unwinds equal-range handlers in stable inner-to-outer order</code></td><td>structural</td></tr>
+<tr id="9D2YTCNQQK" data-kind="table-row"><td>VM-TRAP-004(3)</td><td><code>vm_exec_tests::duplicate protected ranges share one finally and exceptional resumption does not reenter it</code></td><td>structural</td></tr>
+<tr id="6Y1H80E5K1" data-kind="table-row"><td>VM-TRAP-005(1)</td><td><code>error_code_tests::a program code is caught only by its exact handler, and not by AssertFail</code>, <code>error_code_tests::two modules each declaring Error get distinct codes, and an import names the exporter's</code>, <code>ErrorCodeTests.ThePinnedVmCatchesAProgramCodeByIdentityAndReportsItsName</code>, <code>ExceptionTests.ARillAssertFailureIsNotCaught</code>, <code>vm_exec_tests::vm_exec continues from a nonmatching inner catch to an outer catch</code></td><td>structural and executable</td></tr>
+<tr id="1WR6TKSWZV" data-kind="table-row"><td>VM-TRAP-005(2)</td><td><code>AllocationTests.AHandlerAssumesNothingThatItsRethrowKnows</code>, <code>AllocationTests.ALiteralIsWrittenToItsWindowInAFunctionWithAHandlerAndForAnIntrinsic</code>, <code>AllocationTests.CatchSeesTheValueBeforeAThrowingAssignment</code>, <code>ExceptionTests.AnErrorCrossesCallsAndRunsTheFinallyOfEachFrameItLeaves</code>, <code>vm_exec_tests::vm_exec continues from a nonmatching inner catch to an outer catch</code>, <code>vm_exec_tests::vm_exec rethrows a caught exception through a finally handler</code>, <code>vm_exec_tests::vm_exec unwinds equal-range handlers in stable inner-to-outer order</code></td><td>structural</td></tr>
+<tr id="TMVPGP8RPN" data-kind="table-row"><td>VM-TRAP-006(1)</td><td><code>ExceptionTests.BreakContinueAndReturnRunEveryFinallyTheyLeave</code>, <code>ExceptionTests.FinallyRunsAfterTheTryOrCatchAndBeforeTheErrorMovesOn</code>, <code>scheduler_tests::nested finally state restores exceptions and resume positions in LIFO order</code></td><td>structural</td></tr>
+<tr id="WEYF21NE42" data-kind="table-row"><td>VM-TRAP-006(2)</td><td><code>AllocationTests.CatchSeesTheValueBeforeAThrowingAssignment</code>, <code>ExceptionTests.AnErrorCrossesCallsAndRunsTheFinallyOfEachFrameItLeaves</code>, <code>ExceptionTests.BreakContinueAndReturnRunEveryFinallyTheyLeave</code>, <code>ExceptionTests.FinallyRunsAfterTheTryOrCatchAndBeforeTheErrorMovesOn</code>, <code>scheduler_tests::outer catch selection discards intervening frames and abandons an exited active finally</code></td><td>structural and executable</td></tr>
+<tr id="9RAAZ2NXR1" data-kind="table-row"><td>VM-TRAP-006(3)</td><td><code>vm_exec_tests::duplicate protected ranges share one finally and exceptional resumption does not reenter it</code></td><td>structural</td></tr>
+<tr id="5S2PW5H45B" data-kind="table-row"><td>VM-TRAP-007(1)</td><td><code>vm_exec_tests::vm_exec keeps a caller catch context across a nested caught call</code></td><td>structural</td></tr>
+<tr id="YCFF6678XE" data-kind="table-row"><td>VM-TRAP-007(2)</td><td><code>AllocationTests.AHandlerAssumesNothingThatItsRethrowKnows</code>, <code>ErrorObjectTests.ACaughtErrorIsTheThrownObject</code>, <code>ExceptionTests.AFinallyIsProtectedOnlyByTheTriesAroundItsStatement</code>, <code>ExceptionTests.ARethrowKeepsTheErrorItsCatchCaughtAfterANestedCatch</code>, <code>vm_exec_tests::vm_exec targeted rethrow preserves an outer catch across a nested catch</code></td><td>structural and executable</td></tr>
+<tr id="W2QG0DBM32" data-kind="table-row"><td>VM-TRAP-008</td><td><code>fiber_start_tests::a turn-taking await of a faulted fiber rethrows after its turn</code></td><td>unattributed</td></tr>
+<tr id="ZGEC073ZZQ" data-kind="table-row"><td>VM-TRAP-008(1)</td><td><code>ExceptionTests.AnUncaughtErrorRunsTheFinallyThenEndsTheRunWithItsMessage</code>, <code>RmodV6ExecutionTests.ATrapIsClassifiedFromTheVmTrapDiagnostic</code>, <code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural and executable</td></tr>
+<tr id="MVAQTHM6MA" data-kind="table-row"><td>VM-TRAP-008(2)</td><td><code>RmodV6ExecutionTests.ATrapIsClassifiedFromTheVmTrapDiagnostic</code>, <code>vm_exec_tests::invalid intrinsic windows and register operands report named runtime traps</code></td><td>structural and executable</td></tr>
+<tr id="4GFEYG5S6K" data-kind="table-row"><td>VM-TRAP-008(3)</td><td><code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural</td></tr>
+<tr id="AJZS5RFP0F" data-kind="table-row"><td>VM-TRAP-008(4)</td><td><code>error_code_tests::the report of a cross-frame rethrow starts at the raise site</code></td><td>structural</td></tr>
+<tr id="AE1650RHSM" data-kind="table-row"><td>VM-TRAP-008(5)</td><td><code>error_code_format_tests::an unhandled program code from the wire reports its display name</code>, <code>ErrorObjectTests.AnUncaughtErrorReportsTheRuntimeLibraryCode</code>, <code>ThrownObjectTests.AnUncaughtObjectReportsItsClass</code></td><td>structural and executable</td></tr>
+<tr id="FQB8XP4QA5" data-kind="table-row"><td>VM-TRAP-009</td><td><code>vm_verifier_tests::VM verifier rejects a targeted rethrow that does not name a catch handler</code></td><td>structural</td></tr>
+<tr id="4SSSWFMJNJ" data-kind="table-row"><td>VM-TRAP-010(1)</td><td><code>ForeignFaultCleanupTests.IsolateCancellationRunsCleanup</code>, <code>scheduler_tests::shutdown inside an active finally waits for cleanup and bypasses catch handlers</code></td><td>structural</td></tr>
+<tr id="1TAVWFKF2B" data-kind="table-row"><td>VM-TRAP-010(2)</td><td><code>scheduler_tests::shutdown inside an active finally waits for cleanup and bypasses catch handlers</code></td><td>structural</td></tr>
+<tr id="RF039E0YY0" data-kind="table-row"><td>VM-TRAP-010(3)</td><td><code>scheduler_tests::shutdown cancels a bounded busy loop without requiring a yield</code></td><td>structural</td></tr>
+<tr id="TV90XVQP85" data-kind="table-row"><td>VM-TRAP-011(1)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code>, <code>task_fault_tests::an entry fault and a hard trap still end the run at once</code>, <code>task_fault_tests::an unjoined faulted fiber fails the run with its code, message and report</code></td><td>structural</td></tr>
+<tr id="625W7VXPV5" data-kind="table-row"><td>VM-TRAP-011(2)</td><td><code>scheduler_tests::spawned fibers finish after entry return with faults scoped and hard traps terminal</code>, <code>task_fault_tests::an entry fault and a hard trap still end the run at once</code>, <code>trap_raise_tests::trap_raise in a spawned fiber ends the run, where a throw faults that fiber only</code></td><td>structural</td></tr>
+<tr id="37XZZWRV2Y" data-kind="table-row"><td>VM-TRAP-011(3)</td><td><code>HostAbiConformanceTests.ShutdownCleanupTrapOverridesCancellation</code>, <code>scheduler_tests::cancellation cleanup failure is retained until other runnable cleanup finishes</code></td><td>structural and executable</td></tr>
+<tr id="CR81DENEE6" data-kind="table-row"><td>VM-TRAP-012(1)</td><td><code>ExceptionTests.AnErrorThrownInATryIsCaughtByItsCatch</code></td><td>structural</td></tr>
+<tr id="VN8D8W2MXH" data-kind="table-row"><td>VM-TRAP-012(2)</td><td><code>error_code_tests::an assert discards a pending payload and message</code>, <code>error_code_tests::the verifier requires trap_set_payload's register to hold a reference</code></td><td>structural</td></tr>
+<tr id="TZCRG3YQZ9" data-kind="table-row"><td>VM-TRAP-012(3)</td><td><code>error_code_tests::payload identity survives RETHROW_HANDLER and a Finally resume</code>, <code>error_code_tests::trap_payload returns the thrown handle in a catch, and null outside one</code>, <code>ErrorObjectTests.ACaughtErrorIsTheThrownObject</code>, <code>ErrorObjectTests.AnErrorSubclassWithAFieldIsCaughtAsItself</code>, <code>ExceptionTests.AnErrorThrownInATryIsCaughtByItsCatch</code>, <code>ThrownObjectTests.ASignalObjectIsThrownCaughtAndNarrowed</code></td><td>structural and executable</td></tr>
+<tr id="4SDJ2NBFE3" data-kind="table-row"><td>VM-TRAP-012(4)</td><td><code>ExceptionTests.AnUncaughtErrorRunsTheFinallyThenEndsTheRunWithItsMessage</code>, <code>ExceptionTests.ATrapIsNeitherCaughtNorCleanedUpAfter</code>, <code>ThrownObjectTests.AnUncaughtObjectReportsItsClass</code></td><td>structural and executable</td></tr>
+<tr id="J8V4615A3E" data-kind="table-row"><td>VM-TRAP-013</td><td><code>CalledArrowTests.ACallBeforeTheDeclarationStillTraps</code></td><td>unattributed</td></tr>
+<tr id="3DQG8BSR3S" data-kind="table-row"><td>VM-TRAP-013(1)</td><td><code>HardTrapTests.ATrapLowersToTrapRaiseAndNeverToAThrowOfItsCode</code>, <code>trap_raise_tests::trap_raise raises every catalogue code other than None</code>, <code>trap_raise_tests::trap_raise reports the pending message as its reason</code>, <code>TrapRaiseTests.TrapRaiseIsCaughtByNoRillCatchAndRunsNoFinally</code></td><td>structural</td></tr>
+<tr id="CKMFGFH3GZ" data-kind="table-row"><td>VM-TRAP-013(2)</td><td><code>HardTrapTests.ARillCatchOfTheTrapsCodeDoesNotCatchIt</code>, <code>HardTrapTests.ARillFinallyDoesNotRunForIt</code>, <code>trap_raise_tests::trap_raise in a spawned fiber ends the run, where a throw faults that fiber only</code>, <code>trap_raise_tests::trap_raise is caught by no handler, even one naming its code</code>, <code>trap_raise_tests::trap_raise runs no finally</code>, <code>TrapRaiseTests.TrapRaiseIsCaughtByNoRillCatchAndRunsNoFinally</code></td><td>structural</td></tr>
+<tr id="C22RCF99C6" data-kind="table-row"><td>VM-TRAP-013(3)</td><td><code>trap_raise_tests::trap_raise of None or a code outside the catalogue traps InvalidIntrinsic</code>, <code>TrapRaiseTests.TrapRaiseOfACodeOutsideTheCatalogueTrapsInvalidIntrinsic</code></td><td>structural</td></tr>
+<tr id="870VZAABHM" data-kind="table-row"><td>VM-TRAP-014(1)</td><td><code>error_code_tests::a catch of a program code receives ProgramCode in r1 and nothing in r0</code></td><td>structural</td></tr>
+<tr id="0NYSNDXMQH" data-kind="table-row"><td>VM-TRAP-014(2)</td><td><code>error_code_format_tests::an unhandled program code from the wire reports its display name</code>, <code>error_code_isolate_tests::a child faulting with a program code makes the parent's join hard-trap with ProgramCode</code>, <code>error_code_tests::a program code is caught only by its exact handler, and not by AssertFail</code>, <code>ErrorCodeTests.NoCatalogueCatchCatchesADeclaredCode</code>, <code>ErrorCodeTests.ThePinnedVmCatchesAProgramCodeByIdentityAndReportsItsName</code>, <code>ExceptionTests.ARillAssertFailureIsNotCaught</code>, <code>ForeignFaultCleanupTests.FinallyAndUsingRunAndTheErrorPassesOn</code></td><td>structural and executable</td></tr>
+<tr id="TRTWXA9D1T" data-kind="table-row"><td>VM-TRAP-014(3)</td><td><code>error_code_tests::a code operand prints as its catalogue name or its display name</code>, <code>ErrorCodeTests.AnUncaughtCodeReportsItsDisplayName</code>, <code>ErrorObjectTests.AnUncaughtErrorReportsTheRuntimeLibraryCode</code>, <code>HostAbiConformanceTests.AProgramCodeReportsProgramCodeAndItsDisplayName</code></td><td>structural and executable</td></tr>
+<tr id="EM6CDWT9ZF" data-kind="table-row"><td>VM-TRAP-015(1)</td><td><code>error_code_tests::a payload that breaks its code's contract hard-traps TypeMismatch, uncaught</code>, <code>ErrorCodeTests.ANullPayloadIsAHardTrapAtTheThrow</code>, <code>ErrorObjectTests.AnErrorSubclassWithAFieldIsCaughtAsItself</code>, <code>ErrorObjectTests.TheLibrarysFailuresAreRangeErrorsAndTypeErrors</code>, <code>ThrownObjectTests.ASignalObjectIsThrownCaughtAndNarrowed</code></td><td>structural and executable</td></tr>
+<tr id="QCQGCZB3ZA" data-kind="table-row"><td>VM-TRAP-015(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3R41DF54GT" data-kind="table-row"><td>VM-TRAP-016</td><td><code>error_code_format_tests::handler code operands name a catalogue code or an existing entry</code>, <code>error_code_format_tests::THROW operands are verified when the module loads</code>, <code>error_code_tests::the verifier holds THROW to a catalogue code or an ERROR_CODES entry</code>, <code>ErrorCodeTests.CodeOperandsAreCatalogueCodesOrErrorCodeEntries</code>, <code>ErrorCodeTests.TheVerifierRefusesAThrowThatNamesNoCode</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

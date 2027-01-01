@@ -1,0 +1,21 @@
+// H4: nested tasks. The grandchild runs a callback that writes the grandparent's binding and one
+// that writes its parent's binding; each request goes to the task that owns the binding.
+using Std;
+async fn inner(outerLog: fn(string) -> void, midLog: fn(string) -> void) -> i32 {
+  outerLog("i1"); midLog("m1"); outerLog("i2"); midLog("m2");
+  return 0;
+}
+async fn middle(outerLog: fn(string) -> void) -> string {
+  let mine = capture<string>("mid:");
+  outerLog("m0");
+  await inner(outerLog, fn(t: string) -> void { mine.set(mine.get().concat(t)); });
+  return mine.get();
+}
+async fn run() -> i32 {
+  let s = capture<string>("top:");
+  let m = await middle(fn(t: string) -> void { s.set(s.get().concat(t)); });
+  Console.println(s.get());   // top:m0i1i2
+  Console.println(m);         // mid:m1m2
+  return 0;
+}
+fn main() -> i32 { return run().get(); }

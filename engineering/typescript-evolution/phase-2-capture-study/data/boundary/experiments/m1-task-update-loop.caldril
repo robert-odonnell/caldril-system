@@ -1,0 +1,45 @@
+// M1: the owner's five steps with existing pieces only, for a TASK (same isolate).
+//  1 copy-in      : the child gets the VALUE (x0), and makes its own local cell in its own store
+//  2 grant        : the parent creates a mailbox for the binding and hands the child a send-only capability
+//  3 child mutates: its local cell
+//  4 child sends  : a mailbox message [bindingId:i32][value:i32]
+//  5 parent applies: after the join, it drains the mailbox, validates (length, binding id) and stores
+//                   into the object it owns.
+using Std;
+class Cell { mut n: i32; }
+
+async fn child(x0: i32, bindingId: i32, update: Cap<Mailbox>) -> i32 {
+  let local = new Cell();          // child-store cell
+  local.n = x0;                    // copy-in
+  local.n = local.n + 10;          // x = 20
+  let msg = new array<u8>(8);
+  ServiceWire.putI32(msg, 0, bindingId);
+  ServiceWire.putI32(msg, 4, local.n);
+  if (!Port.send(update, msg)) { return 1; }
+  return 0;
+}
+
+fn main() -> i32 {
+  let x = new Cell();              // the parent's cell
+  x.n = 10;
+  let inbox = Port.create(4);      // receive/close stay with the parent
+  let update = Port.attenuate(inbox, Rights.send());   // the "update capability": send only
+  let t = child(x.n, 7, update);
+  @print_i32(x.n);                 // 10: nothing applied before the join
+  let rc = t.get();
+  @print_i32(x.n);                 // 10: joined, message queued but not applied yet
+  let mut applied = 0;
+  while (true) {
+    let m = Port.tryReceive(inbox);
+    if (m == null) { break; }
+    let bytes = m!;
+    if (bytes.length() == 8 && ServiceWire.i32At(bytes, 0) == 7) {   // validate
+      x.n = ServiceWire.i32At(bytes, 4);                              // apply
+      applied = applied + 1;
+    }
+  }
+  Port.close(inbox);               // revoke: later sends return false
+  @print_i32(x.n);                 // 20
+  @print_i32(applied + rc);        // 1
+  return 0;
+}

@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Runtime layouts</title>
+<article id="VM-LAYOUTS" data-kind="specification">
+<h1>Runtime layouts</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Runtime layouts</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies the in-memory shape of every value the VM allocates on its garbage-collected heap: the reference-handle encoding that names a heap slot, the physical payload each of the three heaps stores per slot, the typeId- or byte-addressed layout tables the loader projects from a verified program (class field layout, struct byte layout, class dispatch tables, and the three built-in sentinel shapes), and the invariants field access, boxing, array mutation, interface dispatch, and closure invocation enforce against those layouts.</p>
+<p>Input is a loaded, verified program's structural type and function tables; the wire encoding of those tables on disk is CONTRACT-RMOD's <code>CLASSES</code>, <code>CLOSURES</code>, <code>VTABLES</code>, and <code>ITABLES</code> sections, not this chapter's concern.
+Output is the fixed layout the VM consults, unchanged, on every allocation, field read or write, box or cast, dispatch, and array or string operation for the life of that program.
+This chapter does not own Result's own ok/err protocol (its heap shape only), nor the compiler's static type representation that produces the structural facts the loader reads.</p>
+<section id="75GFVXEHX9" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    H["handle: tag (2 bits) + index (20 bits) + generation (9 bits)"] --&gt;|Obj| OH["object heap slot: typeId, fields[]"]
+    H --&gt;|Str| SH["string heap slot: raw bytes"]
+    H --&gt;|Arr| AH["array heap slot: elemTypeId, elemIsRef, packed elements"]
+    OH --&gt;|typeId| LT["program layout tables"]
+    LT --&gt; VCL["VmClassLayout: headerSlots, fieldIsRef[]"]
+    LT --&gt; RVL["RuntimeValueLayout: size, alignment, referenceOffsets[]"]
+    LT --&gt; SENT["sentinel layouts: Box, IfaceBox, Result"]
+    LT --&gt; CV["ClassVtables: vtable, itableOffsets, itableMethods"]</code></pre>
+<p>A handle names one allocation of a slot.
+What that slot <em>means</em> — how many fields it has, which of them are references, whether it is really a struct box or an interface value — is never carried by the handle itself; it is always resolved a second time, through the object's <code>typeId</code>, against tables the loader built once when the program was linked.</p>
+</section>
+<section id="4DA0MMMP57" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-LAYOUT-001" data-kind="rule">
+<h3>VM-LAYOUT-001 — reference handle encoding</h3>
+<ol>
+<li id="VM-LAYOUT-001(1)" data-kind="clause">
+<p>A reference handle is a 32-bit signed integer whose low 2 bits select a <code>RefTag</code> (object, string, or array heap) and whose bits 21..2 are that heap's slot index and bits 30..22 are its allocation generation (bit 31 is zero); <code>0</code> (undefined) and <code>4</code> (null) are the absent references and name no slot.</p>
+</li>
+<li id="VM-LAYOUT-001(2)" data-kind="clause">
+<p>Decoding rejects an absent reference as <code>NullDeref</code>, and rejects a negative value, a tag mismatch, or a decoded index of <code>0</code> with a caller-supplied trap code.</p>
+</li>
+<li id="VM-LAYOUT-001(3)" data-kind="clause">
+<p>Every resolution checks that the encoded generation equals the slot's current generation as well as allocation liveness; a mismatch fails with <code>InvalidHandle</code>.
+Marking also checks the generation, so a stale root cannot retain a replacement allocation.
+This applies to ordinary objects, boxed structs, built-in boxes and host-object cells alike.
+The no-wrap bounds and exhaustion behavior are specified by VM-VAL-003(4).</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-002" data-kind="rule">
+<h3>VM-LAYOUT-002 — three heaps and slot reuse</h3>
+<ol>
+<li id="VM-LAYOUT-002(1)" data-kind="clause">
+<p>Strings, arrays, and objects (class instances, weak tables, bigints, byte buffers and byte views) live in three independent flat heaps.</p>
+</li>
+<li id="VM-LAYOUT-002(2)" data-kind="clause">
+<p>Slot index 0 of every heap is a permanent placeholder that is never allocated to, reserved for the null handle.</p>
+</li>
+<li id="VM-LAYOUT-002(3)" data-kind="clause">
+<p>A slot freed by sweep is cleared and its generation advances before it is pushed onto that heap's free list; the next allocation of the same kind reuses the most recently freed eligible index (LIFO), stamping the advanced generation, before the heap vector grows.
+A slot freed at generation 511 retires.
+A full collection may reset it to generation 0 and return it to the free list only after proving no handle of any generation to that slot remains; host-held opaque handles and debugger handles pin it (VM-VAL-003(4), VM-GC-007(3)).</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-003" data-kind="rule">
+<h3>VM-LAYOUT-003 — heap slot payloads</h3>
+<ol>
+<li id="VM-LAYOUT-003(1)" data-kind="clause">
+<p>A string slot's only observable payload is a raw byte buffer.
+Length intrinsics report the byte count.
+Guest operations that construct strings from bytes copy them verbatim (INTRINSIC-STRING-008(2)).
+Host ABI builders validate UTF-8 before placing host-supplied bytes in a string slot (CONTRACT-NATIVES-004(4), CONTRACT-NATIVES-008(2)).
+The slot may cache text shape from the creating validation pass or from the first code-point query (INTRINSIC-STRING-014(3)).
+The slot discards the old facts when it receives new bytes.</p>
+</li>
+<li id="VM-LAYOUT-003(2)" data-kind="clause">
+<p>An array slot stores an <code>elemTypeId</code>, an <code>elemIsRef</code> flag fixed at allocation, and its elements packed as little-endian bytes at an element width fixed at allocation: 1 byte for a <code>u8</code> element type and 8 bytes for an <code>i64</code> or <code>f64</code> element type, when the array is not flagged as holding references, and 4 bytes for every other element type.</p>
+</li>
+<li id="VM-LAYOUT-003(3)" data-kind="clause">
+<p>A 1-byte element reads as its value zero-extended and a write keeps the value's low byte; an 8-byte element reads and writes a whole cell.</p>
+</li>
+<li id="VM-LAYOUT-003(4)" data-kind="clause">
+<p><code>elemIsRef</code> alone is the array's entire per-instance reference map.</p>
+</li>
+<li id="VM-LAYOUT-003(5)" data-kind="clause">
+<p>An object slot of a class instance stores only a <code>typeId</code> and a flat vector of 32-bit field slots, in which an <code>i64</code> or <code>f64</code> field spans two consecutive slots, low half first, both scalar, and a field typed by a template parameter spans two consecutive slots whose low slot is a reference slot and whose high slot is scalar (<code>VM-GEN-008</code>); it carries no per-instance record of which fields are references, that is resolved externally by <code>typeId</code> in a program-wide layout table.
+An object slot may instead hold a byte buffer or a byte view (<code>INTRINSIC-013</code>), which has no fields bytecode can reach.</p>
+</li>
+<li id="VM-LAYOUT-003(6)" data-kind="clause">
+<p>The typed array get and set instructions check the array handle and index before accessing an element.
+An f64 index must be finite, integral and in the range 0 through 2³¹−1.
+Either sign of zero indexes the first element.
+An invalid index or an index at or beyond the array length traps with <code>InvalidArray</code>.
+A typed length returns the array's element count as f64.
+Stores enforce the same element class and write check as the array intrinsic (VM-VER-014(7)).</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-004" data-kind="rule">
+<h3>VM-LAYOUT-004 — class field layout and field access</h3>
+<ol>
+<li id="VM-LAYOUT-004(1)" data-kind="clause">
+<p>Every loaded class has a layout keyed by <code>typeId</code> giving a fixed header-slot count, a field count, and a per-field reference flag; header-slot count plus field count is the exact allocated size, and a class's field region always begins after that header.</p>
+</li>
+<li id="VM-LAYOUT-004(2)" data-kind="clause">
+<p>A derived class must declare the same header-slot count as its base, or the module fails to load.</p>
+</li>
+<li id="VM-LAYOUT-004(3)" data-kind="clause">
+<p>Reading or writing a declared field resolves the field index to a physical slot through this layout; writing additionally consults the field's reference flag, and its exact declared field type where the loader can determine one, to decide whether the write needs the reference check (<code>VM-GC-011(2)</code>).</p>
+</li>
+<li id="VM-LAYOUT-004(4)" data-kind="clause">
+<p>A stamped class derived from a stamped base (<code>VM-GEN-010</code>) has a layout and a runtime field table that begin with its base's — the base's fields at their exact instantiated types and offsets — followed by its own fields, so the exact type of an inherited field is found wherever the class's own would be.</p>
+</li>
+<li id="VM-LAYOUT-004(5)" data-kind="clause">A closed class whose base is a closed, non-generic class with a layout, local or imported, has a layout that begins with its base's: the same reference and capability slots, and each of the base's fields at the same slot, width and recorded type.
+A field type that only one of the two records is a difference.
+Otherwise the load fails with "vm.load: class '&lt;class&gt;' of module '&lt;module&gt;' does not begin with the layout of its base class '&lt;base&gt;'".</li>
+<li id="VM-LAYOUT-004(6)" data-kind="clause">Modules that each record fields for one heap class record the same fields, their types included, whatever the load order; otherwise the load fails with "vm.load: heap layout fields mismatch for runtime type t#&lt;id&gt;".</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-005" data-kind="rule">
+<h3>VM-LAYOUT-005 — struct layout is byte-addressed</h3>
+<ol>
+<li id="VM-LAYOUT-005(1)" data-kind="clause">
+<p>Reference: A struct ('value') type's layout is described in bytes rather than slots: its total size, its alignment, and an ordered list of the byte offsets that hold references.</p>
+</li>
+<li id="VM-LAYOUT-005(2)" data-kind="clause">
+<p>The loader refuses a layout unless its size is nonzero, a multiple of 4 and at most 65,535 slots; its alignment is a nonzero power of two; it has no header; and its reference offsets are strictly increasing, 4-byte-aligned and within its size.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-006" data-kind="rule">
+<h3>VM-LAYOUT-006 — no struct value exists at run time</h3>
+<ol>
+<li id="VM-LAYOUT-006(1)" data-kind="clause">
+<p>Reference: No instruction makes a struct's box or opens one, and no frame holds a struct's bytes (<code>VM-VER-004(1)</code>), so a program holds no struct value.</p>
+</li>
+<li id="VM-LAYOUT-006(2)" data-kind="clause">
+<p>Reference: The VM still knows a struct's box by its exact type id and its layout (<code>VM-LAYOUT-005</code>) where it classifies, traces or copies an object.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-007" data-kind="rule">
+<h3>VM-LAYOUT-007 — built-in sentinel shapes</h3>
+<ol>
+<li id="VM-LAYOUT-007(1)" data-kind="clause">
+<p>Three built-in heap shapes — a boxed scalar (<code>Box</code>: type witness, payload, and the payload's high half, set for an <code>i64</code> or <code>f64</code>), an interface value (<code>IfaceBox</code>: target object handle plus itable index), and a result (<code>Result</code>: status flags, payload, error, payload type, and the payload's high half, set for an <code>i64</code> or <code>f64</code> payload so a result carries a whole cell) — reuse the class header-plus-field-count convention but live at reserved type ids outside the ordinary program type-id space.</p>
+</li>
+<li id="VM-LAYOUT-007(2)" data-kind="clause">
+<p>The collector special-cases these ids ahead of the ordinary class or struct lookup: a <code>Box</code>'s payload is never traced, an <code>IfaceBox</code> traces only its target-object field, and a <code>Result</code> traces its payload slot only when that specific instance's own status flags mark the payload as a reference — a per-instance runtime fact, not something fixed by the result's static type.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-008" data-kind="rule">
+<h3>VM-LAYOUT-008 — interface values and dynamic dispatch</h3>
+<ol>
+<li id="VM-LAYOUT-008(1)" data-kind="clause">
+<p>An interface value is an <code>IfaceBox</code> handle pointing at a concrete class instance plus an index into that class's flattened interface-method table; converting a value already addressed through a given interface to that same interface returns the identical handle rather than allocating a new one.
+A shape's value (<code>VM-LOAD-016(4)</code>) is the raw class handle instead, never a box.</p>
+</li>
+<li id="VM-LAYOUT-008(2)" data-kind="clause">
+<p>Each class's dispatch data, keyed by its own <code>typeId</code>, holds one virtual-method vtable plus a flattened table of per-interface method ranges; resolving whether a class implements an interface, and at what index, is the single mechanism that interface construction, runtime type tests and raw-receiver interface calls (<code>VM-EXEC-015</code>) all use.
+A class lists an interface at most once, so the answer is unique.
+The loaded table orders these ranges by increasing runtime interface id.
+Start with the half-open range of all entries and probe the lower bound plus half the remaining length, rounded down.
+Stop on equality.
+Otherwise keep the part strictly before the probe for a smaller id or strictly after it for a larger one.
+An empty range means the witness is absent.
+Each probe counts as one examined entry under OPCODE-006.</p>
+</li>
+<li id="VM-LAYOUT-008(3)" data-kind="clause">
+<p>Class-to-class subtyping for a runtime type test walks a class's declared base-type chain one link at a time until it matches the target, runs off the known type universe, or reaches a class with no further base (<code>baseTypeId</code> of <code>0</code> or self-referential).</p>
+</li>
+<li id="VM-LAYOUT-008(4)" data-kind="clause">
+<p>A class type template's generic definition (the nominal identity with its arity) is a type-test witness for any of its instantiations: <code>@type_test</code> with it answers whether the value is a class instance whose class, or a class on its base chain (clause 3), was stamped from that template; every stamped class records the definition it came from.
+No producer writes that record, so, unlike a marker interface, it cannot be claimed by an unrelated class, need not be repeated by every derived class, and adds no type to the module's contract.
+Any other value answers false, and <code>CAST</code> and <code>MAKE_IFACE</code> keep their behaviour, so a cast to it traps <code>TypeMismatch</code>.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A nominal interface box remembers both its target and the interface-table range through which it was converted.
+For a shape, the checked call site already knows which interface to dispatch through.
+A box would only add heap work and another handle that has to stay out of storage, captures and identity comparisons.
+Keeping the raw receiver lets the loader resolve the interface once at the site and lets the value keep its original object identity.</p>
+</section>
+<section id="VM-LAYOUT-009" data-kind="rule">
+<h3>VM-LAYOUT-009 — array allocation and mutation discipline</h3>
+<ol>
+<li id="VM-LAYOUT-009(1)" data-kind="clause">
+<p>An array is self-describing: its element type id and an is-reference flag are fixed at allocation, and a false is-reference flag for a definitely-reference element type is rejected as <code>TypeMismatch</code> before allocation.</p>
+</li>
+<li id="VM-LAYOUT-009(2)" data-kind="clause">
+<p><code>array_new</code> takes the element width from the element type, and every other array-producing operation keeps its source's width, as does isolate transfer, which recomputes it from the same element type and flag.</p>
+</li>
+<li id="VM-LAYOUT-009(3)" data-kind="clause">
+<p>Reference: No value addresses an element (<code>VM-VAL-004</code>): an element is read and written whole, at its array's width.</p>
+</li>
+<li id="VM-LAYOUT-009(4)" data-kind="clause">
+<p>Every array-producing operation other than indexed element assignment, append and truncation allocates and returns a new array rather than mutating its source; only indexed assignment and the explicit in-place append and truncation (<code>INTRINSIC-ARRAY-008</code>, <code>INTRINSIC-ARRAY-009</code>) mutate an existing array's storage in place, and indexed assignment does so only after satisfying the store write barrier.</p>
+</li>
+<li id="VM-LAYOUT-009(5)" data-kind="clause"><code>SET_OR_APPEND</code> updates an existing index or appends exactly one element at the current length, keeping the same handle, width and element type.
+It checks mutability, the write barrier, size and heap budget before publishing a change.
+It checks for collection after growth.
+A gap traps without changing the array.</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-010" data-kind="rule">
+<h3>VM-LAYOUT-010 — closures are class-shaped objects</h3>
+<ol>
+<li id="VM-LAYOUT-010(1)" data-kind="clause">
+<p>A closure is represented as an ordinary class-shaped heap object; its own runtime <code>typeId</code> indexes directly into a per-program table of implementing functions, and calling it traps <code>InvalidFunction</code> if that <code>typeId</code> is out of range.</p>
+</li>
+<li id="VM-LAYOUT-010(2)" data-kind="clause">
+<p>The function used as a closure's implementation must declare an explicit hidden first parameter typed exactly as the closure's own environment object, enforced when the module loads rather than when the closure is called.</p>
+</li>
+<li id="VM-LAYOUT-010(3)" data-kind="clause">
+<p>The source-visible function type a closure exposes to runtime type tests is recorded separately from its implementation <code>typeId</code>, so a runtime type test never has to expose the underlying environment class.</p>
+</li>
+<li id="VM-LAYOUT-010(4)" data-kind="clause">
+<p>Whether a reference is a closure of any function type is answered from the program-wide table of clause 1, which the loader fills for the closures of every module, without a type witness (<code>@is_closure</code>, <code>INTRINSIC-CORE-014</code>).
+An interface box is never a closure.</p>
+</li>
+<li id="VM-LAYOUT-010(5)" data-kind="clause">
+<p>A closure is a value of every function type it is callable through (<code>VM-VER-017(3)</code>), not only of the one it exposes: a runtime type test (<code>@type_test</code>, <code>TYPE_TEST</code>) against a function type holds for it, and a cast (<code>@cast</code>) to one returns the closure itself, by the loader's pairs (<code>VM-EXEC-017(2)</code>).
+So a closure a slot of a wider function type holds passes a test against that type.</p>
+</li>
+</ol>
+</section>
+<section id="VM-LAYOUT-011" data-kind="rule">
+<h3>VM-LAYOUT-011 — an array read without its element type</h3>
+<ol>
+<li id="VM-LAYOUT-011(1)" data-kind="clause">Whether a reference is an array of any element type is answered from its handle, without a type witness (<code>@is_array</code>, <code>INTRINSIC-CORE-015</code>).
+An interface box, a string, a buffer view and a collection are not arrays.</li>
+<li id="VM-LAYOUT-011(2)" data-kind="clause"><code>@array_get_object</code> reads the array itself, under the index rule of <code>@array_get</code>.
+An element that is a reference, a struct's aggregate box or a nullable scalar's box is given as it is stored, and an absent element stays the absent value it is.</li>
+<li id="VM-LAYOUT-011(3)" data-kind="clause">A scalar element is boxed under the array's own element type.
+An element type that is a capability, or has no object form, traps <code>TypeMismatch</code> (<code>VM-CAP-002</code>).</li>
+<li id="VM-LAYOUT-011(4)" data-kind="clause">Both verifiers require an object register for the array and an <code>i32</code> register for the index.</li>
+<li id="VM-LAYOUT-011(5)" data-kind="clause">ARRAY_VIEW reads an array at its declared element type, an admitted base class or the object carrier.
+Validate the handle, actual element id and read type before returning the same handle.
+Refuse capability elements and types without an object form.
+Keep the actual array layout for tracing.
+Length uses only array evidence.
+Read a reference in place and box a scalar read as object under the actual element type.
+A missing reference through a widening to a non-null element traps TypeMismatch.
+The compiler can widen a reference only along paths proved to read the array.
+Follow local names, captured names and known parameter uses.
+Refuse unexplained escape or a possible writer.
+A mutable conversion requires the array's own exact descriptor.
+A store with a differing element id traps before mutation.
+An exact mutable alias can change an element seen through a view.
+At load record the expected element id of each exact array register from its closed type.
+At execution compare the live element id before using the ordinary path.
+Only a match permits omitting the descriptor lookup.
+Retain the receiver, generation, bounds and storage checks.
+For an unequal id a read checks the widening and a store fails.</li>
+</ol>
+</section>
+</section>
+<section id="VYQ9F9Y6BG" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="127ZP1M8M5" data-kind="table-row"><td>VM-LAYOUT-001(1)</td><td><code>array_extent_tests::array extents reject wasm32 overflow identically on every host</code>, <code>vm_gc_tests::byte arrays are packed array&lt;u8&gt; and reject other element types</code>, <code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural</td></tr>
+<tr id="NZBDNSCHA0" data-kind="table-row"><td>VM-LAYOUT-001(2)</td><td><code>vm_exec_tests::vm_exec array length decodes its handle, rejecting null and a mistag</code>, <code>vm_gc_tests::handle decoding rejects null, negative, mistagged and index-zero values</code></td><td>structural</td></tr>
+<tr id="A79ZSQ7WM5" data-kind="table-row"><td>VM-LAYOUT-001(3)</td><td><code>vm_debug_tests::stopped session rejects a collected handle after its slot is reused</code>, <code>vm_gc_tests::stale heap generations reject reuse and cannot root replacements</code></td><td>structural</td></tr>
+<tr id="DQHRFTC5JP" data-kind="table-row"><td>VM-LAYOUT-002(1)</td><td><code>vm_gc_tests::each heap reserves slot 0 and reuses freed slots most-recent-first</code>, <code>vm_gc_tests::P11 gc reclaims unreachable slots</code></td><td>structural</td></tr>
+<tr id="M9N2CZK0CQ" data-kind="table-row"><td>VM-LAYOUT-002(2)</td><td><code>vm_gc_tests::each heap reserves slot 0 and reuses freed slots most-recent-first</code></td><td>structural</td></tr>
+<tr id="0BENAQWPY9" data-kind="table-row"><td>VM-LAYOUT-002(3)</td><td><code>vm_gc_tests::each heap reserves slot 0 and reuses freed slots most-recent-first</code>, <code>vm_gc_tests::full collection recycles unreferenced retired slots of every kind</code>, <code>vm_gc_tests::heap generation exhaustion retires every kind without wrapping</code></td><td>structural</td></tr>
+<tr id="X8QJ57X8J9" data-kind="table-row"><td>VM-LAYOUT-003(1)</td><td><code>abi_fault_tests::a native cannot return malformed UTF-8 as a single string</code>, <code>code_point_tests::the text shape cache is computed once, reset on slot reuse, and changes no result</code>, <code>vm_gc_tests::heap strings preserve arbitrary bytes including null and malformed UTF8</code></td><td>structural</td></tr>
+<tr id="HQ6AFEGN4X" data-kind="table-row"><td>VM-LAYOUT-003(2)</td><td><code>vm_gc_tests::byte arrays are packed array&lt;u8&gt; and reject other element types</code></td><td>structural</td></tr>
+<tr id="G2SZW6KY9S" data-kind="table-row"><td>VM-LAYOUT-003(3)</td><td><code>vm_exec_tests::array storage packs u8 elements into single bytes</code></td><td>structural</td></tr>
+<tr id="5DHVN5X5EB" data-kind="table-row"><td>VM-LAYOUT-003(4)</td><td><code>vm_gc_tests::array element reference metadata controls tracing of identical payloads</code></td><td>structural</td></tr>
+<tr id="2ZXNWHEWWB" data-kind="table-row"><td>VM-LAYOUT-003(5)</td><td><code>vm_exec_tests::wide object fields put the low word first and reject reference flagged halves</code></td><td>executable</td></tr>
+<tr id="ACBP88AABY" data-kind="table-row"><td>VM-LAYOUT-003(6)</td><td><code>ArrayTests.AMalformedIndexOrLengthTraps</code>, <code>ArrayTests.ANumberArrayIsBuiltReadWrittenAndMeasured</code></td><td>structural</td></tr>
+<tr id="Q62VJVQHDW" data-kind="table-row"><td>VM-LAYOUT-004(1)</td><td><code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>generic_base_tests::a Leaf over a Node stamped at a class argument keeps the base's prefix</code></td><td>structural</td></tr>
+<tr id="8ZHHCVEMJZ" data-kind="table-row"><td>VM-LAYOUT-004(2)</td><td><code>generic_base_tests::a Leaf's header must be its stamped base's</code>, <code>module_loader_tests::a stamped derived class must preserve its closed base header slot count</code></td><td>structural</td></tr>
+<tr id="3KRACQF7NN" data-kind="table-row"><td>VM-LAYOUT-004(3)</td><td><code>register_move_tests::class-element arrays check the stored value against the allocated element class</code>, <code>vm_exec_tests::vm_exec new_obj allocates class instance</code></td><td>structural</td></tr>
+<tr id="G651GDZHV2" data-kind="table-row"><td>VM-LAYOUT-004(4)</td><td><code>generic_base_tests::a Leaf over a Node is laid out after its stamped base, and lists its base's fields first</code>, <code>GenericBasesLoweringTests.InheritedTypeParameterFieldsSurviveCollectionsAndKeepTheirBits</code>, <code>generics_completeness_tests::a closed class over a constructed base binds the stamped base's slots and inherits its field table</code></td><td>structural and executable</td></tr>
+<tr id="EWDFG7GPGY" data-kind="table-row"><td>VM-LAYOUT-004(5)</td><td><code>module_loader_tests::a closed class over an imported closed base must begin with the base's layout</code></td><td>structural</td></tr>
+<tr id="HRFT7C2PCF" data-kind="table-row"><td>VM-LAYOUT-004(6)</td><td><code>module_loader_tests::modules that lay out one class must agree on its fields</code></td><td>structural</td></tr>
+<tr id="W2PNQGHJS8" data-kind="table-row"><td>VM-LAYOUT-005(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="NJJKSK06DF" data-kind="table-row"><td>VM-LAYOUT-005(2)</td><td><code>ModuleVerifierTests.RmodV6RuleStructLayoutsMustUseValidVmSlotsAndReferenceMaps</code></td><td>structural</td></tr>
+<tr id="AG2ADVH1SJ" data-kind="table-row"><td>VM-LAYOUT-006(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="JMYXGE31CE" data-kind="table-row"><td>VM-LAYOUT-006(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="NJCM3ZT1S3" data-kind="table-row"><td>VM-LAYOUT-007(1)</td><td><code>scheduler_tests::scalar boxes and interface boxes use ordinary object handles with sentinel types</code></td><td>structural</td></tr>
+<tr id="J1K4XZGCNN" data-kind="table-row"><td>VM-LAYOUT-007(2)</td><td><code>vm_gc_tests::a box is never traced, an interface box traces its target and a result its flagged payload</code></td><td>structural</td></tr>
+<tr id="9KG2HY5QR3" data-kind="table-row"><td>VM-LAYOUT-008(1)</td><td><code>vm_exec_tests::CAST and TYPE_TEST use interface metadata and unwrap interface values</code>, <code>vm_exec_tests::make_iface consumes an exact loader-owned interface type witness</code></td><td>executable</td></tr>
+<tr id="80DBHB9KR8" data-kind="table-row"><td>VM-LAYOUT-008(2)</td><td><code>TypeScriptProvisionTests.ProvidersMixWithOtherBaseClasses</code>, <code>vm_exec_tests::CAST and TYPE_TEST use interface metadata and unwrap interface values</code>, <code>vm_exec_tests::make_iface consumes an exact loader-owned interface type witness</code>, <code>vm_exec_tests::TYPE_TEST returns compatibility without trapping on mismatches</code></td><td>structural and executable</td></tr>
+<tr id="WXYVD31A9S" data-kind="table-row"><td>VM-LAYOUT-008(3)</td><td><code>vm_exec_tests::CAST returns null or a compatible class and traps on mismatch</code>, <code>vm_exec_tests::TYPE_TEST returns compatibility without trapping on mismatches</code></td><td>executable</td></tr>
+<tr id="GXSZT9CNNZ" data-kind="table-row"><td>VM-LAYOUT-008(4)</td><td><code>generics_completeness_tests::a class type template's definition is a type-test witness for any of its instantiations</code>, <code>generics_completeness_tests::TYPE_TEST against a class template's definition answers for any instantiation, and CAST refuses it</code>, <code>GenericsCompletenessTests.InstanceofAGenericClassTestsAnyInstantiation</code></td><td>structural and executable</td></tr>
+<tr id="M5V22J316S" data-kind="table-row"><td>VM-LAYOUT-009(1)</td><td><code>vm_exec_tests::vm_exec array_new consumes the compiler supplied layout contract</code>, <code>vm_exec_tests::vm_exec array_new rejects a false scan flag for a reference type</code></td><td>structural</td></tr>
+<tr id="N607KHP48C" data-kind="table-row"><td>VM-LAYOUT-009(2)</td><td><code>vm_exec_tests::array storage packs u8 elements into single bytes</code></td><td>structural</td></tr>
+<tr id="GY55N8B6K8" data-kind="table-row"><td>VM-LAYOUT-009(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="ECH98R8Q19" data-kind="table-row"><td>VM-LAYOUT-009(4)</td><td><code>scheduler_tests::array mutation rejects a stale reference without changing the element</code></td><td>structural</td></tr>
+<tr id="XZ4JD96FMR" data-kind="table-row"><td>VM-LAYOUT-010(1)</td><td><code>ModuleVerifierTests.RmodV6RuleClosedClosureEnvironmentsRequireHeapObjectLayouts</code>, <code>ModuleVerifierTests.RmodV6RuleClosedClosuresAcceptHeapEnvironmentsAndMatchingHiddenArguments</code></td><td>structural</td></tr>
+<tr id="M8GXQHGHZN" data-kind="table-row"><td>VM-LAYOUT-010(2)</td><td><code>module_loader_tests::Module loader - closure hidden environment type must match</code>, <code>module_loader_tests::Module loader - closure requires a hidden environment parameter</code>, <code>ModuleVerifierTests.RmodV6RuleClosedClosureBodiesRequireHiddenEnvironmentArguments</code>, <code>ModuleVerifierTests.RmodV6RuleClosedClosureBodySignaturesStartWithTheirEnvironmentType</code>, <code>ModuleVerifierTests.RmodV6RuleClosedClosuresAcceptHeapEnvironmentsAndMatchingHiddenArguments</code></td><td>structural</td></tr>
+<tr id="JPR5X86AVC" data-kind="table-row"><td>VM-LAYOUT-010(3)</td><td><code>module_loader_tests::Module loader - closure exposes its source function type</code></td><td>structural</td></tr>
+<tr id="D9VJVPZB9S" data-kind="table-row"><td>VM-LAYOUT-010(4)</td><td><code>AnyClosureTests.TypeofFunctionHoldsForAClosureOfAnotherModulesFunctionType</code>, <code>safety_revisit_tests::is_closure is true for a closure and false for every other value</code></td><td>structural</td></tr>
+<tr id="3CD6ETMY2F" data-kind="table-row"><td>VM-LAYOUT-010(5)</td><td><code>function_variance_tests::a closure is a value of every function type it is callable through</code>, <code>FunctionVarianceTests.AUnionNarrowsToAFunctionTypeAClosureIsCallableThrough</code></td><td>structural and executable</td></tr>
+<tr id="YTTPWZE9QS" data-kind="table-row"><td>VM-LAYOUT-011(1)</td><td><code>array_object_tests::is_array and array_get_object trap for an invalid handle</code>, <code>array_object_tests::is_array holds for an array of every element type and for nothing else</code></td><td>structural</td></tr>
+<tr id="MN1GTF5VZQ" data-kind="table-row"><td>VM-LAYOUT-011(2)</td><td><code>array_object_tests::array_get_object boxes a scalar under the array's own element type</code>, <code>array_object_tests::array_get_object gives a reference as it is stored, and sees later writes</code>, <code>array_object_tests::array_get_object traps outside the array and on a value that is no array</code>, <code>array_object_tests::is_array and array_get_object trap for an invalid handle</code>, <code>ArrayTests.AnArrayHeldAsAnObjectGivesItsLengthAndBoxedElements</code></td><td>structural</td></tr>
+<tr id="QCDJF4JADE" data-kind="table-row"><td>VM-LAYOUT-011(3)</td><td><code>array_object_tests::array_get_object boxes a scalar under the array's own element type</code>, <code>array_object_tests::array_get_object does not box a capability</code>, <code>ArrayTests.AnArrayHeldAsAnObjectGivesItsLengthAndBoxedElements</code></td><td>structural</td></tr>
+<tr id="VNFTHP7D3Y" data-kind="table-row"><td>VM-LAYOUT-011(4)</td><td><code>array_object_tests::the verifier holds the array intrinsics to their registers</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

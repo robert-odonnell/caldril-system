@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Parameters, operators and overloads</title>
+<article id="HXSNZGCW2Q" data-kind="log">
+<h1>Parameters, operators and overloads</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="6D0Z8K8074" data-kind="section">
+<h2>Calls and parameter bindings</h2>
+<p>A rest parameter occupies one ordinary array slot.
+A call fills the fixed slots from left to right, passes absence for omitted optional slots, and collects the remaining arguments into a fresh dense array.
+Each spread is copied before a later argument can change its source.
+A tuple supplying fixed slots is evaluated once.
+Its checked length determines how many positions to read.
+A tuple with different positional types uses their union carrier, with checked reads at the position's type.
+Generic rest arrays use the instantiated element witness.</p>
+<p>Every parameter arrives in a local before the function evaluates its defaults.
+The function then processes parameters in declaration order.
+It binds an object or array pattern after applying the parameter's own default.
+A later parameter can read those new bindings.
+Optional and default parameters of function expressions and arrows use nullable incoming slots.
+The profile's single absent value activates a default.</p>
+</section>
+<section id="NEYZWXH18W" data-kind="section">
+<h2>Overload declarations</h2>
+<p>The checker selects a visible signature and checks the implementation's compatibility.
+Only the declaration with a body runs.
+Lowering passes its parameters in their implementation slots, evaluates surplus arguments for their effects and checks the result at the type promised by the selected overload.
+This also applies to a function declared in a block.
+The implementation may use a union, or <code>any</code>, whose result is tested.</p>
+<p>For separately compiled libraries, each supported overload exports a small ordinary function with the public signature.
+It forwards to the shared implementation.
+The declaration text retains the overloads in order.
+An importer selects the corresponding callable from the existing module contract.</p>
+</section>
+<section id="FSF1FW9HWS" data-kind="section">
+<h2>Assignment targets and number conversion</h2>
+<p>The compiler saves the receiver and index before reading a compound assignment's old value.
+A flow-narrowed identifier can require a runtime conversion, and a later operand can rebind even a plain identifier.
+Saving its value handles both cases.
+A logical assignment reads the target once, branches on that value and evaluates the right operand and the write only on the taken branch.
+The same write path handles variables, fields, accessors and array elements.</p>
+<p>The original lowering implemented ToInt32 with binary64 truncation and remainder modulo 2³².
+The shared backend now emits <code>F64_TO_I32_WRAP</code> for that conversion, including zero for non-finite inputs.
+Integer bitwise instructions operate on the converted values.
+Unsigned right shift uses <code>I32_SHR_U</code> and returns a Number through <code>U32_TO_F64</code>.
+Sections 2.1, 4 and 5 of the profile specify the observable behavior.</p>
+</section>
+<section id="F2881JYRH8" data-kind="section">
+<h2>Regression coverage</h2>
+<p>The frontend tests compile TypeScript source for the narrowed receiver from <code>trie</code>, rest and spread argument order, tuple and object bindings, closure defaults, overload resolution, and branch-sensitive writes.
+The bitwise cases include all 32 shift counts, fractional and out-of-range operands, subnormal numbers, infinities, NaN and negative zero.
+A library and client built separately exercise overload selection across a module boundary.</p>
+<p>On this branch, all 1,096 frontend tests passed.
+All 16 single-source fixtures and the separate library/client fixture printed identical bytes on Node 24, the native VM and the WASM VM.
+The 30-program corpus passed 1 program before and after (<code>word-count</code>).
+The first failure in <code>trie</code> moved from the internal error on line 26 to the unsupported spread of <code>Map.entries()</code> on line 105.</p>
+</section>
+</article>

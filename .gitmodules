@@ -1,0 +1,20 @@
+[submodule "components/caldril-rdpg"]
+	path = components/caldril-rdpg
+	url = https://github.com/robert-odonnell/caldril-rdpg.git
+	branch = main
+[submodule "components/caldril-contracts"]
+	path = components/caldril-contracts
+	url = https://github.com/robert-odonnell/caldril-contracts.git
+	branch = main
+[submodule "components/caldril-vm"]
+	path = components/caldril-vm
+	url = https://github.com/robert-odonnell/caldril-vm.git
+	branch = main
+[submodule "components/caldril-compiler"]
+	path = components/caldril-compiler
+	url = https://github.com/robert-odonnell/caldril-compiler.git
+	branch = main
+[submodule "components/caldril-shapes"]
+	path = components/caldril-shapes
+	url = https://github.com/robert-odonnell/caldril-shapes.git
+	branch = main

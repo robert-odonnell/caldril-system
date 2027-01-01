@@ -1,0 +1,1354 @@
+From eb3fd9a3216f5268a88c1e1f897d1d9b4b86d68a Mon Sep 17 00:00:00 2001
+From: Robert O'Donnell <noreply@github.com>
+Date: Wed, 25 Nov 2026 20:57:33 +0000
+Subject: [PATCH 1/3] Capture study prototype: CaptureRef heap shape and
+ CAPREF_NEW/LD/ST opcodes
+
+Three built-in object type ids carry the cell kind (32-bit scalar, 64-bit
+scalar, reference). Adds the interpreter handlers, verifier cases, GC marking,
+promotion copy, a fail-safe isolate transfer refusal, and test builder helpers.
+
+---
+ .../runtime/vm/isolate/bootstrap_transfer.cpp |   5 +
+ vm/src/runtime/vm/memory/gc_heap.cpp          |   6 +
+ vm/src/runtime/vm/memory/promotion.cpp        |   9 ++
+ vm/src/runtime/vm/module_image.h              |  29 ++++
+ vm/src/runtime/vm/opcodes/capture_ops.h       | 139 ++++++++++++++++++
+ vm/src/runtime/vm/verifier.cpp                |  34 +++++
+ vm/src/runtime/vm/vm_interpreter.cpp          |   7 +
+ vm/src/runtime/vm/vm_opcodes.h                |  11 +-
+ vm/tests/support/bytecode_builder.cpp         |  12 ++
+ vm/tests/support/bytecode_builder.h           |   7 +
+ 10 files changed, 258 insertions(+), 1 deletion(-)
+ create mode 100644 vm/src/runtime/vm/opcodes/capture_ops.h
+
+diff --git a/vm/src/runtime/vm/isolate/bootstrap_transfer.cpp b/vm/src/runtime/vm/isolate/bootstrap_transfer.cpp
+index 6ab6fec..374792e 100644
+--- a/vm/src/runtime/vm/isolate/bootstrap_transfer.cpp
++++ b/vm/src/runtime/vm/isolate/bootstrap_transfer.cpp
+@@ -159,6 +159,11 @@ bool objectReferenceMask(
+     mask[program.ifaceBoxLayout.payloadSlot(IfaceBoxLayout::TargetObjSlot)] = 1;
+     return true;
+   }
++  if (isCaptureRefTypeId(typeId)) {
++    // Capture study prototype: a shared mutable cell does not cross isolates;
++    // a copy would silently split the binding.
++    return fail("a capture reference cannot cross to another isolate");
++  }
+   if (typeId == kResultTypeId) {
+     const auto& layout = program.resultLayout;
+     if (!layout.isValid || fields.size() < layout.totalSlots())
+diff --git a/vm/src/runtime/vm/memory/gc_heap.cpp b/vm/src/runtime/vm/memory/gc_heap.cpp
+index 138799a..99463f7 100644
+--- a/vm/src/runtime/vm/memory/gc_heap.cpp
++++ b/vm/src/runtime/vm/memory/gc_heap.cpp
+@@ -621,6 +621,12 @@ void GcMemoryManager::markObject(uint32_t index, const LoadedProgram* program) {
+   if (typeId == kBoxTypeId || typeId == kHostObjectTypeId) {
+     return;  // a box's payload and a host object's id are not references
+   }
++  if (isCaptureRefTypeId(typeId)) {
++    // Only a reference cell is traced; a scalar cell's bits are never handles.
++    if (typeId == kCaptureRefRefTypeId && !obj.fields.empty())
++      markValue(obj.fields[0], program);
++    return;
++  }
+   if (typeId == kIfaceBoxTypeId) {
+     const auto& layout = program->ifaceBoxLayout;
+     const auto count = static_cast<std::size_t>(layout.fieldCount);
+diff --git a/vm/src/runtime/vm/memory/promotion.cpp b/vm/src/runtime/vm/memory/promotion.cpp
+index ddf1c9e..50e8f99 100644
+--- a/vm/src/runtime/vm/memory/promotion.cpp
++++ b/vm/src/runtime/vm/memory/promotion.cpp
+@@ -462,6 +462,15 @@ private:
+       return promoteInterfaceBox(source, target);
+     if (typeId == kResultTypeId)
+       return promoteResult(source, target);
++    if (isCaptureRefTypeId(typeId)) {
++      // The copy is a new cell: holders outside this promotion keep the old
++      // one. Holders inside it stay shared through the memo.
++      if (source.size() != (typeId == kCaptureRefI64TypeId ? 2u : 1u))
++        return fail(TrapCode::InvalidHandle, "invalid promoted capture reference");
++      if (typeId == kCaptureRefRefTypeId)
++        return copyReference(source[0], target[0]);
++      return true;
++    }
+     if (hasValueLayout(typeId))
+       return promoteValueLayout(typeId, source, target);
+     return promoteClassLayout(typeId, source, target);
+diff --git a/vm/src/runtime/vm/module_image.h b/vm/src/runtime/vm/module_image.h
+index ffd2fce..2d12b91 100644
+--- a/vm/src/runtime/vm/module_image.h
++++ b/vm/src/runtime/vm/module_image.h
+@@ -1321,6 +1321,35 @@ constexpr uint32_t kBoxTypeId = 0xFFFFFFFD;
+ // Reserve a special type ID for Result (avoids collision with user types)
+ constexpr uint32_t kResultTypeId = 0xFFFFFFFC;
+ 
++// CaptureRef (capture study prototype): a shared, mutable capture cell that
++// the declaring function and its closures reach through one handle. The kind
++// of the cell is fixed at allocation and is carried by the built-in type id
++// itself, so a cell needs no per-instance tag slot and no header slot:
++//   I32  one slot   a 32-bit scalar (i32, u8, f32, bool)
++//   I64  two slots  a 64-bit scalar (i64, f64)
++//   Ref  one slot   a traced heap reference
++// 0xFFFFFFFB is the host object (natives.h).
++enum class CaptureRefKind : uint16_t { I32 = 0, I64 = 1, Ref = 2 };
++constexpr uint16_t kCaptureRefKindCount = 3;
++constexpr uint32_t kCaptureRefI32TypeId = 0xFFFFFFFA;
++constexpr uint32_t kCaptureRefI64TypeId = 0xFFFFFFF9;
++constexpr uint32_t kCaptureRefRefTypeId = 0xFFFFFFF8;
++
++constexpr uint32_t captureRefTypeId(CaptureRefKind kind) {
++  return kind == CaptureRefKind::I32 ? kCaptureRefI32TypeId
++       : kind == CaptureRefKind::I64 ? kCaptureRefI64TypeId
++       : kCaptureRefRefTypeId;
++}
++
++constexpr uint16_t captureRefSlots(CaptureRefKind kind) {
++  return kind == CaptureRefKind::I64 ? 2 : 1;
++}
++
++constexpr bool isCaptureRefTypeId(uint32_t typeId) {
++  return typeId == kCaptureRefI32TypeId || typeId == kCaptureRefI64TypeId ||
++         typeId == kCaptureRefRefTypeId;
++}
++
+ // LoadedModule: A loaded module with resolved imports
+ //
+ // After linking, imports are resolved to actual function indices.
+diff --git a/vm/src/runtime/vm/opcodes/capture_ops.h b/vm/src/runtime/vm/opcodes/capture_ops.h
+new file mode 100644
+index 0000000..c1c9538
+--- /dev/null
++++ b/vm/src/runtime/vm/opcodes/capture_ops.h
+@@ -0,0 +1,139 @@
++#pragma once
++
++// Capture references (capture study prototype).
++//
++// A CaptureRef is an object-heap slot whose built-in type id names the kind
++// of the one value it holds (module_image.h, CaptureRefKind). The three
++// instructions carry the kind as an immediate; a load or store whose kind
++// disagrees with the cell traps TypeMismatch, so a cell is never read at
++// another width or as another reference class than it was allocated with.
++
++#include <cstring>
++
++#include "runtime/vm/opcodes/opcode_handler.h"
++#include "runtime/vm/memory/handles.h"
++
++namespace caldril::vm::opcodes {
++
++namespace detail {
++
++// The immediate must name a kind; the verifier rejects any other value, and
++// unverified code traps here.
++inline bool captureRefKind(uint16_t raw, CaptureRefKind& kind) {
++  if (raw >= kCaptureRefKindCount)
++    return false;
++  kind = static_cast<CaptureRefKind>(raw);
++  return true;
++}
++
++} // namespace detail
++
++class CapRefNewHandler : public OpcodeHandler {
++public:
++  using OpcodeHandler::OpcodeHandler;
++
++  std::optional<FiberRunResult> execute(const DecodedInst& inst, uint32_t instPc) override {
++    if (inst.a >= frame.regs.size() || inst.b >= frame.regs.size())
++      trap(instPc, TrapCode::InvalidReg, "invalid capture reference reg");
++    CaptureRefKind kind{};
++    if (!detail::captureRefKind(inst.c, kind))
++      trap(instPc, TrapCode::TypeMismatch, "invalid capture reference kind");
++    const VmCell value = frame.regs[inst.b];
++    const auto handle = ctx.memory.allocObjectInStore(
++        captureRefTypeId(kind), captureRefSlots(kind), fiber.currentStore);
++    HandleError err{};
++    uint32_t index = 0;
++    IMemoryManager::ObjectViewMut cell{};
++    if (!parseObjectHandle(handle, index, err) ||
++        !ctx.memory.tryGetObjectMut(index, cell) || !cell.fields ||
++        cell.fields->size() != captureRefSlots(kind)) {
++      trap(instPc, TrapCode::InvalidHandle, "failed to allocate capture reference");
++    }
++    if (kind == CaptureRefKind::I64) {
++      std::memcpy(cell.fields->data(), &value, sizeof(value));
++    } else {
++      // The initial value takes the same store-legality barrier as a later
++      // store. A cell that fails it is unreachable and is collected.
++      if (kind == CaptureRefKind::Ref &&
++          !checkWriteBarrier(&ctx.memory, &ctx.storeRegistry, handle,
++                             cellI32(value), true, err)) {
++        trap(instPc, err.code, err.reason);
++      }
++      (*cell.fields)[0] = cellI32(value);
++    }
++    frame.regs[inst.a] = handle;
++    ctx.memory.maybeCollect(ctx.buildRoots());
++    return std::nullopt;
++  }
++};
++
++class CapRefLdHandler : public OpcodeHandler {
++public:
++  using OpcodeHandler::OpcodeHandler;
++
++  std::optional<FiberRunResult> execute(const DecodedInst& inst, uint32_t instPc) override {
++    if (inst.a >= frame.regs.size() || inst.b >= frame.regs.size())
++      trap(instPc, TrapCode::InvalidReg, "invalid capture reference reg");
++    CaptureRefKind kind{};
++    if (!detail::captureRefKind(inst.c, kind))
++      trap(instPc, TrapCode::TypeMismatch, "invalid capture reference kind");
++    HandleError err{};
++    uint32_t index = 0;
++    if (!parseObjectHandle(cellI32(frame.regs[inst.b]), index, err))
++      trap(instPc, err.code, err.reason);
++    IMemoryManager::ObjectView cell{};
++    if (!ctx.memory.tryGetObject(index, cell))
++      trap(instPc, TrapCode::InvalidHandle, "invalid capture reference handle");
++    if (cell.typeId != captureRefTypeId(kind))
++      trap(instPc, TrapCode::TypeMismatch, "value is not a capture reference of this kind");
++    if (!cell.fields || cell.fields->size() != captureRefSlots(kind))
++      trap(instPc, TrapCode::InvalidHandle, "invalid capture reference handle");
++    if (kind == CaptureRefKind::I64) {
++      VmCell value = 0;
++      std::memcpy(&value, cell.fields->data(), sizeof(value));
++      frame.regs[inst.a] = value;
++    } else {
++      frame.regs[inst.a] = (*cell.fields)[0];
++    }
++    return std::nullopt;
++  }
++};
++
++class CapRefStHandler : public OpcodeHandler {
++public:
++  using OpcodeHandler::OpcodeHandler;
++
++  std::optional<FiberRunResult> execute(const DecodedInst& inst, uint32_t instPc) override {
++    if (inst.a >= frame.regs.size() || inst.b >= frame.regs.size())
++      trap(instPc, TrapCode::InvalidReg, "invalid capture reference reg");
++    CaptureRefKind kind{};
++    if (!detail::captureRefKind(inst.c, kind))
++      trap(instPc, TrapCode::TypeMismatch, "invalid capture reference kind");
++    const auto handle = cellI32(frame.regs[inst.a]);
++    HandleError err{};
++    uint32_t index = 0;
++    if (!parseObjectHandle(handle, index, err))
++      trap(instPc, err.code, err.reason);
++    IMemoryManager::ObjectViewMut cell{};
++    if (!ctx.memory.tryGetObjectMut(index, cell))
++      trap(instPc, TrapCode::InvalidHandle, "invalid capture reference handle");
++    if (cell.typeId != captureRefTypeId(kind))
++      trap(instPc, TrapCode::TypeMismatch, "value is not a capture reference of this kind");
++    if (!cell.fields || cell.fields->size() != captureRefSlots(kind))
++      trap(instPc, TrapCode::InvalidHandle, "invalid capture reference handle");
++    const VmCell value = frame.regs[inst.b];
++    if (kind == CaptureRefKind::I64) {
++      std::memcpy(cell.fields->data(), &value, sizeof(value));
++      return std::nullopt;
++    }
++    if (kind == CaptureRefKind::Ref &&
++        !checkWriteBarrier(&ctx.memory, &ctx.storeRegistry, handle,
++                           cellI32(value), true, err)) {
++      trap(instPc, err.code, err.reason);
++    }
++    (*cell.fields)[0] = cellI32(value);
++    return std::nullopt;
++  }
++};
++
++} // namespace caldril::vm::opcodes
+diff --git a/vm/src/runtime/vm/verifier.cpp b/vm/src/runtime/vm/verifier.cpp
+index 9025c70..de3a90b 100644
+--- a/vm/src/runtime/vm/verifier.cpp
++++ b/vm/src/runtime/vm/verifier.cpp
+@@ -649,6 +649,40 @@ bool verifyFunctionInternal(const ModuleImage& module, const VmFunction& fn, std
+         if (inst.a >= fn.regCount || inst.c >= fn.regCount)
+           return fail(outError, fn, instPc, "invalid reg");
+         break;
++      case Op::CAPREF_NEW:
++      case Op::CAPREF_LD:
++      case Op::CAPREF_ST: {
++        if (inst.a >= fn.regCount || inst.b >= fn.regCount)
++          return fail(outError, fn, instPc, "invalid reg");
++        if (inst.c >= kCaptureRefKindCount)
++          return fail(outError, fn, instPc, "invalid capture reference kind");
++        // capref_new rd, rs, kind / capref_ld rd, cell, kind / capref_st cell, rs, kind
++        const auto cellReg = op == Op::CAPREF_LD ? inst.b : inst.a;
++        const auto valueReg = op == Op::CAPREF_LD ? inst.a : inst.b;
++        if (!expectRegType(cellReg, VmValueType::Object, opName(op)))
++          return false;
++        if (fn.regTypes.empty())
++          break;
++        // The value register must have the cell's kind: a 64-bit cell moves a
++        // whole i64 or f64, a reference cell a traced reference, and a 32-bit
++        // cell a plain scalar, never an address, a token, a type id or a
++        // capability.
++        const auto valueType = fn.regTypes[valueReg];
++        const auto kind = static_cast<CaptureRefKind>(inst.c);
++        const bool agrees =
++            kind == CaptureRefKind::I64
++                ? valueType == VmValueType::I64 || valueType == VmValueType::F64
++            : kind == CaptureRefKind::Ref
++                ? isRefValueType(valueType)
++                : valueType == VmValueType::I32 || valueType == VmValueType::Bool ||
++                  valueType == VmValueType::U8 || valueType == VmValueType::F32;
++        if (!agrees) {
++          return fail(outError, fn, instPc,
++                      std::string(opName(op)) + " value reg r" + std::to_string(valueReg) +
++                          " does not match the capture reference kind");
++        }
++        break;
++      }
+       case Op::I64_CONST:
+         if (inst.a >= fn.regCount)
+           return fail(outError, fn, instPc, "invalid reg");
+diff --git a/vm/src/runtime/vm/vm_interpreter.cpp b/vm/src/runtime/vm/vm_interpreter.cpp
+index da1de16..f7b6271 100644
+--- a/vm/src/runtime/vm/vm_interpreter.cpp
++++ b/vm/src/runtime/vm/vm_interpreter.cpp
+@@ -33,6 +33,7 @@
+ #include "runtime/vm/opcodes/object_ops.h"
+ #include "runtime/vm/opcodes/store_ops.h"
+ #include "runtime/vm/opcodes/aggregate_ops.h"
++#include "runtime/vm/opcodes/capture_ops.h"
+ 
+ namespace caldril::vm {
+ 
+@@ -183,6 +184,9 @@ public:
+     case Op::ST_FIELD64:
+     case Op::LD_FIELD_WIDE:
+     case Op::ST_FIELD_WIDE:
++    case Op::CAPREF_NEW:
++    case Op::CAPREF_LD:
++    case Op::CAPREF_ST:
+       return true;
+     default:
+       return false;
+@@ -318,6 +322,9 @@ public:
+     case Op::ST_FIELD64: return run<StField64Handler>(inst, instPc);
+     case Op::LD_FIELD_WIDE: return run<LdFieldWideHandler>(inst, instPc);
+     case Op::ST_FIELD_WIDE: return run<StFieldWideHandler>(inst, instPc);
++    case Op::CAPREF_NEW: return run<CapRefNewHandler>(inst, instPc);
++    case Op::CAPREF_LD: return run<CapRefLdHandler>(inst, instPc);
++    case Op::CAPREF_ST: return run<CapRefStHandler>(inst, instPc);
+     default:
+       return std::nullopt;
+     }
+diff --git a/vm/src/runtime/vm/vm_opcodes.h b/vm/src/runtime/vm/vm_opcodes.h
+index f6a99ad..47600d8 100644
+--- a/vm/src/runtime/vm/vm_opcodes.h
++++ b/vm/src/runtime/vm/vm_opcodes.h
+@@ -188,6 +188,12 @@ enum class Op : uint8_t {
+   // intrinsic convention: arguments in r1..rN (a method's receiver in r1),
+   // the result in r0. The import is a Native IMPORTS entry bound at load.
+   CALL_NATIVE,
++  // Capture references (capture study prototype). A CaptureRef is a shared
++  // mutable cell; `kind` is a CaptureRefKind immediate (0 = 32-bit scalar,
++  // 1 = 64-bit scalar, 2 = reference) that must match the cell's own kind.
++  CAPREF_NEW,     // Allocate in the current store: capref_new rd, rs, kind
++  CAPREF_LD,      // Load the cell: capref_ld rd, cell, kind
++  CAPREF_ST,      // Store the cell: capref_st cell, rs, kind
+ };
+ 
+ // OperandLayout: Describes how operands are encoded in bytecode
+@@ -240,7 +246,7 @@ struct OpInfo {
+ 
+ // Return the total number of opcodes defined
+ constexpr std::size_t opCount() {
+-  return static_cast<std::size_t>(Op::CALL_NATIVE) + 1;
++  return static_cast<std::size_t>(Op::CAPREF_ST) + 1;
+ }
+ 
+ // Check if a numeric value is a valid opcode
+@@ -379,6 +385,9 @@ constexpr std::array<OpInfo, opCount()> kOpInfo = {{
+   {"LD_FIELD_WIDE", OperandLayout::U16_U16_U16, {OperandKind::Reg, OperandKind::Reg, OperandKind::FieldIndex, OperandKind::None}, 3},
+   {"ST_FIELD_WIDE", OperandLayout::U16_U16_U16, {OperandKind::Reg, OperandKind::FieldIndex, OperandKind::Reg, OperandKind::None}, 3},
+   {"CALL_NATIVE", OperandLayout::U16_U16, {OperandKind::Import, OperandKind::ArgCount, OperandKind::None, OperandKind::None}, 2},
++  {"CAPREF_NEW", OperandLayout::U16_U16_U16, {OperandKind::Reg, OperandKind::Reg, OperandKind::ImmU16, OperandKind::None}, 3},
++  {"CAPREF_LD", OperandLayout::U16_U16_U16, {OperandKind::Reg, OperandKind::Reg, OperandKind::ImmU16, OperandKind::None}, 3},
++  {"CAPREF_ST", OperandLayout::U16_U16_U16, {OperandKind::Reg, OperandKind::Reg, OperandKind::ImmU16, OperandKind::None}, 3},
+ }};
+ 
+ static_assert(kOpInfo.size() == opCount(), "opcode table out of date");
+diff --git a/vm/tests/support/bytecode_builder.cpp b/vm/tests/support/bytecode_builder.cpp
+index 5c21e01..ff3e846 100644
+--- a/vm/tests/support/bytecode_builder.cpp
++++ b/vm/tests/support/bytecode_builder.cpp
+@@ -407,6 +407,18 @@ void BytecodeBuilder::emitStField(uint16_t ro, uint16_t fieldIndex, uint16_t rs)
+   emitU16(rs);
+ }
+ 
++void BytecodeBuilder::emitCapRefNew(uint16_t rd, uint16_t rs, uint16_t kind) {
++  emitTernary(Op::CAPREF_NEW, rd, rs, kind);
++}
++
++void BytecodeBuilder::emitCapRefLd(uint16_t rd, uint16_t cell, uint16_t kind) {
++  emitTernary(Op::CAPREF_LD, rd, cell, kind);
++}
++
++void BytecodeBuilder::emitCapRefSt(uint16_t cell, uint16_t rs, uint16_t kind) {
++  emitTernary(Op::CAPREF_ST, cell, rs, kind);
++}
++
+ void BytecodeBuilder::emitBr(LabelId target) {
+   emitOp(Op::BR);
+   emitBranchPlaceholder(target);
+diff --git a/vm/tests/support/bytecode_builder.h b/vm/tests/support/bytecode_builder.h
+index 35c2de5..2534cac 100644
+--- a/vm/tests/support/bytecode_builder.h
++++ b/vm/tests/support/bytecode_builder.h
+@@ -156,6 +156,13 @@ class BytecodeBuilder {
+   void emitLdField(uint16_t rd, uint16_t ro, uint16_t fieldIndex);
+   void emitStField(uint16_t ro, uint16_t fieldIndex, uint16_t rs);
+ 
++  // === Capture references (capture study prototype) ===
++  // kind: 0 = 32-bit scalar, 1 = 64-bit scalar, 2 = reference (CaptureRefKind).
++
++  void emitCapRefNew(uint16_t rd, uint16_t rs, uint16_t kind);
++  void emitCapRefLd(uint16_t rd, uint16_t cell, uint16_t kind);
++  void emitCapRefSt(uint16_t cell, uint16_t rs, uint16_t kind);
++
+   // === Control flow ===
+ 
+   // Unconditional branch to label
+-- 
+2.53.0
+
+
+From f3147a510d8fbb80d39cdc603d0eba8163eaa6b7 Mon Sep 17 00:00:00 2001
+From: Robert O'Donnell <noreply@github.com>
+Date: Wed, 25 Nov 2026 21:00:27 +0000
+Subject: [PATCH 2/3] Capture study prototype: tests for capture reference
+ cells
+
+Portable interpreter cases (shared handles, callee mutation, 64-bit cells,
+collection, cycles, store barrier, exited store, bad handles), plus native
+heap, promotion, isolate transfer, verifier and disassembler cases.
+
+---
+ vm/CMakeLists.txt                       |   1 +
+ vm/tests/native/isolate_tests.cpp       |  15 ++
+ vm/tests/native/promotion_tests.cpp     |  35 +++
+ vm/tests/native/vm_disasm_tests.cpp     |  13 ++
+ vm/tests/native/vm_gc_tests.cpp         |  84 +++++++
+ vm/tests/native/vm_verifier_tests.cpp   |  76 ++++++
+ vm/tests/portable/capture_ref_tests.cpp | 299 ++++++++++++++++++++++++
+ 7 files changed, 523 insertions(+)
+ create mode 100644 vm/tests/portable/capture_ref_tests.cpp
+
+diff --git a/vm/CMakeLists.txt b/vm/CMakeLists.txt
+index 8db6802..74d7b9e 100644
+--- a/vm/CMakeLists.txt
++++ b/vm/CMakeLists.txt
+@@ -326,6 +326,7 @@ if(rill_vm_tests OR (EMSCRIPTEN AND PROJECT_IS_TOP_LEVEL))
+     tests/portable/resource_budget_tests.cpp
+     tests/portable/native_receiver_tests.cpp
+     tests/portable/struct_return_tests.cpp
++    tests/portable/capture_ref_tests.cpp
+     tests/support/bytecode_builder.cpp
+   )
+   target_link_libraries(rill_vm_portable_tests PRIVATE rill_vm rill_ieee754)
+diff --git a/vm/tests/native/isolate_tests.cpp b/vm/tests/native/isolate_tests.cpp
+index 1bd9209..deff8f0 100644
+--- a/vm/tests/native/isolate_tests.cpp
++++ b/vm/tests/native/isolate_tests.cpp
+@@ -1690,4 +1690,19 @@ TEST_CASE("P34 integration - global registry singleton") {
+   globalIsolateRegistry().clear();
+ }
+ 
++// Capture study prototype.
++TEST_CASE("bootstrap refuses a closure that captures a capture reference cell") {
++  for (const auto typeId : {kCaptureRefI32TypeId, kCaptureRefI64TypeId, kCaptureRefRefTypeId}) {
++    NativeBootstrapFixture fixture;
++    const auto cell = fixture.source.allocObject(typeId, typeId == kCaptureRefI64TypeId ? 2 : 1);
++    (*fixture.sourceFields().fields)[fixture.program.classLayouts[1].headerSlots] = cell;
++    ByteVec encoded;
++    BootstrapTransferError error;
++    CHECK_FALSE(encodeIsolateBootstrap(fixture.source, fixture.program, fixture.parent,
++                                      fixture.closure, fixture.arguments, encoded, error));
++    CHECK(error.code == TrapCode::InvalidTransfer);
++    CHECK(error.reason.find("capture reference") != std::string::npos);
++  }
++}
++
+ }  // namespace caldril::vm
+diff --git a/vm/tests/native/promotion_tests.cpp b/vm/tests/native/promotion_tests.cpp
+index c92e1a5..a7cb98f 100644
+--- a/vm/tests/native/promotion_tests.cpp
++++ b/vm/tests/native/promotion_tests.cpp
+@@ -731,4 +731,39 @@ TEST_CASE("promotion preserves a shared cycle and rejects invalid witness dead s
+   }
+ }
+ 
++// Capture study prototype.
++TEST_CASE("promotion copies a capture reference cell and keeps sharing inside the promoted graph") {
++  PromotionFixture fixture;
++  const auto slots = fixture.program.classLayouts[kNodeType].totalSlots();
++  const auto first = fixture.memory.allocObjectInStore(kNodeType, slots, fixture.childStore);
++  const auto second = fixture.memory.allocObjectInStore(kNodeType, slots, fixture.childStore);
++  const auto cell = fixture.memory.allocObjectInStore(kCaptureRefRefTypeId, 1, fixture.childStore);
++  const auto wide = fixture.memory.allocObjectInStore(kCaptureRefI64TypeId, 2, fixture.childStore);
++  const auto text = fixture.memory.allocStringInStore("captured", fixture.childStore);
++  fixture.setObjectFields(cell, {text});
++  fixture.setObjectFields(wide, {0x11111111, 0x22222222});
++  // Two closure-like objects share the reference cell.
++  fixture.setObjectFields(first, {0, cell, second});
++  fixture.setObjectFields(second, {0, cell, wide});
++
++  const auto promoted = fixture.promote(kNodeType, first);
++  const auto firstView = fixture.object(promoted);
++  const auto promotedCell = (*firstView.fields)[1];
++  const auto secondView = fixture.object((*firstView.fields)[2]);
++  CHECK(promotedCell != cell);
++  CHECK((*secondView.fields)[1] == promotedCell);
++  CHECK(fixture.memory.getOwnerStore(promotedCell) == kRootStoreId);
++  const auto cellView = fixture.object(promotedCell);
++  CHECK(cellView.typeId == kCaptureRefRefTypeId);
++  CHECK(fixture.memory.getOwnerStore((*cellView.fields)[0]) == kRootStoreId);
++  const auto wideView = fixture.object((*secondView.fields)[2]);
++  CHECK(wideView.typeId == kCaptureRefI64TypeId);
++  CHECK(*wideView.fields == std::vector<int32_t>{0x11111111, 0x22222222});
++
++  // The original cell is a different cell: a holder outside the promoted
++  // graph no longer shares the binding.
++  fixture.setObjectFields(cell, {0});
++  CHECK((*fixture.object(promotedCell).fields)[0] != 0);
++}
++
+ } // namespace caldril::vm
+diff --git a/vm/tests/native/vm_disasm_tests.cpp b/vm/tests/native/vm_disasm_tests.cpp
+index 2000726..e571fad 100644
+--- a/vm/tests/native/vm_disasm_tests.cpp
++++ b/vm/tests/native/vm_disasm_tests.cpp
+@@ -159,4 +159,17 @@ TEST_CASE("vm_disasm call_virt") {
+   CHECK(text.find("CALL_VIRT 2, r1, 0, vmethod 3") != std::string::npos);
+ }
+ 
++// Capture study prototype.
++TEST_CASE("vm_disasm names the capture reference instructions") {
++  BytecodeBuilder builder;
++  builder.emitCapRefNew(1, 0, 2);
++  builder.emitCapRefLd(2, 1, 2);
++  builder.emitCapRefSt(1, 2, 2);
++  auto fn = buildFunction("main", 3, 0, builder);
++  const auto text = disasm(fn);
++  CHECK(text.find("0000: CAPREF_NEW r1, r0, 2") != std::string::npos);
++  CHECK(text.find("0007: CAPREF_LD r2, r1, 2") != std::string::npos);
++  CHECK(text.find("000e: CAPREF_ST r1, r2, 2") != std::string::npos);
++}
++
+ } // namespace caldril::vm
+diff --git a/vm/tests/native/vm_gc_tests.cpp b/vm/tests/native/vm_gc_tests.cpp
+index 7029b89..601a3b7 100644
+--- a/vm/tests/native/vm_gc_tests.cpp
++++ b/vm/tests/native/vm_gc_tests.cpp
+@@ -666,4 +666,88 @@ TEST_CASE("opaque transport and generic ABI cells pin retired identities without
+   }
+ }
+ 
++// Capture study prototype.
++TEST_CASE("capture reference cells are traced by kind and charged by slot count") {
++  LoadedProgram program;
++  program.classLayouts.resize(2);
++  program.classLayouts[1].isValid = true;
++  program.classLayouts[1].headerSlots = VmModule::kObjectHeaderSlots;
++  program.classLayouts[1].fieldCount = 1;
++  program.classLayouts[1].fieldIsRef = {1};
++  const uint16_t classSlots = program.classLayouts[1].totalSlots();
++  RootSetView roots;
++  roots.program = &program;
++  auto fields = [](GcMemoryManager& memory, int32_t handle) {
++    IMemoryManager::ObjectViewMut view;
++    REQUIRE(memory.tryGetObjectMut(static_cast<uint32_t>(handle) >> 2, view));
++    REQUIRE(view.fields);
++    return view.fields;
++  };
++  auto live = [](GcMemoryManager& memory, int32_t handle) {
++    IMemoryManager::ObjectView view;
++    return memory.tryGetObject(static_cast<uint32_t>(handle) >> 2, view);
++  };
++
++  SUBCASE("charged bytes and allocation counts") {
++    GcMemoryManager memory{VmConfig{}};
++    const auto budget = memory.allocationBudget();
++    const auto charged = [&](uint32_t typeId, uint16_t slots) {
++      const auto bytes = budget->used;
++      const auto count = budget->liveAllocations;
++      memory.allocObject(typeId, slots);
++      CHECK(budget->liveAllocations == count + 1);
++      return budget->used - bytes;
++    };
++    CHECK(charged(1, classSlots) == 40);                 // one-field class object
++    CHECK(charged(1, static_cast<uint16_t>(classSlots + 1)) == 44); // one 64-bit or wide field
++    CHECK(charged(kCaptureRefI32TypeId, captureRefSlots(CaptureRefKind::I32)) == 36);
++    CHECK(charged(kCaptureRefRefTypeId, captureRefSlots(CaptureRefKind::Ref)) == 36);
++    CHECK(charged(kCaptureRefI64TypeId, captureRefSlots(CaptureRefKind::I64)) == 40);
++  }
++
++  SUBCASE("a reference cell keeps its referent alive; a scalar cell does not") {
++    GcMemoryManager memory{VmConfig{}};
++    const auto environment = memory.allocObject(1, classSlots);
++    const auto cell = memory.allocObject(kCaptureRefRefTypeId, 1);
++    const auto target = memory.allocObject(1, classSlots);
++    const auto scalarCell = memory.allocObject(kCaptureRefI32TypeId, 1);
++    const auto untraced = memory.allocObject(1, classSlots);
++    const auto wideCell = memory.allocObject(kCaptureRefI64TypeId, 2);
++    const auto alsoUntraced = memory.allocObject(1, classSlots);
++    (*fields(memory, environment))[1] = cell;
++    (*fields(memory, cell))[0] = target;
++    (*fields(memory, scalarCell))[0] = untraced;      // handle-shaped scalar bits
++    (*fields(memory, wideCell))[0] = alsoUntraced;
++    (*fields(memory, wideCell))[1] = alsoUntraced;
++    roots.retainedReferences = {environment, scalarCell, wideCell};
++    memory.collect(roots);
++    CHECK(live(memory, cell));
++    CHECK(live(memory, target));
++    CHECK(live(memory, scalarCell));
++    CHECK(live(memory, wideCell));
++    CHECK_FALSE(live(memory, untraced));
++    CHECK_FALSE(live(memory, alsoUntraced));
++    CHECK(memory.stats().liveObjects == 5);
++  }
++
++  SUBCASE("an object -> cell -> object cycle is kept while rooted and reclaimed after") {
++    GcMemoryManager memory{VmConfig{}};
++    const auto budget = memory.allocationBudget();
++    const auto object = memory.allocObject(1, classSlots);
++    const auto cell = memory.allocObject(kCaptureRefRefTypeId, 1);
++    (*fields(memory, object))[1] = cell;
++    (*fields(memory, cell))[0] = object;
++    roots.retainedReferences = {cell};
++    memory.collect(roots);
++    CHECK(live(memory, object));
++    CHECK(live(memory, cell));
++    CHECK(budget->used == 76);
++    roots.retainedReferences.clear();
++    memory.collect(roots);
++    CHECK(memory.stats().liveObjects == 0);
++    CHECK(budget->used == 0);
++    CHECK(budget->liveAllocations == 0);
++  }
++}
++
+ } // namespace caldril::vm
+diff --git a/vm/tests/native/vm_verifier_tests.cpp b/vm/tests/native/vm_verifier_tests.cpp
+index 437e489..539af73 100644
+--- a/vm/tests/native/vm_verifier_tests.cpp
++++ b/vm/tests/native/vm_verifier_tests.cpp
+@@ -998,4 +998,80 @@ TEST_CASE("VM verifier rejects a targeted rethrow that does not name a catch han
+   CHECK(error.find("rethrow target is not a catch handler") != std::string::npos);
+ }
+ 
++// Capture study prototype.
++TEST_CASE("VM verifier checks capture reference registers, kinds and value register types") {
++  using T = VmValueType;
++  struct Case {
++    Op op;
++    uint16_t a, b, kind;
++    std::vector<T> regs;
++    const char* expected; // nullptr: verifies
++  };
++  // capref_new rd, rs, kind / capref_ld rd, cell, kind / capref_st cell, rs, kind
++  const std::vector<Case> cases = {
++      {Op::CAPREF_NEW, 0, 1, 0, {T::Object, T::I32}, nullptr},
++      {Op::CAPREF_NEW, 0, 1, 1, {T::Object, T::F64}, nullptr},
++      {Op::CAPREF_NEW, 0, 1, 2, {T::Object, T::String}, nullptr},
++      {Op::CAPREF_LD, 1, 0, 0, {T::Object, T::F32}, nullptr},
++      {Op::CAPREF_LD, 1, 0, 1, {T::Object, T::I64}, nullptr},
++      {Op::CAPREF_ST, 0, 1, 2, {T::Object, T::Array}, nullptr},
++      {Op::CAPREF_ST, 0, 1, 0, {}, nullptr}, // untyped functions check bounds and kind only
++      // Register bounds.
++      {Op::CAPREF_NEW, 2, 1, 0, {T::Object, T::I32}, "invalid reg"},
++      {Op::CAPREF_NEW, 0, 2, 0, {T::Object, T::I32}, "invalid reg"},
++      {Op::CAPREF_LD, 2, 0, 0, {T::Object, T::I32}, "invalid reg"},
++      {Op::CAPREF_LD, 1, 2, 0, {T::Object, T::I32}, "invalid reg"},
++      {Op::CAPREF_ST, 2, 1, 0, {T::Object, T::I32}, "invalid reg"},
++      {Op::CAPREF_ST, 0, 2, 0, {T::Object, T::I32}, "invalid reg"},
++      // The kind immediate.
++      {Op::CAPREF_NEW, 0, 1, 3, {T::Object, T::I32}, "invalid capture reference kind"},
++      {Op::CAPREF_LD, 1, 0, 3, {T::Object, T::I32}, "invalid capture reference kind"},
++      {Op::CAPREF_ST, 0, 1, 0xFFFF, {T::Object, T::I32}, "invalid capture reference kind"},
++      {Op::CAPREF_ST, 0, 1, 3, {}, "invalid capture reference kind"},
++      // The cell register is an object register.
++      {Op::CAPREF_NEW, 0, 1, 0, {T::I32, T::I32}, "expects object reg r0"},
++      {Op::CAPREF_LD, 1, 0, 0, {T::String, T::I32}, "expects object reg r0"},
++      {Op::CAPREF_ST, 0, 1, 0, {T::I64, T::I32}, "expects object reg r0"},
++      // The value register agrees with the kind.
++      {Op::CAPREF_NEW, 0, 1, 0, {T::Object, T::I64}, "does not match the capture reference kind"},
++      {Op::CAPREF_NEW, 0, 1, 1, {T::Object, T::I32}, "does not match the capture reference kind"},
++      {Op::CAPREF_NEW, 0, 1, 2, {T::Object, T::I32}, "does not match the capture reference kind"},
++      {Op::CAPREF_LD, 1, 0, 0, {T::Object, T::Object}, "does not match the capture reference kind"},
++      {Op::CAPREF_LD, 1, 0, 2, {T::Object, T::F64}, "does not match the capture reference kind"},
++      {Op::CAPREF_ST, 0, 1, 1, {T::Object, T::String}, "does not match the capture reference kind"},
++      // A 32-bit cell never carries a capability, an address, a token or a type id.
++      {Op::CAPREF_NEW, 0, 1, 0, {T::Object, T::Cap}, "does not match the capture reference kind"},
++      {Op::CAPREF_ST, 0, 1, 0, {T::Object, T::Addr}, "does not match the capture reference kind"},
++      {Op::CAPREF_LD, 1, 0, 0, {T::Object, T::Token}, "does not match the capture reference kind"},
++      {Op::CAPREF_LD, 1, 0, 0, {T::Object, T::TypeId}, "does not match the capture reference kind"},
++  };
++  for (std::size_t index = 0; index < cases.size(); ++index) {
++    const auto& item = cases[index];
++    BytecodeBuilder builder;
++    builder.emitTernary(item.op, item.a, item.b, item.kind);
++    auto fn = test::buildFunction("capref", 2, 0, builder);
++    fn.regTypes = item.regs;
++    auto module = test::buildModule({fn}, 0);
++    std::string error;
++    const bool verified = verify(module, &error);
++    INFO("case " << index << " " << opName(item.op) << ": " << error);
++    CHECK(verified == (item.expected == nullptr));
++    if (item.expected != nullptr)
++      CHECK(error.find(item.expected) != std::string::npos);
++  }
++}
++
++TEST_CASE("VM verifier rejects truncated capture reference instructions") {
++  for (const auto op : {Op::CAPREF_NEW, Op::CAPREF_LD, Op::CAPREF_ST}) {
++    VmFunction fn;
++    fn.name = "truncated";
++    fn.regCount = 2;
++    fn.code = {static_cast<uint8_t>(op), 0, 0, 1, 0, 0}; // the kind's high byte is missing
++    auto module = test::buildModule({fn}, 0);
++    std::string error;
++    CHECK_FALSE(verify(module, &error));
++    CHECK(error.find("truncated opcode") != std::string::npos);
++  }
++}
++
+ } // namespace caldril::vm
+diff --git a/vm/tests/portable/capture_ref_tests.cpp b/vm/tests/portable/capture_ref_tests.cpp
+new file mode 100644
+index 0000000..54b5338
+--- /dev/null
++++ b/vm/tests/portable/capture_ref_tests.cpp
+@@ -0,0 +1,299 @@
++// Capture references (capture study prototype): CAPREF_NEW, CAPREF_LD and
++// CAPREF_ST executed through the interpreter. Portable, so the same cases run
++// in the WebAssembly build.
++
++#include <doctest.h>
++
++#include <string>
++#include <vector>
++#include "runtime/vm/intrinsic_abi.h"
++#include "runtime/vm/verifier.h"
++#include "runtime/vm/vm_exec.h"
++#include "support/bytecode_builder.h"
++#include "support/vm_test_helpers.h"
++
++using namespace caldril::vm;
++
++namespace {
++
++constexpr uint16_t kI32 = static_cast<uint16_t>(CaptureRefKind::I32);
++constexpr uint16_t kI64 = static_cast<uint16_t>(CaptureRefKind::I64);
++constexpr uint16_t kRef = static_cast<uint16_t>(CaptureRefKind::Ref);
++
++constexpr auto I = VmValueType::I32;
++constexpr auto O = VmValueType::Object;
++constexpr auto L = VmValueType::I64;
++constexpr auto B = VmValueType::Bool;
++
++// Type 1: a closure-like environment with one reference field.
++// Type 2: a class with one i32 field.
++void addClasses(ModuleImage& module) {
++  module.classLayouts.resize(3);
++  for (uint32_t type = 1; type <= 2; ++type) {
++    auto& layout = module.classLayouts[type];
++    layout.isValid = true;
++    layout.headerSlots = VmModule::kObjectHeaderSlots;
++    layout.fieldCount = 1;
++    layout.fieldIsRef = {static_cast<uint8_t>(type == 1 ? 1 : 0)};
++  }
++  module.typeIsRef.resize(3, 0);
++  module.typeIsRef[1] = 1;
++  module.typeIsRef[2] = 1;
++}
++
++VmExecResult run(BytecodeBuilder& code, std::vector<VmValueType> regs,
++                 VmConfig config = VmConfig{}) {
++  auto fn = test::buildFunction("main", static_cast<uint16_t>(regs.size()), 0, code);
++  fn.regTypes = std::move(regs);
++  auto module = test::buildModule({fn}, 0);
++  addClasses(module);
++  return exec(module, 0, config);
++}
++
++} // namespace
++
++TEST_CASE("capref: two handles to one 32-bit cell observe each other's stores") {
++  BytecodeBuilder code;
++  code.emitI32Const(1, 7);
++  code.emitCapRefNew(2, 1, kI32);
++  code.emitNewObj(3, 1);
++  code.emitStField(3, 0, 2);     // the environment captures the cell
++  code.emitLdField(4, 3, 0);     // a second handle, as a closure would load it
++  code.emitCapRefLd(5, 4, kI32);
++  code.emitI32Const(6, 35);
++  code.emitI32Add(5, 5, 6);
++  code.emitCapRefSt(4, 5, kI32); // write through the closure's handle
++  code.emitCapRefLd(0, 2, kI32); // the declaring frame sees 42
++  code.emitI32Const(6, 100);
++  code.emitCapRefSt(2, 6, kI32); // write through the declaring frame's handle
++  code.emitCapRefLd(5, 4, kI32); // the closure sees 100
++  code.emitI32Add(0, 0, 5);
++  code.emitRet(0);
++  const auto result = run(code, {I, I, O, O, O, I, I});
++  INFO(result.trapMsg);
++  CHECK_FALSE(result.trapped);
++  CHECK(result.value == 142);
++}
++
++TEST_CASE("capref: a callee mutates the caller's variable through the cell") {
++  BytecodeBuilder inc;
++  inc.emitLdLocal(1, 0);
++  inc.emitCapRefLd(2, 1, kI32);
++  inc.emitI32Const(3, 1);
++  inc.emitI32Add(2, 2, 3);
++  inc.emitCapRefSt(1, 2, kI32);
++  inc.emitRet(2);
++  auto callee = test::buildFunction("increment", 4, 1, inc, 1);
++  callee.regTypes = {I, O, I, I};
++  callee.localTypes = {O};
++  callee.localStorage.resize(1);
++
++  BytecodeBuilder code;
++  code.emitI32Const(2, 40);
++  code.emitCapRefNew(3, 2, kI32);
++  code.emitMov(1, 3);
++  code.emitCall(0);
++  code.emitMov(1, 3);
++  code.emitCall(0);
++  code.emitCapRefLd(0, 3, kI32);
++  code.emitRet(0);
++  auto caller = test::buildFunction("main", 4, 0, code);
++  caller.regTypes = {I, O, I, O};
++  const auto result = exec(test::buildModule({callee, caller}, 1), 1);
++  INFO(result.trapMsg);
++  CHECK_FALSE(result.trapped);
++  CHECK(result.value == 42);
++}
++
++TEST_CASE("capref: a 64-bit cell moves a whole cell") {
++  BytecodeBuilder code;
++  code.emitI64Const(1, 0x1122334455667788LL);
++  code.emitCapRefNew(2, 1, kI64);
++  code.emitMov(3, 2);
++  code.emitI64Const(4, 1);
++  code.emitCapRefLd(5, 3, kI64);
++  code.emitTernary(Op::I64_ADD, 5, 5, 4);
++  code.emitCapRefSt(3, 5, kI64);
++  code.emitCapRefLd(6, 2, kI64);
++  code.emitI64Const(7, 0x1122334455667789LL);
++  code.emitTernary(Op::I64_EQ, 0, 6, 7);
++  code.emitRet(0);
++  const auto result = run(code, {B, L, O, O, L, L, L, L});
++  INFO(result.trapMsg);
++  CHECK_FALSE(result.trapped);
++  CHECK(result.value == 1);
++}
++
++TEST_CASE("capref: a reference cell reachable only through an object field survives collection") {
++  for (const uint32_t threshold : {0u, 1u}) {
++    BytecodeBuilder code;
++    code.emitNewObj(1, 2);            // the captured value
++    code.emitI32Const(2, 1234);
++    code.emitStField(1, 0, 2);
++    code.emitCapRefNew(3, 1, kRef);
++    code.emitNewObj(4, 1);            // the closure-like environment
++    code.emitStField(4, 0, 3);
++    code.emitI32Const(1, 0);          // drop every direct handle
++    code.emitI32Const(3, 0);
++    for (int i = 0; i < 8; ++i)
++      code.emitNewObj(5, 2);          // garbage that reuses freed slots
++    code.emitIntrinsic(static_cast<uint16_t>(IntrinsicId::GcCollect), 0);
++    for (int i = 0; i < 8; ++i)
++      code.emitNewObj(5, 2);
++    code.emitLdField(3, 4, 0);
++    code.emitCapRefLd(1, 3, kRef);
++    code.emitLdField(0, 1, 0);
++    code.emitRet(0);
++    VmConfig config;
++    if (threshold != 0)
++      config.gcAllocThreshold = threshold; // also collect at every allocation
++    const auto result = run(code, {I, O, I, O, O, O}, config);
++    INFO(result.trapMsg);
++    CHECK_FALSE(result.trapped);
++    CHECK(result.value == 1234);
++  }
++}
++
++TEST_CASE("capref: an object and its cell may form a cycle and stay usable across collection") {
++  BytecodeBuilder code;
++  code.emitI32Const(1, 0);
++  code.emitCapRefNew(2, 1, kRef);  // a null reference cell
++  code.emitNewObj(3, 1);
++  code.emitStField(3, 0, 2);       // object -> cell
++  code.emitCapRefSt(2, 3, kRef);   // cell -> object
++  code.emitI32Const(2, 0);
++  code.emitIntrinsic(static_cast<uint16_t>(IntrinsicId::GcCollect), 0);
++  code.emitLdField(2, 3, 0);
++  code.emitCapRefLd(4, 2, kRef);
++  code.emitLdField(5, 4, 0);       // back at the cell
++  code.emitTernary(Op::I32_EQ, 0, 5, 2);
++  code.emitRet(0);
++  const auto result = run(code, {B, O, O, O, O, O});
++  INFO(result.trapMsg);
++  CHECK_FALSE(result.trapped);
++  CHECK(result.value == 1);
++}
++
++TEST_CASE("capref: storing a child-store reference into a root-store cell traps CrossStoreRef") {
++  for (const bool atAllocation : {false, true}) {
++    BytecodeBuilder code;
++    if (atAllocation) {
++      // The initial value takes the barrier too: the root-store object may be
++      // captured by a cell in the child store, never the reverse.
++      code.emitNewObj(1, 2);
++      code.emitEnterStore();
++      code.emitCapRefNew(2, 1, kRef);  // child cell -> root object: legal
++      code.emitNewObj(3, 1);
++      code.emitStField(3, 0, 2);       // child object -> child cell: legal
++      code.emitExitStore();
++      code.emitI32Const(4, 0);
++      code.emitCapRefNew(2, 4, kRef);  // a root cell
++      code.emitEnterStore();
++      code.emitNewObj(3, 2);
++      code.emitCapRefSt(2, 3, kRef);   // root cell -> child object: illegal
++    } else {
++      code.emitI32Const(4, 0);
++      code.emitCapRefNew(2, 4, kRef);
++      code.emitEnterStore();
++      code.emitNewObj(3, 2);
++      code.emitCapRefSt(2, 3, kRef);
++    }
++    code.emitExitStore();
++    code.emitI32Const(0, 0);
++    code.emitRet(0);
++    const auto result = run(code, {I, O, O, O, O});
++    INFO(result.trapMsg);
++    CHECK(result.trapped);
++    CHECK(result.code == TrapCode::CrossStoreRef);
++  }
++}
++
++TEST_CASE("capref: a cell allocated in an exited store traps on load and on store") {
++  for (const bool store : {false, true}) {
++    BytecodeBuilder code;
++    code.emitI32Const(1, 5);
++    code.emitEnterStore();
++    code.emitCapRefNew(2, 1, kI32);
++    code.emitExitStore();
++    if (store) code.emitCapRefSt(2, 1, kI32);
++    else code.emitCapRefLd(0, 2, kI32);
++    code.emitRet(0);
++    const auto result = run(code, {I, I, O});
++    INFO(result.trapMsg);
++    CHECK(result.trapped);
++    CHECK(result.code == TrapCode::InvalidHandle);
++  }
++}
++
++TEST_CASE("capref: null, wrong-kind and non-cell handles trap without touching memory") {
++  // 0 null handle, 1 wrong kind, 2 a class object used as a cell,
++  // 3 a cell used as a class object, 4 a string used as a cell.
++  for (int scenario = 0; scenario < 5; ++scenario) {
++    for (const bool store : {false, true}) {
++      BytecodeBuilder code;
++      code.emitI32Const(1, 9);
++      switch (scenario) {
++        case 0: code.emitI32Const(2, 0); break;
++        case 1: code.emitCapRefNew(2, 1, kI32); break;
++        case 2: code.emitNewObj(2, 2); break;
++        case 3: code.emitCapRefNew(2, 1, kI32); break;
++        default: code.emitStringConst(2, 0); break;
++      }
++      const auto kind = scenario == 1 ? kRef : kI32;
++      if (scenario == 3) {
++        if (store) code.emitStField(2, 0, 1);
++        else code.emitLdField(0, 2, 0);
++      } else if (scenario == 1 && store) {
++        code.emitCapRefSt(2, 2, kind);
++      } else if (store) {
++        code.emitCapRefSt(2, 1, kind);
++      } else {
++        code.emitCapRefLd(scenario == 1 ? 3 : 0, 2, kind);
++      }
++      code.emitI32Const(0, 0);
++      code.emitRet(0);
++      const auto result = run(code, {I, I, scenario == 4 ? VmValueType::String : O, O});
++      INFO("scenario " << scenario << " store " << store << ": " << result.trapMsg);
++      CHECK(result.trapped);
++      const auto expected = scenario == 0 ? TrapCode::NullDeref
++          : scenario == 4 ? TrapCode::InvalidHandle
++          : TrapCode::TypeMismatch;
++      CHECK(result.code == expected);
++    }
++  }
++}
++
++TEST_CASE("capref: a 32-bit cell holding handle-shaped bits is not traced") {
++  // The scalar cell keeps the bits of a dead object's handle. The slot is
++  // reclaimed and reused; reading the bits back is harmless and equal.
++  BytecodeBuilder code;
++  code.emitNewObj(1, 2);
++  code.emitMov(2, 1);               // r2 is an i32 register: the raw bits
++  code.emitCapRefNew(3, 2, kI32);
++  code.emitI32Const(1, 0);
++  code.emitIntrinsic(static_cast<uint16_t>(IntrinsicId::GcCollect), 0);
++  code.emitCapRefLd(4, 3, kI32);
++  code.emitTernary(Op::I32_EQ, 0, 4, 2);
++  code.emitRet(0);
++  const auto result = run(code, {B, O, I, O, I});
++  INFO(result.trapMsg);
++  CHECK_FALSE(result.trapped);
++  CHECK(result.value == 1);
++}
++
++TEST_CASE("capref: an out-of-range kind immediate traps when the code was not verified") {
++  for (const auto op : {Op::CAPREF_NEW, Op::CAPREF_LD, Op::CAPREF_ST}) {
++    BytecodeBuilder code;
++    code.emitI32Const(1, 1);
++    code.emitCapRefNew(2, 1, kI32);
++    code.emitTernary(op, 2, op == Op::CAPREF_LD ? 2 : 1, 3);
++    code.emitRet(0);
++    auto fn = test::buildFunction("main", 3, 0, code);
++    std::string error;
++    auto module = test::buildModule({fn}, 0);
++    CHECK_FALSE(verify(module, &error));
++    CHECK(error.find("invalid capture reference kind") != std::string::npos);
++    const auto result = exec(module, 0);
++    CHECK(result.trapped);
++  }
++}
+-- 
+2.53.0
+
+
+From 005e1578956794a0513a3935480e3326a0cd7c3c Mon Sep 17 00:00:00 2001
+From: Robert O'Donnell <noreply@github.com>
+Date: Wed, 25 Nov 2026 21:09:28 +0000
+Subject: [PATCH 3/3] Capture study prototype: access and allocation
+ micro-benchmark
+
+rill_vm_capture_bench times interpreted round trips through a class field, a
+wide field, a CaptureRef cell and a register, for the native and Emscripten
+builds, and prints charged bytes and allocation counts per cell.
+
+---
+ vm/CMakeLists.txt                         |  24 +++
+ vm/tests/benchmarks/README.md             |  15 ++
+ vm/tests/benchmarks/capture_ref_bench.cpp | 240 ++++++++++++++++++++++
+ 3 files changed, 279 insertions(+)
+ create mode 100644 vm/tests/benchmarks/capture_ref_bench.cpp
+
+diff --git a/vm/CMakeLists.txt b/vm/CMakeLists.txt
+index 74d7b9e..b632091 100644
+--- a/vm/CMakeLists.txt
++++ b/vm/CMakeLists.txt
+@@ -379,6 +379,30 @@ if(rill_vm_tests AND NOT EMSCRIPTEN)
+   add_test(NAME host-abi-faults COMMAND rill_vm_abi_fault_tests)
+ endif()
+ 
++# Capture study prototype: the shared-variable access benchmark, for the
++# native build and, under Node, for the WebAssembly build. Not part of any
++# default build.
++if(rill_vm_tests OR (EMSCRIPTEN AND PROJECT_IS_TOP_LEVEL))
++  add_executable(rill_vm_capture_bench
++    tests/benchmarks/capture_ref_bench.cpp
++    tests/support/bytecode_builder.cpp
++  )
++  target_link_libraries(rill_vm_capture_bench PRIVATE rill_vm rill_ieee754)
++  target_include_directories(rill_vm_capture_bench PRIVATE
++    "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
++  target_compile_features(rill_vm_capture_bench PRIVATE cxx_std_20)
++  rill_vm_enable_warnings(rill_vm_capture_bench)
++  set_target_properties(rill_vm_capture_bench PROPERTIES EXCLUDE_FROM_ALL TRUE)
++  if(EMSCRIPTEN)
++    set(rill_vm_capture_bench_directory "${CMAKE_CURRENT_BINARY_DIR}/capture-bench")
++    file(WRITE "${rill_vm_capture_bench_directory}/package.json" "{ \"type\": \"commonjs\" }\n")
++    set_target_properties(rill_vm_capture_bench PROPERTIES
++      RUNTIME_OUTPUT_DIRECTORY "${rill_vm_capture_bench_directory}")
++    target_link_options(rill_vm_capture_bench PRIVATE
++      "-sENVIRONMENT=node" "-sEXIT_RUNTIME=1" "-sALLOW_MEMORY_GROWTH=1")
++  endif()
++endif()
++
+ # A module that carries a service of its own beside the browser host
+ # (rill_browser_add_native_service), as a consumer's would; the browser tests
+ # drive it under Node (vm/tests/browser/native-service-wasm.test.mjs).
+diff --git a/vm/tests/benchmarks/README.md b/vm/tests/benchmarks/README.md
+index 2a08c24..7c744a6 100644
+--- a/vm/tests/benchmarks/README.md
++++ b/vm/tests/benchmarks/README.md
+@@ -117,3 +117,18 @@ heap outside its root set must balance `IMemoryManager::pinHandle` and
+ protect allocation identity, not payload liveness; use a traced root if the
+ payload must survive. Debugger pins end with the session. No consumer repository
+ was edited.
++
++## Capture reference access (capture study prototype)
++
++`capture_ref_bench.cpp` (CMake target `rill_vm_capture_bench`, excluded from
++the default build) runs interpreted loops of load, add, store through a class
++field, a wide field, a CaptureRef cell and a register, then an
++allocate-and-initialise loop, and prints the charged bytes per cell.
++
++```sh
++cmake --build --preset linux-gcc-release --target rill_vm_capture_bench   # from vm
++taskset -c 5 out/build/linux-gcc/Release/rill_vm_capture_bench 10000000 7 2000000
++# WebAssembly: configure out/build/emscripten as eng/build-wasm.sh does, then
++cmake --build out/build/emscripten --target rill_vm_capture_bench
++node out/build/emscripten/capture-bench/rill_vm_capture_bench.js 10000000 7 2000000
++```
+diff --git a/vm/tests/benchmarks/capture_ref_bench.cpp b/vm/tests/benchmarks/capture_ref_bench.cpp
+new file mode 100644
+index 0000000..20cbf91
+--- /dev/null
++++ b/vm/tests/benchmarks/capture_ref_bench.cpp
+@@ -0,0 +1,240 @@
++// Capture study prototype: shared-variable access cost through the
++// interpreter, native and WebAssembly (target rill_vm_capture_bench).
++//
++//   rill_vm_capture_bench [iterations=10000000] [rounds=7] [allocations=2000000]
++//
++// Each access variant is one bytecode loop of `iterations` round trips
++// (load, add 1, store) plus the loop counter (add, compare, branch). Variants
++// run interleaved, `rounds` times each; the table gives the median, minimum
++// and maximum ns per iteration. The result of every run is checked.
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
++#include <string>
++#include <vector>
++
++#include "runtime/vm/memory/gc_heap.h"
++#include "runtime/vm/vm_exec.h"
++#include "support/bytecode_builder.h"
++#include "support/vm_test_helpers.h"
++
++using namespace caldril::vm;
++
++namespace {
++
++constexpr auto I = VmValueType::I32;
++constexpr auto O = VmValueType::Object;
++constexpr auto L = VmValueType::I64;
++constexpr auto B = VmValueType::Bool;
++constexpr auto T = VmValueType::TypeId;
++
++constexpr uint16_t kI32 = static_cast<uint16_t>(CaptureRefKind::I32);
++constexpr uint16_t kI64 = static_cast<uint16_t>(CaptureRefKind::I64);
++constexpr uint16_t kRef = static_cast<uint16_t>(CaptureRefKind::Ref);
++
++// Type 1: one i32 field. Type 2: two scalar slots (one 64-bit field, or one
++// type-parameter "wide" field). Type 3: one reference field.
++void addClasses(ModuleImage& module) {
++  module.classLayouts.resize(4);
++  for (uint32_t type = 1; type <= 3; ++type) {
++    auto& layout = module.classLayouts[type];
++    layout.isValid = true;
++    layout.headerSlots = VmModule::kObjectHeaderSlots;
++    layout.fieldCount = type == 2 ? 2 : 1;
++    layout.fieldIsRef.assign(layout.fieldCount, static_cast<uint8_t>(type == 3 ? 1 : 0));
++  }
++  module.typeIsRef.assign(4, 1);
++  module.typeIsRef[0] = 0;
++}
++
++struct Variant {
++  std::string name;
++  ModuleImage module;
++  int32_t expected = 0;
++  std::vector<double> nsPerIteration;
++};
++
++// Registers: r0 result, r1 counter, r2 limit, r3 one, r4 condition,
++// r5 the 32-bit value, r6 the cell or object, r7 a 64-bit value, r8 64-bit
++// one, r9 a second object, r10 a type id.
++Variant accessVariant(
++    std::string name, int32_t iterations,
++    const std::function<void(BytecodeBuilder&)>& setup,
++    const std::function<void(BytecodeBuilder&)>& body,
++    const std::function<void(BytecodeBuilder&)>& finish) {
++  BytecodeBuilder code;
++  code.emitI32Const(1, 0);
++  code.emitI32Const(2, iterations);
++  code.emitI32Const(3, 1);
++  code.emitI32Const(5, 0);
++  code.emitI64Const(7, 0);
++  code.emitI64Const(8, 1);
++  setup(code);
++  const auto loop = code.newLabel();
++  code.bind(loop);
++  body(code);
++  code.emitI32Add(1, 1, 3);
++  code.emitI32Lt(4, 1, 2);
++  code.emitBrTrue(4, loop);
++  finish(code);
++  code.emitRet(0);
++  auto fn = test::buildFunction("main", 11, 1, code);
++  fn.regTypes = {I, I, I, I, B, I, O, L, L, O, T};
++  fn.localTypes = {I};
++  fn.localStorage.resize(1);
++  Variant variant;
++  variant.name = std::move(name);
++  variant.module = test::buildModule({fn}, 0);
++  addClasses(variant.module);
++  variant.expected = iterations;
++  return variant;
++}
++
++double timeRun(Variant& variant) {
++  const auto start = std::chrono::steady_clock::now();
++  const auto result = exec(variant.module, 0);
++  const auto ns = std::chrono::duration<double, std::nano>(
++      std::chrono::steady_clock::now() - start).count();
++  if (result.trapped || result.value != variant.expected) {
++    std::fprintf(stderr, "%s: wrong result %d (expected %d) %s\n", variant.name.c_str(),
++                 result.value, variant.expected, result.trapMsg.c_str());
++    std::exit(1);
++  }
++  return ns;
++}
++
++void report(const char* title, std::vector<Variant>& variants, int32_t count, int rounds) {
++  for (int round = 0; round < rounds; ++round)
++    for (auto& variant : variants)
++      variant.nsPerIteration.push_back(timeRun(variant) / count);
++  std::printf("\n%s (%d per run, %d runs each, ns per iteration)\n", title, count, rounds);
++  std::printf("| Variant | Median | Min | Max | Runs |\n|---|---:|---:|---:|---|\n");
++  for (auto& variant : variants) {
++    auto sorted = variant.nsPerIteration;
++    std::sort(sorted.begin(), sorted.end());
++    std::printf("| %s | %.2f | %.2f | %.2f |", variant.name.c_str(),
++                sorted[sorted.size() / 2], sorted.front(), sorted.back());
++    for (const auto value : variant.nsPerIteration)
++      std::printf(" %.2f", value);
++    std::printf(" |\n");
++  }
++}
++
++void heapAccounting() {
++  struct Shape { const char* name; uint32_t typeId; uint16_t slots; };
++  const Shape shapes[] = {
++      {"class object, one 32-bit or reference field (A)", 1, 2},
++      {"class object, one 64-bit or wide field (A)", 2, 3},
++      {"CaptureRef, 32-bit scalar (B)", kCaptureRefI32TypeId, captureRefSlots(CaptureRefKind::I32)},
++      {"CaptureRef, reference (B)", kCaptureRefRefTypeId, captureRefSlots(CaptureRefKind::Ref)},
++      {"CaptureRef, 64-bit scalar (B)", kCaptureRefI64TypeId, captureRefSlots(CaptureRefKind::I64)},
++  };
++  constexpr uint32_t count = 100000;
++  std::printf("\nHeap accounting (%u live cells of each shape, read from the allocation budget and heap statistics)\n", count);
++  std::printf("| Shape | Charged bytes | Per cell | Live allocations | Per cell | Field bytes (stats) |\n|---|---:|---:|---:|---:|---:|\n");
++  for (const auto& shape : shapes) {
++    GcMemoryManager memory{VmConfig{}};
++    const auto budget = memory.allocationBudget();
++    for (uint32_t i = 0; i < count; ++i)
++      memory.allocObjectInStore(shape.typeId, shape.slots, kRootStoreId);
++    std::printf("| %s | %llu | %.0f | %llu | %.0f | %llu |\n", shape.name,
++                static_cast<unsigned long long>(budget->used),
++                static_cast<double>(budget->used) / count,
++                static_cast<unsigned long long>(budget->liveAllocations),
++                static_cast<double>(budget->liveAllocations) / count,
++                static_cast<unsigned long long>(memory.stats().bytesObjects));
++  }
++}
++
++} // namespace
++
++int main(int argc, char** argv) {
++  const int32_t iterations = argc > 1 ? std::atoi(argv[1]) : 10000000;
++  const int rounds = argc > 2 ? std::atoi(argv[2]) : 7;
++  const int32_t allocations = argc > 3 ? std::atoi(argv[3]) : 2000000;
++  const auto none = [](BytecodeBuilder&) {};
++
++  std::vector<Variant> scalar32;
++  scalar32.push_back(accessVariant("(d) register", iterations, none,
++      [](BytecodeBuilder& c) { c.emitI32Add(5, 5, 3); },
++      [](BytecodeBuilder& c) { c.emitMov(0, 5); }));
++  scalar32.push_back(accessVariant("(d') LD_LOCAL / ST_LOCAL", iterations,
++      [](BytecodeBuilder& c) { c.emitStLocal(0, 5); },
++      [](BytecodeBuilder& c) { c.emitLdLocal(5, 0); c.emitI32Add(5, 5, 3); c.emitStLocal(0, 5); },
++      [](BytecodeBuilder& c) { c.emitLdLocal(0, 0); }));
++  scalar32.push_back(accessVariant("(a) LD_FIELD / ST_FIELD, one-field class", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 1); },
++      [](BytecodeBuilder& c) { c.emitLdField(5, 6, 0); c.emitI32Add(5, 5, 3); c.emitStField(6, 0, 5); },
++      [](BytecodeBuilder& c) { c.emitLdField(0, 6, 0); }));
++  scalar32.push_back(accessVariant("(b) LD_FIELD_WIDE / ST_FIELD_WIDE, wide field", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 2); },
++      [](BytecodeBuilder& c) {
++        c.emitTernary(Op::LD_FIELD_WIDE, 5, 6, 0);
++        c.emitI32Add(5, 5, 3);
++        c.emitTernary(Op::ST_FIELD_WIDE, 6, 0, 5);
++      },
++      [](BytecodeBuilder& c) { c.emitLdField(0, 6, 0); }));
++  scalar32.push_back(accessVariant("(c) CAPREF_LD / CAPREF_ST, 32-bit cell", iterations,
++      [](BytecodeBuilder& c) { c.emitCapRefNew(6, 5, kI32); },
++      [](BytecodeBuilder& c) { c.emitCapRefLd(5, 6, kI32); c.emitI32Add(5, 5, 3); c.emitCapRefSt(6, 5, kI32); },
++      [](BytecodeBuilder& c) { c.emitCapRefLd(0, 6, kI32); }));
++  report("32-bit scalar round trip: load, add, store", scalar32, iterations, rounds);
++
++  const auto count = [](BytecodeBuilder& c) { c.emitMov(0, 1); };
++  std::vector<Variant> scalar64;
++  scalar64.push_back(accessVariant("(d) register", iterations, none,
++      [](BytecodeBuilder& c) { c.emitTernary(Op::I64_ADD, 7, 7, 8); }, count));
++  scalar64.push_back(accessVariant("(a) LD_FIELD64 / ST_FIELD64, 64-bit field", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 2); },
++      [](BytecodeBuilder& c) {
++        c.emitTernary(Op::LD_FIELD64, 7, 6, 0);
++        c.emitTernary(Op::I64_ADD, 7, 7, 8);
++        c.emitTernary(Op::ST_FIELD64, 6, 0, 7);
++      }, count));
++  scalar64.push_back(accessVariant("(c) CAPREF_LD / CAPREF_ST, 64-bit cell", iterations,
++      [](BytecodeBuilder& c) { c.emitCapRefNew(6, 7, kI64); },
++      [](BytecodeBuilder& c) {
++        c.emitCapRefLd(7, 6, kI64);
++        c.emitTernary(Op::I64_ADD, 7, 7, 8);
++        c.emitCapRefSt(6, 7, kI64);
++      }, count));
++  report("64-bit scalar round trip: load, add, store", scalar64, iterations, rounds);
++
++  // A reference round trip has no add: load the reference, store it back. The
++  // store runs the store-legality write barrier.
++  std::vector<Variant> reference;
++  reference.push_back(accessVariant("(d) register MOV, MOV", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(9, 1); },
++      [](BytecodeBuilder& c) { c.emitMov(6, 9); c.emitMov(9, 6); }, count));
++  reference.push_back(accessVariant("(a) LD_FIELD / ST_FIELD, reference field", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 3); c.emitNewObj(9, 1); c.emitStField(6, 0, 9); },
++      [](BytecodeBuilder& c) { c.emitLdField(9, 6, 0); c.emitStField(6, 0, 9); }, count));
++  reference.push_back(accessVariant("(c) CAPREF_LD / CAPREF_ST, reference cell", iterations,
++      [](BytecodeBuilder& c) { c.emitNewObj(9, 1); c.emitCapRefNew(6, 9, kRef); },
++      [](BytecodeBuilder& c) { c.emitCapRefLd(9, 6, kRef); c.emitCapRefSt(6, 9, kRef); }, count));
++  report("Reference round trip: load, store (write barrier)", reference, iterations, rounds);
++
++  // Allocation and initialisation of one cell per iteration; the cells are
++  // garbage and the collector runs at its default threshold.
++  std::vector<Variant> allocation;
++  allocation.push_back(accessVariant("(floor) loop only", allocations, none, none, count));
++  allocation.push_back(accessVariant("(A) CONST_TID, NEW_OBJ_TID, ST_FIELD", allocations, none,
++      [](BytecodeBuilder& c) { c.emitConstTid(10, 1); c.emitNewObjTid(6, 10); c.emitStField(6, 0, 5); },
++      count));
++  allocation.push_back(accessVariant("(A') NEW_OBJ, ST_FIELD", allocations, none,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 1); c.emitStField(6, 0, 5); }, count));
++  allocation.push_back(accessVariant("(B) CAPREF_NEW, 32-bit cell", allocations, none,
++      [](BytecodeBuilder& c) { c.emitCapRefNew(6, 5, kI32); }, count));
++  allocation.push_back(accessVariant("(A) NEW_OBJ, ST_FIELD64, 64-bit field", allocations, none,
++      [](BytecodeBuilder& c) { c.emitNewObj(6, 2); c.emitTernary(Op::ST_FIELD64, 6, 0, 7); }, count));
++  allocation.push_back(accessVariant("(B) CAPREF_NEW, 64-bit cell", allocations, none,
++      [](BytecodeBuilder& c) { c.emitCapRefNew(6, 7, kI64); }, count));
++  report("Allocate and initialise one cell", allocation, allocations, rounds);
++
++  heapAccounting();
++  return 0;
++}
+-- 
+2.53.0
+

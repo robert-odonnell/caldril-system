@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>MIR verification</title>
+<article id="CMP-MIR-VERIFY" data-kind="log">
+<h1>MIR verification</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>MIR verification</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>MIR verification is the compiler's final gate on the mid-level intermediate representation before it is trusted to reach RMOD emission.
+It owns a single question: does a frozen <code>MirProgram</code> — the complete set of function, template, signature, and import arenas, plus closures, dependency contracts, and the frozen type-check result they were built against — satisfy every structural, control-flow, typing, and dataflow invariant the compiler assumes emit-ready MIR to hold?
+Verification takes that frozen program as input and produces either an empty error set or a bounded list of structured errors; it performs no transformation and mutates nothing it is given.</p>
+<p>This chapter specifies the invariant set the verifier checks, the staged order in which it checks each function and template body, and how a failure is reported.
+A verification failure is not an ordinary user diagnostic: MIR that fails verification represents a defect in an upstream compiler stage rather than a defect in the program being compiled, so it is surfaced as an unchecked internal-compiler-error condition instead.</p>
+<section id="YQ465SB3HV" data-kind="section">
+<h2>Model</h2>
+<p>Verification proceeds in three phases over a single frozen <code>MirProgram</code>: whole-program invariants — arenas, dependency contracts, signatures, imports, and function/template disjointness — checked once before any body; a per-body staged pipeline, gated to fail fast, run over every function body and then every template body; and closure-binding invariants, checked once more after every body has been verified.
+The result feeds directly into the pass/fail decision that gates RMOD emission.</p>
+<pre><code data-lang="mermaid">flowchart TD
+    A[Frozen MirProgram] --&gt; B["Whole-program invariants (once):&lt;br/&gt;dependency contracts, signatures,&lt;br/&gt;imports, function/template disjointness"]
+    B --&gt; C["Per function/template body"]
+    C --&gt; D[Structural shape]
+    D --&gt;|no new errors| E["Control flow /&lt;br/&gt;exception regions"]
+    E --&gt;|no new errors| F["Statement / terminator typing"]
+    F --&gt;|no new errors| G[Definite assignment]
+    D -.stage errors.-&gt; H[VerificationResult]
+    E -.stage errors.-&gt; H
+    F -.stage errors.-&gt; H
+    G --&gt; I["Closure bindings&lt;br/&gt;(once, after every body)"]
+    I --&gt; H[VerificationResult]
+    H --&gt;|Errors empty| J[RMOD emission proceeds]
+    H --&gt;|Errors non-empty| K[CompilerInvariantException]</code></pre>
+</section>
+<section id="B7DKTCPE0D" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-MIR-VERIFY-001" data-kind="rule">
+<h3>CMP-MIR-VERIFY-001 — Total, non-mutating check with a bounded structured result</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-001(1)" data-kind="clause">
+<p><code>MirVerifier.Verify</code> takes a frozen <code>MirProgram</code> and a caller-supplied error budget (<code>MaxErrors</code>, default 100), and produces a <code>VerificationResult</code> that is valid exactly when its error list is empty.
+It performs no transformation and never mutates the input program.</p>
+</li>
+<li id="CMP-MIR-VERIFY-001(2)" data-kind="clause">
+<p>Each reported error carries a closed diagnostic code, the owning function or template, and, where applicable, a block and statement index; recording stops once the budget is exhausted.</p>
+</li>
+<li id="CMP-MIR-VERIFY-001(3)" data-kind="clause">
+<p><code>TryVerify</code> is a <code>MaxErrors=1</code> convenience that reports only the first error, formatted as <code>"{Code}: {Message}"</code>.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-002" data-kind="rule">
+<h3>CMP-MIR-VERIFY-002 — Verification at pipeline and emission boundaries</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-002(1)" data-kind="clause">
+<p>MIR verification must run before RMOD emission.</p>
+</li>
+<li id="CMP-MIR-VERIFY-002(2)" data-kind="clause">
+<p>The shared emission boundary must verify both user-module MIR and nested runtime-prelude MIR.</p>
+</li>
+<li id="CMP-MIR-VERIFY-002(3)" data-kind="clause">
+<p>The user-module pipeline must also verify MIR before handing it to emission.
+Neither boundary may disable verification through configuration.</p>
+</li>
+<li id="CMP-MIR-VERIFY-002(4)" data-kind="clause">
+<p>A run whose requested stop target is MIR returns before emission and does not invoke this emission verification gate.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-003" data-kind="rule">
+<h3>CMP-MIR-VERIFY-003 — A verification failure is a compiler defect, not a diagnostic</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-003(1)" data-kind="clause">
+<p>A non-empty verification result is never converted into a <code>Diagnostic</code> or published through the ordinary diagnostic-bag channel; verification failures must be combined into one message and raised as <code>CompilerInvariantException</code>, an unchecked exception type reserved for compiler defects rather than user-facing failures.</p>
+</li>
+<li id="CMP-MIR-VERIFY-003(2)" data-kind="clause">
+<p>The <code>caldril-compile</code> CLI driver catches that exception at its outermost boundary, reports it as an internal compiler error, and exits with a dedicated internal-error code distinct from the exit code an ordinary compilation failure with published diagnostics returns.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-004" data-kind="rule">
+<h3>CMP-MIR-VERIFY-004 — Whole-program invariants bracket the per-body pipeline</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-004(1)" data-kind="clause">
+<p>Before any function or template body is checked, the engine first confirms the program's own arenas are present; if any are missing, it records a failure for each and returns without checking any body or closure binding.
+It then validates four whole-program invariants exactly once, in this order: dependency-contract presence and unique valid module identities; well-formedness of every signature's parameter and return types; every import's target and arity agreement with the frozen dependency contracts; and disjointness of function and template symbol ids.</p>
+</li>
+<li id="CMP-MIR-VERIFY-004(2)" data-kind="clause">
+<p>Only after every function body, and then every template body, has been verified does the engine validate closure bindings — once, at the end — checking each binding's agreement between its owner, its unique class-typed environment, and a body signature that begins with that environment type.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-005" data-kind="rule">
+<h3>CMP-MIR-VERIFY-005 — Each body is verified through a staged, fail-fast pipeline</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-005(1)" data-kind="clause">
+<p>Each function and template body is verified through an ordered pipeline: structural shape, then control-flow and exception-region validity, then statement and terminator typing, then definite assignment.</p>
+</li>
+<li id="CMP-MIR-VERIFY-005(2)" data-kind="clause">
+<p>A body advances to the next stage only if the previous stage added no new errors and the caller's error budget is not exhausted, so a later stage's checks may assume every earlier stage's invariants already hold for that body.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-006" data-kind="rule">
+<h3>CMP-MIR-VERIFY-006 — Structural shape: block layout, parameter locals, local layout</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-006(1)" data-kind="clause">
+<p>A body's canonical block layout must list every owned block exactly once, starting with the entry block.
+Its parameter-local list must correspond, in order and by value type, one-to-one with the signature's parameters, and every local flagged as a parameter must appear there and vice versa.</p>
+</li>
+<li id="CMP-MIR-VERIFY-006(2)" data-kind="clause">
+<p>Every address-represented local's frozen value-layout metadata — byte size and ascending, non-overlapping GC-reference offsets — is cross-checked against the frozen type-check facts for its semantic type, and that metadata is rejected on any local that is not address-represented.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-007" data-kind="rule">
+<h3>CMP-MIR-VERIFY-007 — Control-flow and exception-region validity</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-007(1)" data-kind="clause">
+<p>Every <code>Goto</code>/<code>Branch</code> target must be an owned block.</p>
+</li>
+<li id="CMP-MIR-VERIFY-007(2)" data-kind="clause">
+<p>Each exception region must protect at least one block without duplication and declare at least one handler that does not protect itself, and a <code>Catch</code> handler must carry a defined trap code.</p>
+</li>
+<li id="CMP-MIR-VERIFY-007(3)" data-kind="clause">
+<p><code>EnterFinally</code> must be a block's final statement, immediately followed by a <code>Goto</code> to its cleanup block; <code>Rethrow</code> is reachable only from within its lexical catch's own reachable blocks; <code>EndFinally</code> is reachable only from a finally entry; and no block reachable non-exceptionally from a finally entry may terminate in <code>Return</code> instead of <code>EndFinally</code>.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-008" data-kind="rule">
+<h3>CMP-MIR-VERIFY-008 — Typing against frozen facts; poison and error-recovery types are always rejected</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-008(1)" data-kind="clause">
+<p>Statement and operand typing is cross-checked against the frozen type-check result rather than re-derived: record fields are read-only in MIR, so writing an object-field place on a record-typed receiver is illegal, and assigning to an address-represented destination other than a temporary is illegal — such destinations require a memory-copy statement instead of <code>Assign</code>.</p>
+</li>
+<li id="CMP-MIR-VERIFY-008(2)" data-kind="clause">
+<p>Any <code>Poison</code> operand, and any type reference carrying the type-checker's error-recovery type or exceeding a structural depth of 128, is unconditionally rejected: emit-ready MIR is, by definition, MIR that verification confirms contains neither.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-MIR-VERIFY-009" data-kind="rule">
+<h3>CMP-MIR-VERIFY-009 — Definite assignment is a forward dataflow fixed point</h3>
+<ol>
+<li id="CMP-MIR-VERIFY-009(1)" data-kind="clause">
+<p>Definite assignment is checked by a forward dataflow fixed point over each body's control-flow graph, using per-block bit-vectors of assigned temporaries: a block's input is the intersection of its reachable predecessors' outputs, except that entry and exception-handler-entry blocks are excluded from that intersection because they may be reached off an exceptional edge mid-block; a block's output is its input unioned with what it defines.</p>
+</li>
+<li id="CMP-MIR-VERIFY-009(2)" data-kind="clause">
+<p>After the fixed point converges, any temporary read before it is guaranteed assigned on the path reaching that read is reported.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="HHWNRQAN2P" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="2A5D58ZPRF" data-kind="table-row"><td>CMP-MIR-VERIFY-001(1)</td><td><code>MirVerifierTests.VerificationLeavesValidAndInvalidProgramsUnchanged</code></td><td>structural</td></tr>
+<tr id="D6FS54A3RR" data-kind="table-row"><td>CMP-MIR-VERIFY-001(2)</td><td><code>MirVerifierTests.ErrorLimitAndTryVerifyReturnTheFirstStructuredFailure</code>, <code>MirVerifierTests.ReportsDefaultChildArraysWithoutThrowing</code></td><td>structural</td></tr>
+<tr id="KZ2SB5BE34" data-kind="table-row"><td>CMP-MIR-VERIFY-001(3)</td><td><code>MirVerifierTests.ErrorLimitAndTryVerifyReturnTheFirstStructuredFailure</code></td><td>structural</td></tr>
+<tr id="BBQJG5K693" data-kind="table-row"><td>CMP-MIR-VERIFY-002(1)</td><td><code>MirVerifierTests.BothEmissionBoundariesRejectInvalidMirWithoutPublishingDiagnostics</code></td><td>structural</td></tr>
+<tr id="Y640C308QT" data-kind="table-row"><td>CMP-MIR-VERIFY-002(2)</td><td><code>MirVerifierTests.BothEmissionBoundariesRejectInvalidMirWithoutPublishingDiagnostics</code></td><td>structural</td></tr>
+<tr id="KEZGV4M398" data-kind="table-row"><td>CMP-MIR-VERIFY-002(3)</td><td><code>PipelineClauseConformanceTests.MirStopReturnsBeforeTheEmissionInvariantGate</code></td><td>structural</td></tr>
+<tr id="MA6WDXDM8E" data-kind="table-row"><td>CMP-MIR-VERIFY-002(4)</td><td><code>PipelineClauseConformanceTests.MirStopReturnsBeforeTheEmissionInvariantGate</code></td><td>structural</td></tr>
+<tr id="9HB5ZJDAHN" data-kind="table-row"><td>CMP-MIR-VERIFY-003(1)</td><td><code>MirVerifierTests.BothEmissionBoundariesRejectInvalidMirWithoutPublishingDiagnostics</code></td><td>structural</td></tr>
+<tr id="TC5M22JKMX" data-kind="table-row"><td>CMP-MIR-VERIFY-003(2)</td><td><code>CompileToolApplicationTests.Stage1InvariantFailureUsesTheInternalErrorExitCode</code></td><td>structural</td></tr>
+<tr id="3ZV0H91N4E" data-kind="table-row"><td>CMP-MIR-VERIFY-004(1)</td><td><code>MirVerifierTests.AcceptsTemplateSignatureOverItsDeclaredGenericParameter</code>, <code>MirVerifierTests.RejectsOpenGenericSignatureOnOrdinaryFunction</code>, <code>MirVerifierTests.RejectsOrdinaryCallToGenericImport</code></td><td>structural</td></tr>
+<tr id="HHE6MJKF4H" data-kind="table-row"><td>CMP-MIR-VERIFY-004(2)</td><td><code>MirVerifierTests.ClosureErrorsAreReportedAfterFunctionBodyErrors</code></td><td>structural</td></tr>
+<tr id="NHG15VKSVQ" data-kind="table-row"><td>CMP-MIR-VERIFY-005(1)</td><td><code>MirVerifierTests.BodyVerificationAdvancesFromStructureToControlFlowToTypingToAssignment</code></td><td>structural</td></tr>
+<tr id="5FERNVZJRA" data-kind="table-row"><td>CMP-MIR-VERIFY-005(2)</td><td><code>MirVerifierTests.ADefectStopsTheBodyBeforeTheStagesBehindItRun</code></td><td>structural</td></tr>
+<tr id="PY0GYR3D65" data-kind="table-row"><td>CMP-MIR-VERIFY-006(1)</td><td><code>MirVerifierTests.RequiresExplicitParameterLocalsToMatchTheSignature</code></td><td>structural</td></tr>
+<tr id="QX55E70298" data-kind="table-row"><td>CMP-MIR-VERIFY-006(2)</td><td><code>MirVerifierTests.ScalarLocalsRejectAggregateLayoutMetadata</code></td><td>structural</td></tr>
+<tr id="9E8DTR6HJY" data-kind="table-row"><td>CMP-MIR-VERIFY-007(1)</td><td><code>MirVerifierTests.EnterFinallyResumeMustBelongToTheBody</code>, <code>MirVerifierTests.ReportsInvalidControlFlowTargetsInTheCfgPhase</code></td><td>structural</td></tr>
+<tr id="RWM9PKE0C1" data-kind="table-row"><td>CMP-MIR-VERIFY-007(2)</td><td><code>MirVerifierTests.MalformedExceptionRegionsAreRejected</code></td><td>structural</td></tr>
+<tr id="PC0HBZYX9T" data-kind="table-row"><td>CMP-MIR-VERIFY-007(3)</td><td><code>MirVerifierTests.EndFinallyMustBelongToAFinallyHandlerFlow</code>, <code>MirVerifierTests.FinallyHandlerCannotReturnOnOneOfItsNormalPaths</code>, <code>MirVerifierTests.FinallyHandlerMayCompleteAbruptlyWithoutEndFinally</code>, <code>MirVerifierTests.RethrowMustBeInsideAHandlerFlow</code>, <code>RecordEqualityCompilerClauseTests.CleanupReturnsAreRejectedBeforeMirLowering</code></td><td>structural</td></tr>
+<tr id="5QHEXF462V" data-kind="table-row"><td>CMP-MIR-VERIFY-008(1)</td><td><code>MirVerifierTests.AllowsClassFieldWriteButRejectsRecordFieldWrite</code>, <code>MirVerifierTests.RejectsAssignToAddressBackedPlaceInsteadOfCopyMemory</code></td><td>structural</td></tr>
+<tr id="2AXD7FXFFH" data-kind="table-row"><td>CMP-MIR-VERIFY-008(2)</td><td><code>MirVerifierTests.RejectsPoisonInEmitReadyMir</code></td><td>structural</td></tr>
+<tr id="FMJMWJYP2D" data-kind="table-row"><td>CMP-MIR-VERIFY-009(1)</td><td><code>MirVerifierTests.AcceptsTypedNonSsaRedefinitionAcrossABranchMerge</code>, <code>MirVerifierTests.AcceptsTypedNonSsaRedefinitionAcrossALoopBackEdge</code>, <code>MirVerifierTests.HandlerEntryStartsWithEmptyDefiniteAssignmentFacts</code>, <code>MirVerifierTests.NormalFinallyResumePreservesDefiniteAssignment</code>, <code>MirVerifierTests.ReportsUseNotDefinedOnEveryBranchPredecessor</code></td><td>structural</td></tr>
+<tr id="KEKKVXNNX3" data-kind="table-row"><td>CMP-MIR-VERIFY-009(2)</td><td><code>MirVerifierTests.ReportsUseNotDefinedOnEveryBranchPredecessor</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

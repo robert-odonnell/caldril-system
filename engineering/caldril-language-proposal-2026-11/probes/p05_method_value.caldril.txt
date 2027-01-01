@@ -1,0 +1,2 @@
+class C { fn m() -> i32 { return 1; } }
+fn main() -> i32 { let c = new C(); let f = c.m; return f(); }

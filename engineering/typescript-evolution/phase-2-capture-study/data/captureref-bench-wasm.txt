@@ -1,0 +1,44 @@
+ 21:05:04 up  8:25,  4 users,  load average: 4.25, 4.58, 3.52
+
+32-bit scalar round trip: load, add, store (10000000 per run, 7 runs each, ns per iteration)
+| Variant | Median | Min | Max | Runs |
+|---|---:|---:|---:|---|
+| (d) register | 119.48 | 117.87 | 133.99 | 133.99 118.15 123.79 119.48 119.17 117.87 122.74 |
+| (d') LD_LOCAL / ST_LOCAL | 159.21 | 158.03 | 175.66 | 159.75 159.21 159.16 158.03 159.55 158.64 175.66 |
+| (a) LD_FIELD / ST_FIELD, one-field class | 198.06 | 193.77 | 202.48 | 197.80 198.06 198.52 193.77 195.68 198.27 202.48 |
+| (b) LD_FIELD_WIDE / ST_FIELD_WIDE, wide field | 199.64 | 192.71 | 206.01 | 200.48 198.41 199.64 192.71 195.87 201.02 206.01 |
+| (c) CAPREF_LD / CAPREF_ST, 32-bit cell | 177.74 | 171.89 | 183.26 | 177.74 172.78 172.11 171.89 179.04 183.26 182.80 |
+
+64-bit scalar round trip: load, add, store (10000000 per run, 7 runs each, ns per iteration)
+| Variant | Median | Min | Max | Runs |
+|---|---:|---:|---:|---|
+| (d) register | 124.75 | 121.01 | 142.41 | 124.75 142.41 129.35 123.59 121.01 121.91 138.57 |
+| (a) LD_FIELD64 / ST_FIELD64, 64-bit field | 205.72 | 199.10 | 225.15 | 205.72 225.15 212.52 200.35 206.17 204.53 199.10 |
+| (c) CAPREF_LD / CAPREF_ST, 64-bit cell | 186.36 | 176.98 | 205.35 | 181.00 201.70 186.36 185.00 176.98 205.35 196.75 |
+
+Reference round trip: load, store (write barrier) (10000000 per run, 7 runs each, ns per iteration)
+| Variant | Median | Min | Max | Runs |
+|---|---:|---:|---:|---|
+| (d) register MOV, MOV | 128.94 | 123.56 | 138.78 | 138.78 123.56 137.42 129.43 128.94 126.32 125.35 |
+| (a) LD_FIELD / ST_FIELD, reference field | 175.87 | 165.28 | 191.02 | 191.02 175.87 187.59 170.11 171.06 176.31 165.28 |
+| (c) CAPREF_LD / CAPREF_ST, reference cell | 157.17 | 155.32 | 173.58 | 155.32 157.17 173.36 173.58 157.04 155.32 159.19 |
+
+Allocate and initialise one cell (2000000 per run, 7 runs each, ns per iteration)
+| Variant | Median | Min | Max | Runs |
+|---|---:|---:|---:|---|
+| (floor) loop only | 92.80 | 86.73 | 95.08 | 92.80 89.54 94.67 88.90 95.08 93.32 86.73 |
+| (A) CONST_TID, NEW_OBJ_TID, ST_FIELD | 249.58 | 240.13 | 259.75 | 259.75 250.10 241.48 249.58 240.75 252.90 240.13 |
+| (A') NEW_OBJ, ST_FIELD | 211.06 | 206.99 | 227.00 | 222.65 211.06 226.03 208.08 227.00 210.27 206.99 |
+| (B) CAPREF_NEW, 32-bit cell | 179.96 | 169.95 | 237.18 | 237.18 176.80 188.57 179.96 182.06 172.89 169.95 |
+| (A) NEW_OBJ, ST_FIELD64, 64-bit field | 211.02 | 206.60 | 220.01 | 211.02 219.76 218.05 220.01 207.56 207.34 206.60 |
+| (B) CAPREF_NEW, 64-bit cell | 180.78 | 173.06 | 186.60 | 183.98 185.49 175.12 180.78 186.60 173.06 174.94 |
+
+Heap accounting (100000 live cells of each shape, read from the allocation budget and heap statistics)
+| Shape | Charged bytes | Per cell | Live allocations | Per cell | Field bytes (stats) |
+|---|---:|---:|---:|---:|---:|
+| class object, one 32-bit or reference field (A) | 4000000 | 40 | 100000 | 1 | 800000 |
+| class object, one 64-bit or wide field (A) | 4400000 | 44 | 100000 | 1 | 1200000 |
+| CaptureRef, 32-bit scalar (B) | 3600000 | 36 | 100000 | 1 | 400000 |
+| CaptureRef, reference (B) | 3600000 | 36 | 100000 | 1 | 400000 |
+| CaptureRef, 64-bit scalar (B) | 4000000 | 40 | 100000 | 1 | 800000 |
+ 21:07:30 up  8:27,  4 users,  load average: 4.75, 4.48, 3.62

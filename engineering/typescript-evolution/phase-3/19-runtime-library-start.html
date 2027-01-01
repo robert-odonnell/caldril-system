@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the runtime library starts, and arrays and strings reach TypeScript source</title>
+<article id="VT2R57J2Y6" data-kind="log">
+<h1>Phase 3: the runtime library starts, and arrays and strings reach TypeScript source</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 3 connects the runtime library (<a href="10-arrays-and-strings.html">10</a>) to the new compiler, as the owner decided (<a href="14-owner-decisions-2026-11-26.html">14</a>, item 10).
+Branch <code>ts-phase3-w3-library</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<p><strong>Wave 4</strong> (branch <code>ts-phase3-w4-ts-followups</code>) applies the owner's answers in 14, items 16 and 18:</p>
+<ul>
+<li><code>at(i)</code> (arrays and strings) and <code>codePointAt(p)</code> are declared <code>T | undefined</code>, as TypeScript declares them, and give the absent value out of range (<code>RuntimeLibrary.Absent.cs</code>).
+<code>a[i]</code> and <code>s[i]</code> still trap.
+<code>pop()</code> and <code>shift()</code> later took the same type (profile section 6, Arrays).</li>
+<li><code>a.length = n</code> truncates the array in place when <code>n &lt;= a.length</code> (<code>RuntimeLibrary.ArrayLength.cs</code>, <code>Lowerer.ArrayLength.cs</code>).
+Growth is refused: a longer length traps, and <code>a.length += k</code> and <code>a.length++</code> are refused where they are written.
+Both messages suggest <code>push</code>.</li>
+</ul>
+<p>Sections 3, 4, 5 and 8 below are updated to match.</p>
+<section id="HZXP8D7BJ3" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>compiler/src/csharp/Caldril.TypeScript.Runtime</code> (new project)</td><td><code>RuntimeLibrary*.cs</code> and <code>IrCode.cs</code>, moved from <code>Caldril.Backend/Library</code> (namespace <code>Caldril.TypeScript.Runtime</code>). It references <code>Caldril.Backend</code>, and the frontend references it, so the backend stays language-neutral. <code>RuntimeLibrary.Arrays.cs</code> is new, and so are the strings file's reads that trap</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Library/lib.profile.d.ts</code></td><td><code>Array&lt;T&gt;</code>, <code>ReadonlyArray&lt;T&gt;</code>, <code>String</code>, <code>StringConstructor</code>, <code>Math</code>, <code>NumberConstructor</code>, <code>NaN</code>, <code>Infinity</code>, <code>parseInt</code>, <code>parseFloat</code>, <code>isNaN</code>, <code>isFinite</code>, each member with the profile's semantics in a comment</td></tr>
+<tr><td><code>Library/RuntimeSymbols.cs</code></td><td>The library's symbols that have bindings</td></tr>
+<tr><td><code>Lowering/TsType.Arrays.cs</code>, <code>CheckerTypes.Arrays.cs</code></td><td><code>TsArray</code> in the vocabulary, and its translation</td></tr>
+<tr><td><code>Lowering/Lowerer.Library.cs</code></td><td>Calls and members of the library</td></tr>
+<tr><td><code>Lowering/Lowerer.Arrays.cs</code></td><td>Literals, spread, indexing, element assignment, destructuring, <code>for…of</code></td></tr>
+<tr><td><code>Lowering/Lowerer.Templates.cs</code></td><td>Template literals</td></tr>
+</tbody>
+</table>
+<p><strong>Numbering.</strong>
+The library used to number its helpers from a fixed first index, after the program's functions.
+The frontend adds functions (closures, trampolines) while it lowers, so the library now also takes <code>reserve</code> and <code>define</code> callbacks.
+Each helper is reserved in the frontend's function list when it is first needed, and its definition is kept with the lowered closures.
+<code>new RuntimeLibrary(first)</code> still works for the backend tests.</p>
+</section>
+<section id="VHV95RDXNJ" data-kind="section">
+<h2>2. Lowering</h2>
+<ul>
+<li><strong>Arrays.</strong>
+<ul>
+<li><code>T[]</code>, <code>Array&lt;T&gt;</code> and <code>readonly T[]</code> are one carrier, <code>IrType.ArrayOf(T)</code>, the VM's raw array.
+<code>readonly</code> is the checker's to enforce.</li>
+<li>Reads and writes outside the array, or at an index that is not an integer, trap (profile Q2).</li>
+<li>An array literal is made at the array type its context expects, when there is one, with a derived class's instances <code>Inject</code>ed into a base element type.
+Otherwise it is made at its own type.
+The seam's <code>ValueType</code> makes the same choice, so <code>const s: Shape[] = [new Circle()]</code> passes the representation check.</li>
+</ul>
+</li>
+<li><strong>Library members</strong> are recognised by their declaring symbol (<code>RuntimeSymbols.OwnerOf</code>, which also requires that every declaration of the member is in the library).
+The member's name then selects the binding, and a name without a binding is refused.</li>
+<li><strong>Array helpers are specialized.</strong>
+<ul>
+<li>There is one closed helper per element type, and per callback type for the methods that call back.
+Helpers are named by their types, such as <code>Array.map&lt;number[],fn2&gt;</code>.</li>
+<li>A callback may declare fewer parameters than the method offers (the element, its index, the array).
+It may also take a base class of the element, which the helper <code>Inject</code>s; the frontend vouches for the class relation (<code>Widens</code>).</li>
+<li>Any other parameter type is refused.</li>
+</ul>
+</li>
+<li><strong>Methods that visit elements</strong> fix the length when they start, as JavaScript's do:
+<ul>
+<li>elements a callback appends are not visited;</li>
+<li><code>forEach</code>, <code>filter</code>, <code>some</code>, <code>every</code> and <code>reduce</code> skip an element that a callback has removed before it is reached;</li>
+<li><code>map</code> and <code>findIndex</code> trap instead, since a dense array has no hole to leave.</li>
+</ul>
+</li>
+<li><strong><code>for…of</code>.</strong>
+<ul>
+<li>Over an array it is an index loop that reads the length on every turn, so elements appended during the loop are visited.</li>
+<li>Over a string it steps by code point through the bytes.</li>
+<li>The variable is a new binding on each turn: a captured one gets a fresh cell.</li>
+</ul>
+</li>
+<li><strong>Spread.</strong>
+<ul>
+<li><code>[...a, x, ...b]</code> concatenates its parts with <code>Array.concat</code>.</li>
+<li>A spread is copied when it is reached, unless everything after it is inert, so <code>[...a, a.push(5)]</code> holds <code>a</code>'s elements from before the push.</li>
+<li>A spread of an array literal is its elements.</li>
+<li>Spreads also fill the library's rest parameters (<code>push</code>, <code>concat</code>, <code>Math.max</code>/<code>min</code>, <code>String.fromCodePoint</code>).</li>
+</ul>
+</li>
+<li><strong>Destructuring.</strong>
+<ul>
+<li>It works in declarations, assignments and <code>for…of</code> heads, with holes, defaults, rest, nested patterns and element or field targets.</li>
+<li>A literal source is taken element by element, nested literals included, and is evaluated whole before any target is written.
+So <code>[a, b] = [b, a]</code> swaps, and a literal that TypeScript types as a tuple (<code>const [n, s] = [1, "x"]</code>) needs no array.</li>
+<li>Any other source is an array.
+A default applies beyond its length; without a default, a missing element traps.</li>
+<li>A destructuring assignment is checked by the checker's own <code>checkDestructuringAssignment</code>.</li>
+</ul>
+</li>
+<li><strong>Template literals</strong> join the cooked pieces with <code>StringConcat</code>; each substitution's text is as <code>String(x)</code> gives it.</li>
+</ul>
+</section>
+<section id="2X1Q05G5W1" data-kind="section">
+<h2>3. The binding list</h2>
+<p><code>?? v</code> is the value an absent optional argument takes.
+"Helper" names a <code>RuntimeLibrary</code> function.
+VM numbers are intrinsic ids.</p>
+<section id="KWQRTVC96G" data-kind="section">
+<h3><code>Array&lt;T&gt;</code> and <code>ReadonlyArray&lt;T&gt;</code></h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering</th><th>Helper or primitive</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[a, b]</code></td><td><code>ArrayLiteral</code> at the context's or its own array type</td><td><code>@array_new</code> (23), <code>@array_set</code> (12)</td></tr>
+<tr><td><code>[...a, x]</code></td><td>the parts, then concatenation</td><td>helpers <code>Array.concat</code>, and <code>Array.copy</code> for a spread reached before an element with effects</td></tr>
+<tr><td><code>length</code></td><td><code>ArrayLength</code></td><td><code>@array_length</code> (13)</td></tr>
+<tr><td><code>length = n</code>, <code>length -= k</code>, <code>length--</code> (writable <code>Array&lt;T&gt;</code> only)</td><td><code>n</code> evaluated after the array; for <code>-=</code> and <code>--</code>, the length read first</td><td>helper <code>Array.setLength</code>: a RangeError unless <code>n</code> is an integer from 0 to 2^32 - 1; <code>InvalidArray</code> with the growth message when <code>n &gt; length</code>; else <code>@array_truncate</code> (148)</td></tr>
+<tr><td><code>at(i)</code></td><td>counts from the end for a negative <code>i</code>; the absent value outside, in <code>T | undefined</code>'s carrier (a boxed number or boolean, a nullable reference)</td><td>helper <code>Array.at</code></td></tr>
+<tr><td><code>[i]</code></td><td><code>ArrayGet</code></td><td><code>@array_get</code> (11); <code>InvalidArray</code></td></tr>
+<tr><td><code>[i] = v</code>, <code>op=</code>, <code>++</code>, <code>--</code></td><td><code>ArraySet</code>, with array and index evaluated once</td><td><code>@array_set</code> (12)</td></tr>
+<tr><td><code>push(...items)</code></td><td><code>ArrayAppend(a, items)</code></td><td><code>@array_append</code> (144)</td></tr>
+<tr><td><code>pop()</code></td><td>the last element, then truncation</td><td>helper <code>Array.pop</code>: <code>@array_get</code>, <code>@array_truncate</code> (148); traps when empty</td></tr>
+<tr><td><code>slice(start?, end?)</code></td><td>start <code>?? 0</code>, end <code>?? +∞</code></td><td>helper <code>Array.slice</code>: <code>@array_slice</code> (56)</td></tr>
+<tr><td><code>concat(...items)</code></td><td><code>[a, ...items]</code> as parts</td><td>helper <code>Array.concat</code></td></tr>
+<tr><td><code>includes(v, from?)</code></td><td>SameValueZero; from <code>?? 0</code></td><td>helper <code>Array.includes</code></td></tr>
+<tr><td><code>indexOf(v, from?)</code></td><td>strict equality; from <code>?? 0</code></td><td>helper <code>Array.indexOf</code></td></tr>
+<tr><td><code>join(sep?)</code></td><td>numbers, strings and booleans; sep <code>?? ","</code></td><td>helpers <code>Array.join</code> and <code>Array.joinRange</code> (by halves)</td></tr>
+<tr><td><code>forEach</code>, <code>map</code>, <code>filter</code>, <code>some</code>, <code>every</code>, <code>findIndex</code></td><td>callback checked against the offered types</td><td>helper <code>Array.&lt;method&gt;</code>, one per callback type</td></tr>
+<tr><td><code>reduce(f)</code></td><td>TypeError on an empty array</td><td>helper <code>Array.reduce</code></td></tr>
+<tr><td><code>reduce(f, init)</code></td><td><code>init</code> converted to the accumulator's type</td><td>helper <code>Array.reduceFrom</code></td></tr>
+<tr><td><code>sort(cmp)</code></td><td>stable bottom-up merge sort; a NaN result counts as 0</td><td>helper <code>Array.sort</code></td></tr>
+<tr><td><code>sort()</code></td><td>numbers, strings and booleans by their text</td><td>helper <code>Array.sortByText</code>: <code>StringCompare</code> (9)</td></tr>
+<tr><td><code>for (const x of a)</code></td><td>index loop</td><td><code>@array_length</code>, <code>@array_get</code></td></tr>
+<tr><td><code>const [x, , y = d, ...r] = a</code></td><td>element reads; <code>i &lt; length ? a[i] : d</code>; a slice for the rest</td><td><code>@array_get</code>, helper <code>Array.slice</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="ACP0JH6PT1" data-kind="section">
+<h3><code>String</code></h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering, helper</th></tr>
+</thead>
+<tbody>
+<tr><td><code>length</code></td><td><code>String.length</code></td></tr>
+<tr><td><code>[i]</code></td><td><code>String.index</code>: traps outside the string or at an index that is not an integer</td></tr>
+<tr><td><code>charAt(pos)</code></td><td><code>String.charAt</code> (<code>""</code> outside)</td></tr>
+<tr><td><code>codePointAt(pos)</code></td><td><code>String.codePointAtOrAbsent</code>: the absent value outside, the code point boxed in a nullable <code>Object</code> otherwise (<code>number | undefined</code>)</td></tr>
+<tr><td><code>at(i)</code></td><td><code>String.atOrAbsent</code>: a nullable string, absent outside</td></tr>
+<tr><td><code>slice(start?, end?)</code></td><td><code>String.slice</code>, start <code>?? 0</code>, end <code>?? +∞</code></td></tr>
+<tr><td><code>substring(start, end?)</code></td><td><code>String.substring</code>, end <code>?? +∞</code></td></tr>
+<tr><td><code>indexOf(s, pos?)</code></td><td><code>String.indexOf</code>, pos <code>?? 0</code></td></tr>
+<tr><td><code>lastIndexOf(s, pos?)</code></td><td><code>String.lastIndexOf</code>, pos <code>?? +∞</code></td></tr>
+<tr><td><code>includes(s, pos?)</code></td><td><code>String.indexOf</code> ≥ 0, pos <code>?? 0</code></td></tr>
+<tr><td><code>startsWith(s, pos?)</code></td><td><code>String.startsWith</code>, pos <code>?? 0</code></td></tr>
+<tr><td><code>endsWith(s, end?)</code></td><td><code>String.endsWith</code>, end <code>?? +∞</code></td></tr>
+<tr><td><code>padStart</code>, <code>padEnd(len, fill?)</code></td><td><code>String.pad</code>, fill <code>?? " "</code></td></tr>
+<tr><td><code>repeat(n)</code></td><td><code>String.repeat</code></td></tr>
+<tr><td><code>trim</code>, <code>trimStart</code>, <code>trimEnd</code></td><td><code>String.trim</code></td></tr>
+<tr><td><code>toUpperCase</code>, <code>toLowerCase</code></td><td><code>String.toUpperCase</code>, <code>String.toLowerCase</code> (ASCII)</td></tr>
+<tr><td><code>split(sep, limit?)</code></td><td><code>String.split</code>, limit <code>?? 2³²−1</code></td></tr>
+<tr><td><code>for (const c of s)</code></td><td><code>String.codePointStringAt</code>, then advance by <code>@string_byte_length</code> (45)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="H956Z4VXTP" data-kind="section">
+<h3><code>String(x)</code>, <code>String.fromCodePoint</code>, templates</h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>String(x)</code>, <code>${x}</code></td><td>number: <code>@source_number_to_string</code> (145); boolean: <code>@bool_to_string</code> (40); string: itself</td></tr>
+<tr><td><code>`a${x}b`</code></td><td><code>StringConcat</code> (7) of the cooked pieces and the substitutions' texts</td></tr>
+<tr><td><code>String.fromCodePoint(c)</code></td><td>helper <code>String.fromCodePoint</code></td></tr>
+<tr><td><code>String.fromCodePoint(...cs)</code></td><td>helper <code>String.fromCodePoints</code> over a number array</td></tr>
+</tbody>
+</table>
+</section>
+<section id="HZC2FJJK4A" data-kind="section">
+<h3><code>Math</code></h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>floor</code> <code>ceil</code> <code>trunc</code> <code>sqrt</code> <code>cbrt</code> <code>pow</code> <code>exp</code> <code>expm1</code> <code>log</code> <code>log1p</code> <code>log2</code> <code>log10</code> <code>sin</code> <code>cos</code> <code>tan</code> <code>asin</code> <code>acos</code> <code>atan</code> <code>atan2</code> <code>sinh</code> <code>cosh</code> <code>tanh</code> <code>asinh</code> <code>acosh</code> <code>atanh</code></td><td><code>RuntimeLibrary.MathFunction</code>: one intrinsic each (117–161)</td></tr>
+<tr><td><code>round</code>, <code>sign</code>, <code>abs</code></td><td>helpers <code>Math.round</code>, <code>Math.sign</code>, <code>Math.abs</code></td></tr>
+<tr><td><code>min(a, b, …)</code>, <code>max(…)</code></td><td>left fold of helpers <code>Math.min2</code>/<code>Math.max2</code>; with no arguments, +∞ or −∞</td></tr>
+<tr><td><code>min(...xs)</code>, <code>max(...xs)</code></td><td>helpers <code>Math.min</code>/<code>Math.max</code> over a number array</td></tr>
+<tr><td><code>E</code> <code>LN10</code> <code>LN2</code> <code>LOG2E</code> <code>LOG10E</code> <code>PI</code> <code>SQRT1_2</code> <code>SQRT2</code></td><td><code>RuntimeLibrary.Constants</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="J6FKP2804E" data-kind="section">
+<h3><code>Number</code> and the globals</h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Number.EPSILON</code> <code>MAX_SAFE_INTEGER</code> <code>MIN_SAFE_INTEGER</code> <code>MAX_VALUE</code> <code>MIN_VALUE</code> <code>NaN</code> <code>POSITIVE_INFINITY</code> <code>NEGATIVE_INFINITY</code></td><td><code>RuntimeLibrary.Constants</code></td></tr>
+<tr><td><code>Number.isInteger</code>, <code>isSafeInteger</code>, <code>isFinite</code>, <code>isNaN</code></td><td>helpers of those names</td></tr>
+<tr><td><code>Number.parseFloat</code>, <code>parseFloat</code></td><td>helper <code>parseFloat</code></td></tr>
+<tr><td><code>Number.parseInt</code>, <code>parseInt(s, radix?)</code></td><td>helper <code>parseInt</code>, radix <code>?? 0</code></td></tr>
+<tr><td><code>isNaN</code>, <code>isFinite</code></td><td>helpers <code>Number.isNaN</code>, <code>Number.isFinite</code></td></tr>
+<tr><td><code>NaN</code>, <code>Infinity</code></td><td>the VM's quiet NaN, +∞</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="08NR3E4MWW" data-kind="section">
+<h2>4. Refused</h2>
+<p>Each is refused with a diagnostic at its source:</p>
+<ul>
+<li>arrays whose element type the vocabulary lacks (unions, tuples, <code>never[]</code> from an unannotated <code>[]</code>), and a hole;</li>
+<li>a method read as a value;</li>
+<li><code>map</code> with a callback that returns nothing;</li>
+<li><code>join</code>, or <code>sort</code> without a comparator, over elements that are not numbers, strings or booleans;</li>
+<li>a callback whose parameters are not the offered types or bases of them;</li>
+<li><code>Math</code>, <code>Number</code> or <code>String</code> used other than by calling them or reading a member;</li>
+<li><code>for…of</code> without a <code>const</code> or <code>let</code> head, and <code>for await</code>;</li>
+<li>optional chaining;</li>
+<li>a template substitution that is not a string, number or boolean (the profile's rule, as for <code>+</code>);</li>
+<li>a legacy octal escape or a lone surrogate in a template;</li>
+<li>object destructuring;</li>
+<li>an array helper over an element type with a type parameter (<code>RuntimeLibrary.IsOpen</code>, which counts every constructed generic class as open);</li>
+<li>a declared rest that TypeScript types as a tuple (<code>const [a, ...r] = [1, 2]</code>);</li>
+<li><code>a.length += k</code> and <code>a.length++</code>, which only ask for growth (wave 4): "An array's 'length' is not increased in this profile: arrays are dense, so append elements with 'push' (a fill value pushed in a loop, for example)."</li>
+</ul>
+<p>The checker refuses what the library does not declare: <code>find</code>, <code>findLast</code>, <code>shift</code>, <code>Math.random</code>, <code>localeCompare</code>, and assigning a readonly array's <code>length</code> (TS2540).
+Without an <code>Iterable</code> type it also refuses spreading or destructuring a string (TS2461), as TypeScript does for an ES5 library; <code>for…of</code> over a string is allowed.</p>
+</section>
+<section id="F719EPXY3Q" data-kind="section">
+<h2>5. Decisions for the owner</h2>
+<ol>
+<li><strong>The array helpers are specialized per element and callback type, not VM templates.</strong>
+<ul>
+<li>Templates over raw arrays are untested in the backend (09 §4 lists them as the arrays slice's duty), and the helpers are IR written in C# for now.</li>
+<li>Specialization is exact and unboxed.</li>
+<li>When the library becomes TypeScript, or the generics lowering lands, the same bodies can be templates.
+Meanwhile an open element type is refused.</li>
+</ul>
+</li>
+<li><strong><code>s[i]</code> has no <code>undefined</code> in its declared type.
+It traps outside the string</strong>, as <code>a[i]</code> does (Q2), where JavaScript gives <code>undefined</code>.
+<strong>Settled</strong> by the owner (14, item 16).
+<code>at(i)</code> and <code>codePointAt(p)</code> return <code>T | undefined</code>, as TypeScript declares them (wave 4), so a program checks the result or writes <code>!</code>.
+<ul>
+<li><code>find</code> can follow, since "not found" is an ordinary outcome, not a bug.</li>
+</ul>
+</li>
+<li><strong><code>length</code> is read-only.</strong>
+<strong>Settled</strong> by the owner (14, item 18): assigning it truncates when <code>n &lt;= a.length</code> (wave 4).
+Growth stays refused.
+A longer length traps <code>InvalidArray</code> with the message "an array's length cannot grow by assignment in this profile: arrays are dense, so append elements with 'push' (a fill value pushed in a loop, for example)". A length that is not an integer from 0 to 2^32 - 1 throws <code>RangeError: Invalid array length</code>, as JavaScript does.</li>
+<li><strong>Failures.</strong>
+<code>reduce</code> on an empty array fails with <code>TypeError: …</code>, and a lone surrogate or a bad count with <code>RangeError: …</code>.
+<ul>
+<li>They are THROWs with <code>AssertFail</code> (14, items 1 and 7), catchable once <code>try</code> is lowered.</li>
+<li>The array and string reads trap uncatchably, with <code>InvalidArray</code> or <code>InvalidString</code>.</li>
+</ul>
+</li>
+<li><strong>Deliberate differences, each commented in its test</strong> (<code>StringPositionsCountCodePoints</code> and others):
+<ul>
+<li>code-point positions (<code>"é😀a".length</code> is 3; Node says 4);</li>
+<li><code>at(-2)</code> and <code>[1]</code> give the whole emoji, where Node gives half of it;</li>
+<li>ASCII-only case conversion;</li>
+<li>the default sort compares text by code point.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="1JTTWHNRWZ" data-kind="section">
+<h2>6. Edits outside this branch's files</h2>
+<ul>
+<li><code>compiler/Caldril.Compiler.slnx</code>: one project line.</li>
+<li><code>Caldril.TypeScript.Frontend.csproj</code>: one project reference.</li>
+<li><code>Caldril.Backend</code>: <code>Library/</code> moved out; one comment in <code>Ir/Strings.cs</code>.</li>
+<li>Tests:
+<ul>
+<li><code>Backend/ArrayTests.cs</code>, <code>StringTests.cs</code> and <code>MathTests.cs</code>: their <code>using</code> lines;</li>
+<li><code>CheckerSeamTests.cs</code>: one <code>InlineData</code> (<code>s.length</code> is declared now; <code>s.normalize()</code> is not);</li>
+<li><code>Lowering/TypeSeamTests.cs</code>: one source (<code>[1, 2]</code> is translated now; <code>[1, "x"]</code> is not).</li>
+</ul>
+</li>
+<li><code>lib.profile.d.ts</code>: one comment line; the new section is appended.</li>
+<li><code>CheckerTypes.cs</code>: an array arm in <code>TranslateWorker</code> and in <code>TypeToString</code>.</li>
+<li><code>CheckerTypes.Expressions.cs</code>:
+<ul>
+<li>a destructuring guard at the top of <code>CheckAssignment</code>, which covers object literal targets too;</li>
+<li><code>IsLibrarySignature</code> in <code>CheckArguments</code>;</li>
+<li>an array-literal arm in <code>ValueType</code>.</li>
+</ul>
+</li>
+<li><code>Lowerer.cs</code>: a <code>TsArray</code> arm in <code>IrTypeOf</code>.</li>
+<li><code>Lowerer.Expressions.cs</code>:
+<ul>
+<li>the template case split from the other literals;</li>
+<li>array literal and element access arms;</li>
+<li>one hook line each in <code>Name</code>, <code>Call</code> and <code>MemberAccess</code>.</li>
+</ul>
+</li>
+<li><code>Lowerer.Statements.cs</code>:
+<ul>
+<li><code>ForOfStatement</code> taken out of the loop refusal;</li>
+<li>an array-pattern arm in <code>TryLowerVariable</code>;</li>
+<li>element and pattern arms in <code>Assign</code>, an element arm in <code>Increment</code>.</li>
+</ul>
+</li>
+<li><code>Lowerer.Bindings.cs</code>: <code>BindingElement</code> among the declarations <code>FindCapturedSymbols</code> gives a cell.
+Without it, a captured destructured binding was copied by value.</li>
+</ul>
+</section>
+<section id="EW2VWBXN1R" data-kind="section">
+<h2>7. Measurements</h2>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>311 passed</td><td>367 passed (56 new in <code>RuntimeLibraryTests</code>, 2 changed)</td></tr>
+<tr><td>On the stub seam (<code>RILL_TS_SEAM=stub</code>)</td><td></td><td>70 fail: the 21 checker-specific ones, and 49 new ones (the stub has no library)</td></tr>
+<tr><td>WASM parity, every module the suite runs, with the WASM build's Std</td><td></td><td>148 of 148 identical; 31 of them this branch's</td></tr>
+<tr><td>Node comparison</td><td></td><td>every program's output equals Node's, except §5.5's differences</td></tr>
+<tr><td>Checker floors (<code>TypeBaselineTests</code>, <code>ErrorBaselineTests</code>)</td><td>pass</td><td>pass (2 of 2); <code>Checking/</code> unchanged</td></tr>
+</tbody>
+</table>
+<p>Debug VM, native, on a shared machine, each including the loop of pushes that builds its input:</p>
+<table>
+<thead>
+<tr><th>Workload</th><th>Time</th></tr>
+</thead>
+<tbody>
+<tr><td>sort of 10,000 numbers with a comparator</td><td>2.3 s</td></tr>
+<tr><td>sort of 10,000 numbers by text</td><td>2.7 s</td></tr>
+<tr><td><code>map</code> over 100,000</td><td>2.0 s</td></tr>
+<tr><td><code>for…of</code> over 100,000</td><td>1.3 s</td></tr>
+<tr><td><code>join</code> of 10,000</td><td>0.8 s</td></tr>
+</tbody>
+</table>
+<p><code>push(x)</code> and <code>map</code> allocate a one-element array per element; 10 §5's <code>@array_push</code> would remove that.</p>
+</section>
+<section id="29NYHYBRE3" data-kind="section">
+<h2>8. Deferred</h2>
+<ul>
+<li><code>find</code>, now that <code>T | undefined</code> reads exist (§5.2).</li>
+<li>Templates for the array helpers, and arrays over type parameters, with the generics lowering.</li>
+<li><code>shift</code>, <code>unshift</code>, <code>splice</code>, <code>fill</code>, <code>lastIndexOf</code>, <code>flat</code>, <code>Array.from</code> and <code>new Array(n)</code>.</li>
+<li><code>Iterable</code>, and with it spreading and destructuring strings.</li>
+<li>Object destructuring, which the object-types work owns.</li>
+<li>Tagged templates; printing an array with <code>console.log</code>; <code>Number(x)</code> and <code>toString</code>/<code>toFixed</code>.</li>
+<li>The string literal's escapes beyond the single-character ones (<code>"é"</code> is still refused); template literals take all of them.</li>
+<li>10 §4 item 8 (the library's home) is done by this note's move.</li>
+</ul>
+</section>
+<section id="H62FRQVNWF" data-kind="section">
+<h2>9. Wave 4: hard traps, code-point strings on the intrinsics, and where text enters</h2>
+<p>Branch <code>ts-phase3-w4-traps-strings</code>, on <code>ts-phase3</code> at <code>5a28aec</code>.
+It builds frontend-raised hard traps (<code>@trap_raise</code>, 164) and the code-point intrinsics (165 to 167), and uses them here.
+The VM side and its measurements are in <a href="10-arrays-and-strings.html">10</a>, section 8.</p>
+<section id="SYHEM27242" data-kind="section">
+<h3>Traps are hard traps</h3>
+<ul>
+<li><code>IrStatement.Trap</code> and <code>IrExpression.Trap</code> now lower to <code>@trap_set_message(m)</code>, then <code>@trap_raise(code)</code>, instead of <code>THROW code</code> (<code>FunctionEmitter.Exceptions.cs</code>, <code>EmitTrap</code>).</li>
+<li>This covers every bug check the frontend lowers:
+<ul>
+<li>a failed <code>x!</code> (<code>NullDeref</code>, through <code>TrapIfNull</code>);</li>
+<li>a failed checked <code>as</code> or type predicate;</li>
+<li>a write to a read-only view slot (<code>TypeMismatch</code>);</li>
+<li>a function that reaches its end without returning a value (<code>FellOffEnd</code>).</li>
+</ul>
+</li>
+<li><strong>What changes.</strong>
+The two gaps of <a href="07-exceptions.html">07</a>, section 9, gap 1, are closed:
+<ul>
+<li>a Caldril caller's <code>catch (NullDeref)</code> no longer catches the trap, and a Caldril <code>finally</code> no longer runs for it;</li>
+<li>in a task, the trap ends the run from the task's own fiber with its code and message (VM-TRAP-011(2)).
+Before, it faulted that fiber, and the join then trapped as <code>fiber faulted (NullDeref)</code> without the message.</li>
+</ul>
+</li>
+<li>TypeScript's own handlers already passed traps by, since they catch only the error code, so no TypeScript program's output changes.</li>
+<li><strong>How it is shown.</strong>
+<ul>
+<li><code>Backend/HardTrapTests.cs</code> gives the emitted function the handler tables a Caldril compiler would give a caller: a catch of the trap's code, and a finally.
+Neither runs for the trap, while the same tables catch, and run for, a THROW in the same place.
+The new backend cannot yet call into Caldril code with a handler around the call, so the tables are written into the module.</li>
+<li>The old compiler's <code>CodePointAndTrapRaiseClauseConformanceTests</code> shows the same from Caldril source, with <code>@trap_raise(9)</code> inside <code>try</code>/<code>catch (NullDeref)</code>/<code>finally</code>.</li>
+<li><code>AsyncTests.ATrapInATaskIsNotCaughtByTheAwaiter</code>, which pinned the emulated form, now expects the hard trap's report.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="K2YREHVAHC" data-kind="section">
+<h3>The string helpers over the intrinsics</h3>
+<table>
+<thead>
+<tr><th>Declaration</th><th>Lowering, helper</th><th>Intrinsics</th></tr>
+</thead>
+<tbody>
+<tr><td><code>length</code></td><td><code>String.length</code></td><td><code>@string_code_points(s, 0, byteLength)</code>: O(1) once the VM has classified the string</td></tr>
+<tr><td><code>[i]</code>, <code>at(i)</code>, <code>for…of</code> step</td><td><code>String.index</code>, <code>String.atOrTrap</code>, <code>String.codePointStringAt</code></td><td><code>@string_advance</code>; the lead byte's read is the bounds trap, and an ASCII byte is its own code point</td></tr>
+<tr><td><code>charAt</code>, <code>codePointAt</code></td><td><code>String.charAt</code>, <code>String.codePointAt</code> (and <code>String.decodeAt</code>)</td><td><code>@string_advance</code> for the position and for the width; the decoding is validated by it</td></tr>
+<tr><td><code>slice</code>, <code>substring</code>, <code>startsWith</code>, <code>endsWith</code>, <code>padStart</code>, <code>padEnd</code></td><td>as before, over <code>String.advance</code></td><td><code>@string_advance</code>, its count saturated at the byte length (it takes an i32)</td></tr>
+<tr><td><code>indexOf</code></td><td><code>String.indexOf</code></td><td><code>@string_advance</code> to the position, <code>@string_index_of</code>, then <code>@string_code_points</code> from there back to a position</td></tr>
+<tr><td><code>includes</code></td><td><code>String.includes</code>, a helper of its own now</td><td><code>@string_advance</code>, <code>@string_index_of</code>; no position is counted</td></tr>
+<tr><td><code>lastIndexOf</code></td><td><code>String.lastIndexOf</code></td><td>the forward search repeated from each match, positions counted as it goes (a backward search waits for a measured need)</td></tr>
+<tr><td><code>split(sep)</code>, <code>split("")</code></td><td><code>String.split</code></td><td><code>@string_index_of</code> per piece; <code>@string_advance</code> per code point for <code>""</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The ASCII branches kept</strong> are those that still save an intrinsic call:
+<ul>
+<li>the lead byte read that is also the bounds trap;</li>
+<li>the decoding of an ASCII code point;</li>
+<li>trimming;</li>
+<li>case conversion, which stays per byte.
+Every other ASCII fast path is now the VM's: ASCII queries are O(1) there.</li>
+</ul>
+</li>
+<li><strong>Ill-formed text</strong> cannot be made in TypeScript today:
+<ul>
+<li>literals and templates are well formed;</li>
+<li>every helper cuts at boundaries;</li>
+<li><code>String.fromCodePoint</code> refuses lone surrogates.
+If ill-formed text reaches a helper by another path, the intrinsic that meets it hard-traps <code>InvalidString</code>.
+Before, <code>Width</code> guessed the sequence's length from its lead byte and sliced on (fact 3).
+<code>Backend/CodePointTests.cs</code> shows this for <code>length</code>, <code>charAt</code>, <code>codePointAt</code>, <code>split("")</code> and the <code>for…of</code> step, each inside a catch that does not run.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="95ARME1KNE" data-kind="section">
+<h3>Where bytes and host text become strings (question 2, decided)</h3>
+<p>The owner decided (14, item 28):</p>
+<ul>
+<li>ill-formed UTF-8 from bytes or a host service is refused with a catchable error by default;</li>
+<li>an explicit, opt-in lossy decode substitutes U+FFFD.</li>
+</ul>
+<p><code>RuntimeLibrary.Text.cs</code> holds the boundary:</p>
+<table>
+<thead>
+<tr><th>Helper</th><th>Input</th><th>Well-formed input</th><th>Ill-formed input</th></tr>
+</thead>
+<tbody>
+<tr><td><code>DecodeUtf8(bytes)</code></td><td>a byte array</td><td>its text</td><td><code>TypeError: The encoded data was not valid for encoding utf-8</code>, catchable (<code>IrStatement.Throw</code>)</td></tr>
+<tr><td><code>WellFormedText(text)</code></td><td>a host's string</td><td>the string itself</td><td>the same TypeError</td></tr>
+<tr><td><code>DecodeUtf8Lossy(bytes)</code></td><td>a byte array</td><td>its text</td><td>each maximal ill-formed subpart becomes U+FFFD</td></tr>
+<tr><td><code>ToWellFormedText(text)</code></td><td>a host's string</td><td>the string itself, uncopied</td><td>the same replacement</td></tr>
+</tbody>
+</table>
+<ul>
+<li>The message is a fatal <code>TextDecoder</code>'s in Node, with the kind as its prefix until P-3 (14, item 7).</li>
+<li>The replacement is TextDecoder's: the WHATWG decoder, Unicode's "U+FFFD substitution of maximal subparts". <code>Backend/CodePointTests.cs</code> checks eleven byte sequences against Node's output.</li>
+<li>The scan is in the library's bytecode, one byte read per byte with an ASCII branch first.
+The intrinsics cannot validate, because on ill-formed text they trap, and a trap is not catchable.
+A non-trapping validation intrinsic would make the boundary native; it waits for a measured need.</li>
+<li><strong>No TypeScript surface yet.</strong>
+<ul>
+<li>The profile declares no <code>Uint8Array</code> or <code>TextDecoder</code>, and the library wraps no service that returns text.
+So no TypeScript program reaches the boundary today, and the tests drive it in IR.</li>
+<li>When <code>Uint8Array</code> and <code>TextDecoder</code> arrive, <code>new TextDecoder().decode(b)</code> uses the refusing form.
+Only an explicit <code>{ fatal: false }</code> selects the lossy one.</li>
+<li>This is a deliberate difference from JavaScript, where <code>fatal: false</code> is the default, and each test of it will say so.</li>
+<li>A wrapped host service that returns text passes it through <code>WellFormedText</code>.
+Its <code>ServiceFailed</code> refusal maps to a catchable error (14, item 29).</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="FR07P04S2Y" data-kind="section">
+<h3>Tests and measurements</h3>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>645 passed</td><td>672 passed: 27 new in <code>Backend/CodePointTests.cs</code> (19), <code>Backend/HardTrapTests.cs</code> (5) and <code>CodePointStringTests.cs</code> (3), and 1 changed in <code>AsyncTests</code></td></tr>
+<tr><td>WASM parity, every module the suite runs, with this branch's WASM build and its Std</td><td></td><td>255 of 255 identical on stdout; the 16 trap modules' reports match too</td></tr>
+<tr><td>Checker floors (<code>TypeBaselineTests</code>, <code>ErrorBaselineTests</code>)</td><td>pass</td><td>pass; <code>Checking/</code> unchanged</td></tr>
+<tr><td>Old compiler: <code>Caldril.Compiler.Tests</code></td><td>2163 passed, 16 failed</td><td>2183 passed, the same 16 failed; 20 new</td></tr>
+<tr><td><code>Caldril.Rmod.FragmentTests</code>, <code>Caldril.Index.Tests</code></td><td>273, 58</td><td>277, 58</td></tr>
+<tr><td>VM: ctest, <code>rill_vm_native_tests</code>, <code>rill_vm_portable_tests</code></td><td>8/8, 467, 32</td><td>8/8, 467, 44, and 44 under Node from the WASM build</td></tr>
+</tbody>
+</table>
+<ul>
+<li><code>CodePointStringTests</code> runs index loops over 40,000 ASCII and 10,000 wide code points, and searches over a 100,006-character string, inside the tests' ten-second limit.</li>
+<li>The ASCII loop took about 46 s per 2,000 characters before (10, section 8).</li>
+<li>Expected output is Node's, except where the profile counts code points: the test's comment says so, and takes its expected output from Node with a one-unit code point in place of <code>😀</code>.</li>
+</ul>
+</section>
+<section id="GNY3VPBVFH" data-kind="section">
+<h3>Edits outside this branch's own files</h3>
+<ul>
+<li><code>Caldril.Backend</code>:
+<ul>
+<li><code>Emission/FunctionEmitter.Exceptions.cs</code>: <code>EmitTrap</code>, and comments;</li>
+<li><code>Emission/FunctionEmitter.Strings.cs</code>: one arm in <code>EmitString</code>;</li>
+<li><code>Ir/Exceptions.cs</code>: comments.</li>
+</ul>
+</li>
+<li><code>Caldril.TypeScript.Runtime</code>: <code>IrCode.cs</code>, three constructors; <code>RuntimeLibrary.Strings.cs</code>, the helpers above.</li>
+<li><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Shapes.Conversions.cs</code>: one arm per new IR node.</li>
+<li><code>Backend/AsyncTests.cs</code>: one test's expectation and comment.</li>
+<li>The old compiler's tests:
+<ul>
+<li><code>IntrinsicLifecycleTests</code>: <code>LastId</code>, <code>PublicPreludeCount</code>;</li>
+<li><code>TypeCheckingSignatureTests</code>: the prelude count;</li>
+<li><code>IntrinsicCatalogTests</code>: the count and four arities.</li>
+</ul>
+</li>
+<li>The VM, the prelude, the catalogues, the ledger and the spec, as <code>@trap_raise</code> and the code-point intrinsics direct.</li>
+</ul>
+</section>
+<section id="CZ0VE814JM" data-kind="section">
+<h3>Deferred</h3>
+<ul>
+<li>The TypeScript surface of the boundary (<code>Uint8Array</code>, <code>TextDecoder</code>, wrapped text services), with the defaults above.</li>
+<li>A non-trapping validation intrinsic, for a native boundary check.</li>
+<li>A backward <code>@string_last_index_of</code>, a per-string position cursor for non-ASCII index loops, and <code>@array_push</code> for <code>split</code>'s appends: each waits for a measured need.</li>
+</ul>
+</section>
+</section>
+</article>

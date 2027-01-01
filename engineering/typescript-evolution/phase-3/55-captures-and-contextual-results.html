@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Captures and contextual results</title>
+<article id="DACM57M5N6" data-kind="log">
+<h1>Captures and contextual results</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="RAC35GBFA4" data-kind="section">
+<h2>Definite assignment where the closure is created</h2>
+<p>In <code>di-container</code>, a factory may throw while assigning <code>instance</code> in a <code>try</code> statement.
+On that path the <code>finally</code> block runs and the exception propagates.
+Every path that reaches the disposer registration has assigned the instance.
+The disposer takes the ordinary shared cell, so it sees any later assignment to that cell.</p>
+<p>The capture walk records the first function that takes an uninitialized local's cell on the way to each use.
+An outer closure that creates another closure over the local therefore needs proof at its own creation.
+One proof there also covers the later creation inside it.</p>
+<p>The checker queries its flow graph with the variable's declared type and the possibly unassigned initial type used by TS2454.
+For an arrow or function expression the binder already records the flow at the expression.
+For a block-local declaration, the existing creation plan selects the flow at block or case entry, or just after the last declaration on which the function depends.
+Its textual position can be later than its creation.
+Failure identifies the capture in the diagnostic.
+Module fields and definite assignment assertions follow section 3 of the profile.</p>
+</section>
+<section id="G6SX4HT3BJ" data-kind="section">
+<h2>Constructing results</h2>
+<p>An async return can supply either a value or its task.
+A fresh literal constructs the value at the promised type.
+A conditional returning fresh objects can construct different members of the same tagged union.
+Each branch writes its own member's slots, including readonly arrays and optional values.
+An awaited call receives a task context.
+When a fresh argument supplies the type parameter returned in that task, inference can choose the destination's result type before checking the argument.</p>
+<p>A fresh arrow or function expression can use a contextual result for both an expression body and a block of returns.
+Each return still goes through the type and representation checks.
+The closure retains its declared parameters.
+A later assignment of an existing function value still requires the same closure to be callable through the destination signature.</p>
+<p>In <code>cart-promotions</code>, <code>lineOffer</code> constructs one branch of <code>Offer | undefined</code>.
+The literal's inferred writable properties appeared only because the join used its own inferred type after the literal had already been constructed as an <code>Offer</code>.
+Choosing the nullable structural destination for the join gives both branches their declared storage.
+The corpus source and its recorded output are unchanged.</p>
+</section>
+<section id="0G1C3Q6WTC" data-kind="section">
+<h2>Corpus results</h2>
+<p>The flow branch passes 143 of the 150 programs, up from 140 on <code>cf16f2ef</code>.
+All five assigned first diagnostics moved.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Result after the first fix</th><th>Result on this branch</th></tr>
+</thead>
+<tbody>
+<tr><td><code>di-container</code></td><td>Pass</td><td>30 output lines</td></tr>
+<tr><td><code>cart-promotions</code></td><td>Pass</td><td>43 output lines. Node reproduced the 3,206 checked-in bytes.</td></tr>
+<tr><td><code>feed-aggregator</code></td><td><code>merge.ts:31:9</code>, comparing generic <code>T</code> with <code>undefined</code></td><td>48 output lines. Equality uses the generic value's union carrier, which preserves absence and boxes present primitives.</td></tr>
+<tr><td><code>parser-combinators</code></td><td><code>main.ts:71:46</code>, comparing a number with an element inferred as <code>string | number</code> in <code>reduce</code></td><td><code>parser.ts:267:40</code>. The nested tuple parameter in <code>seq3</code> reaches destructuring with an erased object carrier.</td></tr>
+<tr><td><code>saga-orchestrator</code></td><td><code>saga.ts:82:11</code>, testing the optional <code>compensate</code> method of <code>SagaStep&lt;C&gt;</code></td><td>The method read requires a bound closure whose signature contains the open type parameter <code>C</code>. The optional call at line 87 reaches the same refusal.</td></tr>
+</tbody>
+</table>
+<p>The seeded <code>reduce</code> overload with the element type as its accumulator now precedes the generic accumulator overload for mutable and readonly arrays.
+This gives the initial pair its element tuple type and supplies the callback with a numeric second field.
+The generic overload continues to accept a different accumulator type.</p>
+</section>
+<section id="ZR332ABSPR" data-kind="section">
+<h2>Verification</h2>
+<p>The corpus recording ran 151 tests, including the registry check.
+All 150 projects completed within the runner's time limit using the Release native VM.
+The TypeScript suite passed 1,728 of 1,728 cases.
+The checker and lowering changes produced byte-identical native and WASM stdout on all 857 retained modules.
+Four new executable test programs also matched Node 24.22.3 with type stripping.
+Seven new refusal cases cover early captures and attempts to make existing readonly objects writable.</p>
+<p>The compiler build reported zero warnings and errors.
+The Caldril compiler passed 2,334 tests, RMOD fragments 362, and Index 58. Native VM tests passed 8 of 8 and WASM portable tests passed 180 of 180.</p>
+</section>
+</article>

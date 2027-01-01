@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Capabilities and world services</title>
+<article id="VM-CAPABILITIES" data-kind="specification">
+<h1>Capabilities and world services</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Capabilities and world services</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.6</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="AVJXEBT3RW" data-kind="section">
+<h2>Purpose</h2>
+<p>Capabilities make world access explicit, narrowable, and inspectable.
+World services mediate filesystem, console, networking, clock, randomness, and other host authority behind granted port bindings.</p>
+</section>
+<section id="GDYSTVTT87" data-kind="section">
+<h2>Scope</h2>
+<p>The mailbox capability model requires that every isolate owns an authority table, <code>Cap&lt;S&gt;</code> values resolve only against it, bindings carry rights, attenuation never widens, and closure transfer and message attachments re-mint bindings rather than copying bits (<code>VM-PORTS</code>, <code>CONTRACT-PORT-DELEGATION</code>).
+An isolate's handle, the authority to join or cancel it, is a capability in the same table under the same rules (<code>VM-ISO-010</code>).</p>
+<p>World authority is granted and budgeted.
+Every isolate holds a set of ambient service grants, bound into its authority table before it runs: the host binds the root's, and a spawn manifest names each child's. Console, file system, clock, and process arguments are world services reached only through correlated requests on a <code>Cap&lt;WorldService&gt;</code> binding (<code>CONTRACT-WORLD-SERVICES</code>); <code>@grant_lookup</code> returns the ambient binding and traps <code>GrantMissing</code> without one.
+Spawning requires the Spawn grant.
+Budgets bound live descendant isolates, live spawned fibers, open mailbox capacity, and in-flight service requests across each subtree, and each child's heap is a quota reserved from its spawner at spawn.
+VM-CAP-001 through VM-CAP-007 and <code>VM-CAP-008</code> define these requirements.</p>
+<p>A grant names a service kind and rights, not a scope such as a file-system path prefix; this version defines no path scopes.</p>
+<p>The set of service kinds is open.
+Kinds 1 through 15 are the services this project defines and 16 through 255 are defined by whichever host registers a contract for them (<code>CONTRACT-HOST-005</code>).
+The capability model does not change with the kind: a grant for a host-defined service is an ambient binding like any other, delegates like any other, and is bounded by the same budgets.
+What a kind means — which operations it answers and which rights each needs — is the registered contract's to say, and a grant can be made for a host-defined kind only once that contract is registered, because until then nothing states which rights the kind may carry.</p>
+</section>
+<section id="GKTGR89DK5" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Host["Host root grants + root budget"]
+    Parent["Parent isolate"]
+    Spawn["Spawn grant manifest"]
+    Child["Child isolate"]
+    Service["World service"]
+
+    Host --&gt; Parent --&gt; Spawn --&gt; Child --&gt; Service</code></pre>
+<p>A grant is an authority-table entry whose target is a service kind and whose rights are drawn from that service's domain:</p>
+<table>
+<thead>
+<tr><th>Service</th><th>Manifest code</th><th>Rights</th><th>Operations</th></tr>
+</thead>
+<tbody>
+<tr><td>Console</td><td>1</td><td><code>read</code>, <code>write</code>, <code>delegate</code></td><td>console-service requests (<code>CONTRACT-SERVICE-004</code>)</td></tr>
+<tr><td>File system</td><td>2</td><td><code>read</code>, <code>write</code>, <code>delegate</code></td><td>file-service requests; opening for read needs <code>read</code>, and for write or append <code>write</code></td></tr>
+<tr><td>Clock</td><td>3</td><td><code>invoke</code>, <code>delegate</code></td><td>clock-service requests; real-time sleeping also requires invoke</td></tr>
+<tr><td>Args</td><td>4</td><td><code>invoke</code>, <code>delegate</code></td><td>argument-service requests</td></tr>
+<tr><td>Spawn</td><td>5</td><td><code>invoke</code>, <code>delegate</code></td><td>isolate spawn</td></tr>
+</tbody>
+</table>
+<p>Rights share one bit space with mailbox rights and isolate-handle rights: <code>delegate</code> 4, <code>invoke</code> 16, <code>read</code> 32, <code>write</code> 64; a mailbox's <code>send</code> 1, <code>receive</code> 2 and <code>close</code> 8 (<code>VM-PORT-001</code>); an isolate handle's <code>join</code> 128 and <code>cancel</code> 256 (<code>VM-ISO-010(1)</code>).</p>
+</section>
+<section id="RZK7RNXBAN" data-kind="section">
+<h2>Rules</h2>
+<section id="VM-CAP-001" data-kind="rule">
+<h3>VM-CAP-001 — deny by default</h3>
+<ol>
+<li id="VM-CAP-001(1)" data-kind="clause">
+<p>An isolate's ambient access to world services is exactly that named by its grants.
+Explicitly delegated capabilities are separate authority under <code>CONTRACT-SERVICE-005(2)</code>; receiving one does not add an ambient grant.</p>
+</li>
+<li id="VM-CAP-001(2)" data-kind="clause">
+<p>An empty grant set creates an isolate with no ambient world-service authority; explicitly delegated capabilities remain governed by <code>CONTRACT-SERVICE-005(2)</code>.</p>
+</li>
+<li id="VM-CAP-001(3)" data-kind="clause">
+<p>The VM's default configuration grants the root nothing; a host binds root grants explicitly before the root runs.</p>
+</li>
+<li id="VM-CAP-001(4)" data-kind="clause">
+<p><code>@grant_rights(service)</code> reports the rights an isolate holds for a service, or zero, without trapping.
+This holds for every kind: a service a host defined is unreachable without a grant for it, exactly as console is.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CAP-002" data-kind="rule">
+<h3>VM-CAP-002 — unforgeable authority</h3>
+<ol>
+<li id="VM-CAP-002(1)" data-kind="clause">
+<p>A capability is represented by a VM-recognized handle whose authority-table entry holds exactly two things: a target — a kind that is a mailbox route, a service kind or a spawned isolate (<code>VM-ISO-010</code>) — and the rights held over it.
+Permitted operations follow from the rights and, for a service, from that service's registered contract (<code>CONTRACT-HOST-002</code>); scope is not a field of the entry at all.
+An operation accepts only a binding of its own kind: a value that resolves to another kind traps <code>InvalidCapability</code> exactly as one that resolves to nothing.</p>
+</li>
+<li id="VM-CAP-002(2)" data-kind="clause">
+<p>Authority is unforgeable across isolates.
+A capability value resolves only against the executing isolate's authority table, so bits carried into another isolate name nothing there; bindings reach another isolate only through spawn manifests, closure transfer and message attachments, which re-mint them (<code>VM-PORTS</code>, <code>CONTRACT-PORT-DELEGATION</code>); and an isolate reaches only the authority its own table holds.
+No operation converts any other value to a capability (<code>VM-PORT-001(3)</code>).</p>
+</li>
+<li id="VM-CAP-002(3)" data-kind="clause">
+<p>Rights are per-binding.
+Budget limits and their live counts are not held on any capability entry: they are per-isolate state on the isolate's node in the budget tree (<code>VM-CAP-006</code>), reached through the isolate rather than through a capability.</p>
+</li>
+<li id="VM-CAP-002(4)" data-kind="clause">
+<p>The isolate is the trust boundary.
+Within one isolate, all admitted bytecode is equally trusted with the whole of that isolate's authority table.
+The verifier's slot-kind restrictions (<code>VM-VAL-006(3)</code>) keep code from misusing a capability by accident; they are not a proof of provenance, and bytecode that moves scalar bits through a generic-ABI or transport slot into a capability slot may name any live binding of its own isolate.
+Attenuation (<code>VM-PORT-008</code>) narrows what one isolate hands to another; it does not isolate pieces of code within one isolate from each other.
+Code that must not hold an isolate's authority runs in its own isolate, with its own grants.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The isolate is the unit admitted with a heap, an authority table and a budget.
+Slot-kind checks help admitted code avoid passing one kind of capability where another is expected; they do not establish mutually distrusting principals inside one isolate.
+A grant carries a target and rights because those apply uniformly across services, while a scope such as a filesystem path prefix needs service-specific rules for resolving it and for narrowing what a descendant can access.</p>
+</section>
+<section id="VM-CAP-003" data-kind="rule">
+<h3>VM-CAP-003 — explicit spawn grants</h3>
+<p>Spawn does not implicitly inherit authority.
+The spawn operation carries a VM-read grant manifest separate from the transferred closure graph and argument bytes.
+The manifest is an <code>array&lt;i32&gt;</code>:</p>
+<ul>
+<li><code>[]</code>: no grants, inherited budget limits;</li>
+<li><code>[n, (service, rights) * n]</code>: grants, inherited budget limits;</li>
+<li><code>[n, (service, rights) * n, isolates, fibers, queueCapacity, requests]</code>: grants and budget limits, where <code>-1</code> inherits the spawner's limit;</li>
+<li><code>[n, (service, rights) * n, isolates, fibers, queueCapacity, requests, heapBytes]</code>: grants, budget limits and the child's heap quota in logical bytes, where <code>-1</code> selects the default quota (<code>VM-CAP-008</code>);</li>
+<li><code>[n, (service, rights) * n, isolates, fibers, queueCapacity, requests, heapBytes, units]</code>: as above, plus the child's allowance of charged units, where <code>-1</code> gives the child no allowance of its own (<code>VM-CAP-009</code>).</li>
+</ul>
+<p>The requested grants must be contained by the spawner's grants: each named service must be held by the spawner with <code>delegate</code>, and its rights must be a subset of the spawner's. The child receives exactly the requested rights, including <code>delegate</code> only when requested.
+Each budget limit, and the heap quota, may not exceed the spawner's, and a finite unit allowance may not exceed the nearest enclosing allowance.
+A manifest without <code>heapBytes</code> gives the child the default quota.</p>
+<p>A manifest with native grants prefixes one of the nonempty forms above with <code>[-1, n, (nameLength, rights, nameByte * nameLength) * n]</code>: <code>n</code> is a positive count of native grants, <code>nameLength</code> a positive byte count, and each name byte a word from 1 to 255; the bytes must equal a registered library's name exactly.
+The <code>i32</code> rights word carries the bits of the library's unsigned 32-bit rights mask, bit 31 included, and a zero mask grants the library's rights-free calls.
+A negated name length, with a zero rights word, asks for exactly the rights the spawner holds for that library: a program that knows a library by name need not know its rights mask.
+A library is named at most once.
+Each native grant is held to <code>VM-NATIVE-004(1)</code>.
+The <code>delegate</code> requirement is the world services'; a native grant has no delegation bit, and delegating a mailbox or supervision capability conveys no native authority.</p>
+</section>
+<section id="VM-CAP-004" data-kind="rule">
+<h3>VM-CAP-004 — grant failure traps</h3>
+<p>Requesting absent or wider authority traps at the spawn site with a named grant failure, and the VM does not silently remove or clamp the requested authority:</p>
+<table>
+<thead>
+<tr><th>Condition</th><th>Trap</th></tr>
+</thead>
+<tbody>
+<tr><td>a named service is not held by the spawner</td><td><code>GrantMissing</code></td></tr>
+<tr><td>a named native library is not explicitly granted to the spawner (<code>VM-NATIVE-004(1)</code>)</td><td><code>GrantMissing</code></td></tr>
+<tr><td>a native rights mask exceeds the spawner's grant for that library</td><td><code>CapabilityWidening</code></td></tr>
+<tr><td>the spawner's world-service grant lacks <code>delegate</code></td><td><code>CapabilityWidening</code></td></tr>
+<tr><td>requested rights exceed the spawner's</td><td><code>CapabilityWidening</code></td></tr>
+<tr><td>a budget limit exceeds the spawner's</td><td><code>CapabilityWidening</code></td></tr>
+<tr><td>the heap quota exceeds the spawner's heap budget (<code>VM-CAP-008</code>)</td><td><code>CapabilityWidening</code></td></tr>
+<tr><td>the manifest is malformed (a native grant prefix included), repeats a service or a native library, names an unknown service, asks for rights outside a reserved service kind's domain or outside the service rights space, or states a negative heap quota other than <code>-1</code></td><td><code>InvalidCallArgs</code></td></tr>
+</tbody>
+</table>
+<p>A host-defined service kind's rights domain is in the contract its host registered, which manifest resolution does not see.
+For such a kind, requested rights inside the service rights space but outside that domain are not refused as outside the domain: the spawner holds no rights outside it, so they trap <code>CapabilityWidening</code> as rights the spawner lacks.</p>
+<p>The VM checks authority at the point of use, before the operation takes effect.
+This holds even when the verifier has already checked or excludes the instruction.
+A world operation without the required grant or right traps <code>GrantMissing</code> at the call.</p>
+</section>
+<section id="VM-CAP-005" data-kind="rule">
+<h3>VM-CAP-005 — authority is not closure data</h3>
+<ol>
+<li id="VM-CAP-005(1)" data-kind="clause">
+<p>Closure graph transfer does not copy capability or port authority as ordinary object fields.</p>
+</li>
+<li id="VM-CAP-005(2)" data-kind="clause">
+<p>Explicit grant and delegation operations mint child-local handles after parent-side validation.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CAP-006" data-kind="rule">
+<h3>VM-CAP-006 — bounded resources</h3>
+<p>Budgets form a tree that mirrors spawning.
+Each node limits what its whole subtree holds at once: a charge counts against the node and every ancestor and succeeds only if every node stays within its limit, so a child's budget subdivides its parent's and never replenishes it.
+The first release bounds:</p>
+<ul>
+<li>live descendant isolates, charged to the spawner's node at spawn and returned when the child exits;</li>
+<li>live spawned fibers, charged at fiber spawn and returned when the fiber stops (an isolate's entry fiber rides on the isolate charge);</li>
+<li>open mailbox capacity, charged at creation and returned at close or owner exit;</li>
+<li>in-flight world-service requests, charged at admission and returned at the request's terminal outcome.</li>
+</ul>
+<p>Exhausting a budget at spawn, fiber spawn, or mailbox creation traps <code>BudgetExhausted</code>.
+An exhausted request budget is reported through the request's <code>result</code> (<code>CONTRACT-SERVICE-003</code>) rather than trapped.
+Everything an isolate still holds is returned when it exits.</p>
+<p>Heap bytes are bounded differently: a child's heap is a quota its spawner reserves for it at spawn, and the child's allocations spend only that quota (<code>VM-CAP-008</code>).
+Charged execution units accumulate over a subtree's lifetime and are bounded by unit allowances (<code>VM-CAP-009</code>), not by this tree.</p>
+<p><strong>Why.</strong>
+Request admission already has a recoverable failure channel, which also reports a busy service.
+A caller can therefore branch on an exhausted request budget without acquiring a resource.
+Spawn, fiber spawn and mailbox creation promise a valid new handle on return and have no result variant for exhaustion.
+A trap preserves that contract when the resource cannot be created.</p>
+</section>
+<section id="VM-CAP-007" data-kind="rule">
+<h3>VM-CAP-007 — spawn authority</h3>
+<ol>
+<li id="VM-CAP-007(1)" data-kind="clause">
+<p>Authority to create child isolates is itself a delegable grant (Spawn).</p>
+</li>
+<li id="VM-CAP-007(2)" data-kind="clause">
+<p>An isolate without it traps <code>GrantMissing</code> at spawn.</p>
+</li>
+</ol>
+</section>
+<section id="VM-CAP-008" data-kind="rule">
+<h3>VM-CAP-008 — a child's heap quota</h3>
+<p>A child isolate's heap is a quota its spawner reserves for it at spawn, stated in the manifest or given by one written default.
+Because the quota is fixed and reserved, not drawn on demand or sized from free memory, whether an allocation succeeds never depends on scheduling, so native and WebAssembly runs agree, and a runaway child cannot starve its siblings or its spawner.
+Heap bytes are logical bytes, counted as <code>components/caldril-vm/HARDENING.md</code> gives them: a node's count covers its heap and frames, its children's quotas, the payloads queued for it and the result and message bytes it retains.</p>
+<ol>
+<li id="VM-CAP-008(1)" data-kind="clause">
+<p>The manifest's <code>heapBytes</code> field (<code>VM-CAP-003</code>) states the child's heap quota in logical bytes.
+<code>-1</code>, or a manifest without the field, selects the default quota.
+A quota above the spawner's configured heap limit traps <code>CapabilityWidening</code> and is never clamped; any other negative value traps <code>InvalidCallArgs</code>; zero is a literal quota.</p>
+</li>
+<li id="VM-CAP-008(2)" data-kind="clause">
+<p>The default quota is one eighth of the spawner's configured heap limit, rounded down: 64 MiB under the portable default of 512 MiB, so seven default children and the spawner's own eighth fit at once.
+It is never computed from the spawner's free bytes.</p>
+</li>
+<li id="VM-CAP-008(3)" data-kind="clause">
+<p>The spawn reserves the quota from the spawner's heap budget before the child exists.
+When the quota does not fit beside what the spawner already holds, the spawning fiber traps <code>BudgetExhausted</code> ("child heap quota exhausted") and nothing is charged.
+So the quotas a spawner has reserved never sum past its own budget, and a grandchild's quota comes out of its parent's.</p>
+</li>
+<li id="VM-CAP-008(4)" data-kind="clause">
+<p>A child spends only its own quota.
+An allocation that would exceed it traps <code>BudgetExhausted</code> ("heap byte budget exhausted") at that instruction before anything changes; the child exits with that trap and its join reports it (<code>VM-ISO-006(3)</code>), and its spawner and siblings are unaffected.
+A child's unused quota returns when its execution storage is torn down, and its published result stays reserved until released.</p>
+</li>
+<li id="VM-CAP-008(5)" data-kind="clause">
+<p>A host sets the root's heap budget, never a child's: <code>rill_budget.max_heap_bytes</code> in the C ABI, <code>--max-heap</code> on the command-line host and <code>SetBudget(maxHeapBytes:)</code> in the .NET host.
+A host option refuses zero rather than reading it as the default.</p>
+</li>
+<li id="VM-CAP-008(6)" data-kind="clause">Each isolate also limits the sum of reserved array backing bytes to its heap byte limit.
+Count the greater of the logical length in bytes and the last reserved growth size.
+When growth exceeds this size, reserve the greater of the new length in bytes and twice the previous size, capped at 2,147,483,647 bytes.
+Count the deterministic size independently of the host allocator.
+Check before publication, growth and restoration.
+Excess traps BudgetExhausted without committing the change.
+A sweep or a smaller reservation returns the difference.
+Keep charging the live length under the ordinary heap budget.
+Truncation reserves its temporary copy under that budget as in INTRINSIC-ARRAY-009(3).</li>
+</ol>
+</section>
+<section id="VM-CAP-009" data-kind="rule">
+<h3>VM-CAP-009 — a child's unit allowance</h3>
+<p>A child isolate may be given an allowance of charged units (<code>OPCODE-006</code>) of its own, so that one runaway child exhausts only itself, never the drive it shares with its spawner and siblings.
+A supervisor that keeps a machine running and spawns a child per task relies on this.</p>
+<ol>
+<li id="VM-CAP-009(1)" data-kind="clause">
+<p>The manifest's <code>units</code> field (<code>VM-CAP-003</code>) states the child's allowance in charged units.
+<code>-1</code>, or a manifest without the field, gives the child no allowance of its own.
+Zero admits no instruction dispatch.
+Any other negative value traps <code>InvalidCallArgs</code>.
+A finite allowance above the nearest enclosing allowance traps <code>CapabilityWidening</code> and is never clamped.</p>
+</li>
+<li id="VM-CAP-009(2)" data-kind="clause">
+<p>Units charged to a child count against its own allowance and every enclosing one, including when the child has none of its own.
+Spawn setup is charged to the spawner (<code>OPCODE-006(5)</code>).
+A child neither reserves units from an enclosing allowance at spawn nor returns them at exit.</p>
+</li>
+<li id="VM-CAP-009(3)" data-kind="clause">
+<p>Before each dispatch the VM checks the isolate's own and enclosing allowances.
+An instruction admitted with credit runs to its next boundary and all its work is charged, including any overdraft; already-owed work settles and is charged too (<code>HOST-STEP-002(2)</code>).</p>
+</li>
+<li id="VM-CAP-009(4)" data-kind="clause">
+<p>An isolate that would dispatch with a spent allowance exits with <code>BudgetExhausted</code>, whether its context is its own or deferred.
+The diagnostic names the allowance and the charge observed.
+Its spawner and siblings are unaffected, and the exit debits no host drive credit beyond the work charged (<code>HOST-STEP-002(7)</code>).</p>
+</li>
+<li id="VM-CAP-009(5)" data-kind="clause">
+<p>An allowance on a child whose subtree runs on one execution context is exhausted at the same boundary on native and WebAssembly.
+Where an enclosing allowance covers children running concurrently on separate native contexts, those contexts can finish instructions already admitted when it is spent, so which child stops first may depend on timing; give each concurrent child its own allowance when its outcome must be reproducible.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="PA21CHQX18" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>Manifest schema.</strong>
+The VM-read <code>array&lt;i32&gt;</code> layout in <code>VM-CAP-003</code>.</li>
+<li><strong>Fields.</strong>
+Grants carry service kind and rights; budgets carry live isolates, live fibers, mailbox capacity, in-flight requests, and the child's heap quota (<code>VM-CAP-008</code>).
+Path scopes are outside this version's grant schema.</li>
+<li><strong>Trap codes.</strong>
+<code>GrantMissing</code> for absent authority, <code>CapabilityWidening</code> for attempted widening, <code>BudgetExhausted</code> for exhausted budgets, and <code>InvalidCapability</code> for values that name no binding.</li>
+<li><strong>Monitoring and subtree termination.</strong>
+No additional API is defined; join and cancel remain tied to the <code>Isolate</code> value spawn returns, which is a capability (<code>VM-ISO-010</code>): an isolate that was not issued that value cannot join or cancel the isolate.</li>
+<li><strong>Service access.</strong>
+Console, file system, clock, and args use the world-service protocol; direct world intrinsics are retired (<code>CONTRACT-WORLD-SERVICES</code>).</li>
+</ol>
+</section>
+<section id="98JZ9B0TD5" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="FSKJJ293AT" data-kind="table-row"><td>VM-CAP-001(1)</td><td><code>authority_tests::sleep cannot reveal real time without a clock grant</code>, <code>IsolateAndServiceTests.TheCommandLineHostGrantsNothingWithoutAnAllow</code></td><td>structural</td></tr>
+<tr id="PTJESN7ZCS" data-kind="table-row"><td>VM-CAP-001(2)</td><td><code>vm_exec_tests::an empty grant set computes but grant lookup cannot reach any reserved world service</code></td><td>structural</td></tr>
+<tr id="2SFAH637RZ" data-kind="table-row"><td>VM-CAP-001(3)</td><td><code>IsolateAndServiceTests.TheCommandLineHostGrantsNothingWithoutAnAllow</code></td><td>structural</td></tr>
+<tr id="ZJETR40E2K" data-kind="table-row"><td>VM-CAP-001(4)</td><td><code>IsolateAndServiceTests.GrantRightsReportsTheAmbientGrantWithoutTrapping</code></td><td>structural</td></tr>
+<tr id="FC6SVKBAFA" data-kind="table-row"><td>VM-CAP-002</td><td><code>array_object_tests::array_get_object does not box a capability</code></td><td>unattributed</td></tr>
+<tr id="TXA8ZDZHKE" data-kind="table-row"><td>VM-CAP-002(1)</td><td><code>isolate_provenance_tests::a capability of another kind is not an isolate handle</code>, <code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code>, <code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="CS5HMGZ7RJ" data-kind="table-row"><td>VM-CAP-002(2)</td><td><code>isolate_provenance_tests::a guessed isolate identifier is refused for join and for cancel</code>, <code>isolate_provenance_tests::an isolate binding is its own kind of target and belongs to one table</code>, <code>isolate_tests::authority table mints unforgeable, deduplicated bindings</code></td><td>structural</td></tr>
+<tr id="V3MEW1ZNBY" data-kind="table-row"><td>VM-CAP-002(3)</td><td><code>isolate_tests::mailbox capacity charges belong to the owner budget and close releases them</code></td><td>structural</td></tr>
+<tr id="SZQVNFPG4J" data-kind="table-row"><td>VM-CAP-002(4)</td><td><code>vm_verifier_tests::a scalar produced in a Transport slot and used as a capability verifies inside the isolate trust boundary</code>, <code>vm_verifier_tests::scalar bits moved through Transport into a capability slot verify inside the isolate trust boundary</code></td><td>structural</td></tr>
+<tr id="S8MXNXGX1C" data-kind="table-row"><td>VM-CAP-003</td><td><code>child_heap_quota_tests::a manifest states a child's heap quota or the child gets an eighth of its spawner's</code>, <code>child_heap_quota_tests::the unit field follows heap bytes and older manifests have no own allowance</code>, <code>isolate_tests::a native grant with a negated name length carries the rights the spawner holds</code>, <code>isolate_tests::spawn manifest grants only what the spawner holds with delegate</code>, <code>IsolateAndServiceTests.GrantAndBudgetViolationsTrapWithANamedCode</code>, <code>IsolateTests.AnEmptyListOfGrantsGrantsNothing</code>, <code>IsolateTests.TheChildHoldsExactlyTheGrantsListed</code></td><td>structural</td></tr>
+<tr id="4K1NQHTGR7" data-kind="table-row"><td>VM-CAP-004</td><td><code>child_heap_quota_tests::a manifest states a child's heap quota or the child gets an eighth of its spawner's</code>, <code>ChildHeapQuotaTests.AQuotaTheSpawnerCannotReserveIsRefusedNotClamped</code>, <code>isolate_tests::spawn manifest grants only what the spawner holds with delegate</code>, <code>IsolateAndServiceTests.GrantAndBudgetViolationsTrapWithANamedCode</code>, <code>scheduler_tests::Service requests trap on missing authority, unknown operations, and absent services</code></td><td>structural</td></tr>
+<tr id="239TVVSV84" data-kind="table-row"><td>VM-CAP-005(1)</td><td><code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="8GGYFTZ610" data-kind="table-row"><td>VM-CAP-005(2)</td><td><code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="FXX7N6C4DD" data-kind="table-row"><td>VM-CAP-006</td><td><code>child_heap_quota_tests::seven default children and the spawner's own eighth fit and the spawner's budget is never exceeded</code>, <code>isolate_tests::an isolate's heap budget bounds the attachments queued for it</code>, <code>isolate_tests::bootstrap decoding bounds node and slot counts by the message before staging</code>, <code>isolate_tests::bootstrap encoding reserves reference staging before building it</code>, <code>isolate_tests::bootstrap encoding streams scalar arrays without per-element staging</code>, <code>isolate_tests::budget charges reach every ancestor and roll back on failure</code>, <code>isolate_tests::capability attachments are charged while queued and released with their message</code>, <code>isolate_tests::the spawning parent pays for the child frame before the child starts</code>, <code>IsolateAndServiceTests.BudgetsAreReturnedWhenIsolatesFibersAndMailboxesEnd</code>, <code>IsolateAndServiceTests.GrantAndBudgetViolationsTrapWithANamedCode</code>, <code>IsolateAndServiceTests.ServiceAdmissionReportsAnExhaustedRequestBudgetAsAResult</code>, <code>native_interface_tests::natives: count budgets are configurable and omitted ABI fields reset defaults</code>, <code>resource_budget_tests::a finaliser that only reenters collection is counted once</code>, <code>resource_budget_tests::array backing storage is checked before constructing a large vector</code>, <code>resource_budget_tests::array buffers reserve the heap before constructing storage</code>, <code>resource_budget_tests::child heap quotas are reserved before either sibling allocates</code>, <code>resource_budget_tests::completed children discard execution storage before publishing</code>, <code>resource_budget_tests::default live allocation count is explicit before handle slot exhaustion</code>, <code>resource_budget_tests::depth budget traps point at a nonzero call instruction</code>, <code>resource_budget_tests::finalisers run at heap destruction cannot allocate into the dying heap</code>, <code>resource_budget_tests::heap and single allocations fail before mutation and collection returns bytes</code>, <code>resource_budget_tests::host finalisers cannot grow the heap or reenter a collection</code>, <code>resource_budget_tests::live allocation counts combine all kinds and collection returns slots</code>, <code>resource_budget_tests::mailbox payload charges follow enqueue receive rejection and copies</code>, <code>resource_budget_tests::preparation budget failures preserve the VM trap in every drive</code>, <code>resource_budget_tests::recursive calls trap at a portable depth</code>, <code>scheduler_tests::Admission rejects busy services and exhausted budgets without starting work</code></td><td>structural</td></tr>
+<tr id="7NR0NKBWWV" data-kind="table-row"><td>VM-CAP-007(1)</td><td><code>isolate_tests::spawn authority delegates under the same explicit grant rules as other services</code></td><td>structural</td></tr>
+<tr id="DVFPHKKF6P" data-kind="table-row"><td>VM-CAP-007(2)</td><td><code>IsolateAndServiceTests.GrantAndBudgetViolationsTrapWithANamedCode</code></td><td>structural</td></tr>
+<tr id="9G0C0ACN31" data-kind="table-row"><td>VM-CAP-008(1)</td><td><code>child_heap_quota_tests::a child whose stated quota is too small exits BudgetExhausted and its sibling completes</code>, <code>child_heap_quota_tests::a manifest states a child's heap quota or the child gets an eighth of its spawner's</code>, <code>ChildHeapQuotaTests.AQuotaTheSpawnerCannotReserveIsRefusedNotClamped</code>, <code>ChildHeapQuotaTests.AStatedQuotaIsTheChildsWholeHeap</code></td><td>structural</td></tr>
+<tr id="QG24148Z8Q" data-kind="table-row"><td>VM-CAP-008(2)</td><td><code>child_heap_quota_tests::a manifest states a child's heap quota or the child gets an eighth of its spawner's</code>, <code>child_heap_quota_tests::seven default children and the spawner's own eighth fit and the spawner's budget is never exceeded</code>, <code>child_heap_quota_tests::three default children hold their quotas at once and all complete</code>, <code>ChildHeapQuotaTests.ADefaultQuotaIsAnEighthOfTheSpawnersOwnQuota</code>, <code>ChildHeapQuotaTests.AnEighthConcurrentDefaultChildIsRefusedBeforeTheSpawnersBudgetIsExceeded</code>, <code>ChildHeapQuotaTests.AStatedQuotaIsTheChildsWholeHeap</code>, <code>ChildHeapQuotaTests.ConcurrentChildrenUnderTheDefaultQuotaAllComplete</code>, <code>RillMachineBudgetTests.ADefaultChildQuotaIsAnEighthOfTheHostsHeapBudget</code></td><td>structural</td></tr>
+<tr id="TQ0V9PWQCA" data-kind="table-row"><td>VM-CAP-008(3)</td><td><code>child_heap_quota_tests::a child spends only its own quota and stated quotas never sum past the spawner's budget</code>, <code>child_heap_quota_tests::a child whose stated quota is too small exits BudgetExhausted and its sibling completes</code>, <code>child_heap_quota_tests::seven default children and the spawner's own eighth fit and the spawner's budget is never exceeded</code>, <code>child_heap_quota_tests::three default children hold their quotas at once and all complete</code>, <code>ChildHeapQuotaTests.ADefaultQuotaIsAnEighthOfTheSpawnersOwnQuota</code>, <code>ChildHeapQuotaTests.AnEighthConcurrentDefaultChildIsRefusedBeforeTheSpawnersBudgetIsExceeded</code>, <code>ChildHeapQuotaTests.AStatedQuotaIsTheChildsWholeHeap</code>, <code>ChildHeapQuotaTests.ConcurrentChildrenUnderTheDefaultQuotaAllComplete</code>, <code>ChildHeapQuotaTests.StatedQuotasNeverSumPastTheSpawnersBudget</code></td><td>structural</td></tr>
+<tr id="3ZXXC897X9" data-kind="table-row"><td>VM-CAP-008(4)</td><td><code>child_heap_quota_tests::a child spends only its own quota and stated quotas never sum past the spawner's budget</code>, <code>child_heap_quota_tests::a child whose stated quota is too small exits BudgetExhausted and its sibling completes</code>, <code>ChildHeapQuotaTests.ADefaultQuotaIsAnEighthOfTheSpawnersOwnQuota</code>, <code>ChildHeapQuotaTests.AStatedQuotaIsTheChildsWholeHeap</code></td><td>structural</td></tr>
+<tr id="VW5HE5A0JW" data-kind="table-row"><td>VM-CAP-008(5)</td><td><code>ChildHeapQuotaTests.TheCommandLineHostRefusesAHeapBudgetItCannotRead</code>, <code>RillMachineBudgetTests.ADefaultChildQuotaIsAnEighthOfTheHostsHeapBudget</code>, <code>RillMachineBudgetTests.SetBudgetBoundsTheRootHeapAndRefusesZero</code></td><td>structural</td></tr>
+<tr id="SMKYSERYP7" data-kind="table-row"><td>VM-CAP-009(1)</td><td><code>child_heap_quota_tests::the unit field follows heap bytes and older manifests have no own allowance</code>, <code>IsolateTests.LimitsEndTheChildAndNotTheCaller</code></td><td>structural</td></tr>
+<tr id="69VE4F3B94" data-kind="table-row"><td>VM-CAP-009(2)</td><td><code>IsolateTests.LimitsEndTheChildAndNotTheCaller</code></td><td>structural</td></tr>
+<tr id="432S5JD9N9" data-kind="table-row"><td>VM-CAP-009(3)</td><td><code>child_heap_quota_tests::an instruction admitted with credit is charged whole to its own and enclosing allowances</code></td><td>structural</td></tr>
+<tr id="NX6N2QRHSN" data-kind="table-row"><td>VM-CAP-009(4)</td><td><code>SteppedDriveTests.AChildAllowanceLeavesEnoughSharedCreditForTheSupervisorAndItsSibling</code></td><td>structural</td></tr>
+<tr id="DRYXD5MN81" data-kind="table-row"><td>VM-CAP-009(5)</td><td><code>SteppedDriveTests.AChildAllowanceLeavesEnoughSharedCreditForTheSupervisorAndItsSibling</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

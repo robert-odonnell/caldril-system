@@ -1,0 +1,10 @@
+// E2: a child task writes a REFERENCE it allocated (child store) into a parent-owned object field.
+using Std;
+class Box { mut n: i32; mut other: Box?; }
+async fn fill(b: Box) -> i32 { let c = new Box(); c.n = 9; b.other = c; return 0; }
+fn main() -> i32 {
+  let b = new Box();
+  fill(b).get();
+  @print_i32(b.other!.n);
+  return 0;
+}

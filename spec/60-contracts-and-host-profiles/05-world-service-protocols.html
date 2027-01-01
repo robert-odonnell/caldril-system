@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>World-service protocols</title>
+<article id="CONTRACT-WORLD-SERVICES" data-kind="specification">
+<h1>World-service protocols</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>World-service protocols</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.3</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-PORTS</li><li>VM-CAPABILITIES</li></ul></td></tr>
+</table>
+<section id="Q6BWZKWKTP" data-kind="section">
+<h2>Purpose</h2>
+<p>A world-service protocol defines correlated communication between an isolate and a capability-gated host service.
+It is distinct from uncorrelated port datagrams.</p>
+</section>
+<section id="RKGR6BX9XT" data-kind="section">
+<h2>Scope</h2>
+<p>Console, file system, clock and process arguments are the world services this project defines, and the set is open: a host registers a service kind of its own with the contract it answers, and the machine holds no compiled-in table of which operations a kind has.
+Kinds 1 through 15 are reserved for this project and 16 through 255 are host-defined.
+A program reaches every service the same way, through <code>@service_request</code> on a <code>Cap&lt;WorldService&gt;</code>, usually the isolate's ambient grant from <code>@grant_lookup</code>; the direct world intrinsics are retired.
+Hosts implement services through the Host ABI (<code>rill_service_register_contract</code>, <code>rill_request_complete</code>; <code>CONTRACT-HOST-005</code>), which adapts them to the VM's internal <code>WorldService</code> interface.
+The Host ABI is the only extension boundary: the machine never loads a foreign runtime, and a host in another runtime is a peer host over the same ABI, so service kinds and their contracts are registration data rather than a set compiled into the VM.
+Nothing resolves a service by name: a kind is a number, and two independently shipped services that choose the same number are told apart by contract identity rather than by the machine.
+Service scopes, such as file-system path prefixes, are outside this contract: a binding carries a service kind and rights only.</p>
+</section>
+<section id="XY77FK5KK9" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant Client as Client fiber
+    participant VM as VM admission + call record
+    participant Service as World service
+
+    Client-&gt;&gt;VM: service_request(cap, op, bytes, deadline)
+    VM-&gt;&gt;VM: check binding, op, right, budgets, queue
+    VM-&gt;&gt;Service: onRequest(call)
+    alt service answers
+        Service-&gt;&gt;VM: respond(bytes) / fail(code)
+        VM--&gt;&gt;Client: result ok(bytes) / error(code)
+    else deadline passes or fiber is cancelled
+        VM-&gt;&gt;Service: onCancel
+        VM--&gt;&gt;Client: result error(DeadlineExceeded / Cancelled)
+    else service vanishes or drops the call
+        VM--&gt;&gt;Client: PeerTerminated trap
+    end</code></pre>
+</section>
+<section id="TBHFNYAEX5" data-kind="section">
+<h2>Rules</h2>
+<section id="CONTRACT-SERVICE-001" data-kind="rule">
+<h3>CONTRACT-SERVICE-001 — VM correlation</h3>
+<ol>
+<li id="CONTRACT-SERVICE-001(1)" data-kind="clause">
+<p>The VM must assign and track request correlation.</p>
+</li>
+<li id="CONTRACT-SERVICE-001(2)" data-kind="clause">
+<p>Each admitted request has its own VM call record, held by the waiting fiber; the service holds a handle to that record and nothing else.</p>
+</li>
+<li id="CONTRACT-SERVICE-001(3)" data-kind="clause">
+<p>A client does not encode a reply port or correlation identifier into application bytes and cannot forge a live request: a program names a service only through a <code>Cap&lt;WorldService&gt;</code> binding in its own authority table, and a completion can only reach the record it was issued for.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-SERVICE-002" data-kind="rule">
+<h3>CONTRACT-SERVICE-002 — terminal completion</h3>
+<p>Every admitted request reaches exactly one terminal outcome:</p>
+<table>
+<thead>
+<tr><th>Outcome</th><th>Surfaces as</th></tr>
+</thead>
+<tbody>
+<tr><td>response</td><td><code>result</code> ok carrying the response bytes</td></tr>
+<tr><td>service error</td><td><code>result</code> error carrying the contract's positive error code</td></tr>
+<tr><td>cancelled</td><td><code>result</code> error <code>-4</code></td></tr>
+<tr><td>deadline exceeded</td><td><code>result</code> error <code>-5</code></td></tr>
+<tr><td>peer terminated</td><td>trap <code>PeerTerminated</code></td></tr>
+</tbody>
+</table>
+<p>A request ends cancelled when its isolate is cancelled or exits, or, for a waiting operation (<code>CONTRACT-SERVICE-004(15)</code>), when its fiber's cancellation token fires; the service is told through <code>onCancel</code>.
+A deadline is common request metadata measured on the monotonic clock and enforced by the VM scheduler, not by services.
+A service that cannot interrupt its work finishes it; a response that arrives after the request ended is discarded, and the service's <code>onDiscarded</code> hook frees what it carries (an opened file is closed).
+A service that is terminated, throws, or drops a call without completing it ends the request as a terminated peer, so no accepted request stays parked forever.
+The service is what the host registered with the VM: a host that adapts handlers of another layer may answer that layer's failures with a service error, and the request then ends with that error (the browser's page-service bridge, <code>09-wasm-step-profile</code>).</p>
+<p><strong>Why.</strong>
+A response, service error, cancellation or deadline has a defined meaning for the request.
+A peer that disappears, throws out of its handler or abandons the call can no longer honour the protocol.
+The VM must release the waiting fiber without relying on a reply so the admitted request still finishes exactly once.</p>
+</section>
+<section id="CONTRACT-SERVICE-003" data-kind="rule">
+<h3>CONTRACT-SERVICE-003 — bounded admission</h3>
+<ol>
+<li id="CONTRACT-SERVICE-003(1)" data-kind="clause">
+<p>Admission validates, in order, before anything becomes live: the value is a service binding of the calling isolate (else <code>InvalidCapability</code>), the host runs the service (else <code>PeerTerminated</code>), the operation exists in the contract that service registered (else <code>InvalidCallArgs</code>), and the binding holds one of the operation's rights (else <code>GrantMissing</code>).</p>
+</li>
+<li id="CONTRACT-SERVICE-003(2)" data-kind="clause">
+<p>The running check comes first because the contract is the registration's: with no service registered for a kind, nothing declares which operations it has, so an unknown operation on an absent service reports the absent service.
+It then charges the isolate's in-flight request budget (<code>VM-CAP-006</code>; exhausted: <code>result</code> error <code>-3</code>) and reserves a slot in the service's bounded queue (full: <code>result</code> error <code>-2</code>, Busy).</p>
+</li>
+<li id="CONTRACT-SERVICE-003(3)" data-kind="clause">
+<p>Rejected work never reaches the service.</p>
+</li>
+<li id="CONTRACT-SERVICE-003(4)" data-kind="clause">
+<p>The budget unit and queue slot return when the request reaches its terminal outcome.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-SERVICE-004" data-kind="rule">
+<h3>CONTRACT-SERVICE-004 — protocol contracts</h3>
+<ol>
+<li id="CONTRACT-SERVICE-004(1)" data-kind="clause">Each service contract in <code>caldril-contracts/services/&lt;service&gt;.json</code> must define its kind, version, error codes, and each operation's number, admission rights, request fields, response fields, and whether it waits (clause 15).</li>
+<li id="CONTRACT-SERVICE-004(2)" data-kind="clause">Fields must be encoded and decoded in contract order.
+<code>i32</code> occupies four little-endian bytes; <code>i64</code> occupies eight.
+<code>f32</code> and <code>f64</code> use their IEEE 754 binary32 and binary64 bit patterns in little-endian order.</li>
+<li id="CONTRACT-SERVICE-004(3)" data-kind="clause">A <code>string</code> field contains UTF-8 bytes.
+A <code>string</code> or <code>bytes</code> field has a four-byte little-endian byte-length prefix followed by exactly that many bytes.
+These fields may occur at any field position.</li>
+<li id="CONTRACT-SERVICE-004(4)" data-kind="clause">A decoder must read the fields declared by its contract and ignore trailing bytes.
+Under one contract identity, every existing operation's request shape and every embedded record shape are frozen, including field order, types and meaning.
+A response has at most one field, which is a record when an operation answers with several values.
+Compatible evolution may therefore add operations, or give a response field to an operation whose response had none; the response message boundary delimits that suffix, which old decoders ignore as trailing bytes.
+It must not remove, reorder or change existing response fields.
+Changing any frozen shape requires a new contract identity.</li>
+<li id="CONTRACT-SERVICE-004(5)" data-kind="clause">A client carries a floating-point field as its bit pattern.
+The clock uses two empty requests.
+Operation 1, nowMs, returns monotonic milliseconds from an unspecified origin.
+Operation 2, wallMs, returns signed whole UTC milliseconds since 1970-01-01T00:00:00Z, rounded down.
+Both replies are i64.
+The wall reading can move backwards.
+Standard hosts use system time unless the host supplies a value for the run.
+A fixed wall reading leaves elapsed time and deadlines unchanged.
+Both operations require clock:invoke.
+Selecting a time grants no authority.</li>
+<li id="CONTRACT-SERVICE-004(6)" data-kind="clause"><code>caldril-servicegen</code> must generate the C++ operation/error/admission views in <code>components/caldril-vm/include/caldril/services.h</code> and .NET host bindings in <code>components/caldril-vm/hosting/dotnet/Caldril.Hosting/Services</code> from the same contracts.
+A request is a <code>result&lt;array&lt;u8&gt;&gt;</code>.
+Its success always carries the response bytes, although the VM records no payload type for it (<code>INTRINSIC-RESULT-005(2)</code>).
+Golden checks must detect drift.
+Additional language emitters may be provided without changing the contract.</li>
+<li id="CONTRACT-SERVICE-004(7)" data-kind="clause">Standalone contract validation must use <code>caldril-contracts/services/service-contract.schema.json</code> and must not depend on running the repository's test suite.</li>
+<li id="CONTRACT-SERVICE-004(8)" data-kind="clause">A contract identity is the FNV-1a 32-bit hash of its qualified name, <code>rill.service.&lt;service&gt;</code>.
+Generated producers and consumers must carry that identity and their contract version.
+Service registration must provide the host's identity and version.</li>
+<li id="CONTRACT-SERVICE-004(9)" data-kind="clause"><code>@service_bind(cap, contractId, version)</code> returns the same capability only when the identities match and the client's version does not exceed the registered service version.
+Otherwise it traps <code>ServiceContractMismatch</code>.
+With no service registered for the binding's kind there is no contract to compare: the bind returns the capability, and each request on it reports the absent service (<code>CONTRACT-SERVICE-003</code>).</li>
+<li id="CONTRACT-SERVICE-004(10)" data-kind="clause">A generated client must bind when constructed rather than on each request.
+Contract identity, rather than the service kind number, distinguishes contracts that use the same kind number.</li>
+<li id="CONTRACT-SERVICE-004(11)" data-kind="clause">An older client may bind to a newer service under these rules.
+A newer client must be rejected at binding to an older service.</li>
+<li id="CONTRACT-SERVICE-004(12)" data-kind="clause">A field's type is a scalar of clause 2 or 3, a record type the contract declares in <code>types</code>, or <code>list&lt;T&gt;</code> around any field type, a list included (<code>list&lt;list&lt;i32&gt;&gt;</code>).
+A record type is a named sequence of fields, declared with the same shape as an operation's. A record field is encoded as that record's fields in declaration order, inline, with no tag and no length of its own: the rule of clause 2 applied one level down.
+A field naming a record the contract does not declare is invalid, as is a type expression the grammar above does not produce, and nesting deeper than four levels.</li>
+<li id="CONTRACT-SERVICE-004(13)" data-kind="clause">A <code>list&lt;T&gt;</code> field has a four-byte little-endian element count followed by exactly that many encoded <code>T</code>. A decoder must reject a count larger than the bytes remaining in the message before allocating for it.
+A type is fixed-width when nothing within it carries a length; a record of fixed-width fields is itself fixed-width, and a list never is.</li>
+<li id="CONTRACT-SERVICE-004(14)" data-kind="clause">A record type must not contain itself, directly or through another record type or a list, because such a value has no finite encoding.
+Two contracts validated together must not declare record types of the same name.</li>
+<li id="CONTRACT-SERVICE-004(15)" data-kind="clause">An operation may declare <code>waits</code>.
+A request to such an operation parks its fiber and lets other fibers run; any other request holds its fiber's turn (<code>VM-FIBER-013</code>).
+An operation whose answer depends on another fiber of the requesting isolate must declare it, because an unmarked one would never end by itself.
+<code>waits</code> is frozen under the contract identity.</li>
+<li id="CONTRACT-SERVICE-004(16)" data-kind="clause">Under the identity of a contract this project publishes, the published <code>waits</code> declarations apply.
+A registration under that identity that declares different ones for the operations it lists is refused.</li>
+</ol>
+<p>The assigned project services are:</p>
+<table>
+<thead>
+<tr><th>Service</th><th>Kind</th><th>Version</th><th>Operations</th></tr>
+</thead>
+<tbody>
+<tr><td>console</td><td>1</td><td>3</td><td><code>write</code>, <code>writeLine</code>, <code>writeByte</code>, <code>writeErrorLine</code> (write); <code>readLine</code> (read, waits); <code>canRead</code>, <code>tryReadChar</code> (read)</td></tr>
+<tr><td>fs</td><td>2</td><td>2</td><td><code>open</code>, <code>close</code>, <code>seek</code> (read or write); <code>read</code> (read); <code>write</code> (write)</td></tr>
+<tr><td>clock</td><td>3</td><td>3</td><td><code>nowMs</code>, <code>wallMs</code> (invoke)</td></tr>
+<tr><td>args</td><td>4</td><td>2</td><td><code>count</code>, <code>get</code> (invoke)</td></tr>
+</tbody>
+</table>
+<p><strong>Why.</strong>
+Keeping the request shape fixed lets an older client send exactly the request a newer service expects.
+The response boundary lets the client decode the prefix it knows and skip appended fields.
+An embedded record has no length of its own, so an older decoder could read an added field as the following field or list element.
+Binding rejects a newer client against an older service because the client may require an operation or response field the service lacks.</p>
+</section>
+<section id="CONTRACT-SERVICE-005" data-kind="rule">
+<h3>CONTRACT-SERVICE-005 — service capabilities are delegable bindings</h3>
+<ol>
+<li id="CONTRACT-SERVICE-005(1)" data-kind="clause">
+<p>A <code>Cap&lt;WorldService&gt;</code> is an authority-table binding like a mailbox capability (<code>VM-CAPABILITIES</code>).</p>
+</li>
+<li id="CONTRACT-SERVICE-005(2)" data-kind="clause">
+<p>A binding with <code>delegate</code> can be captured by a spawned closure; the child's table gets a binding for the same service with the same rights, usable through <code>@service_request</code> even though the child holds no ambient grant for it (<code>CONTRACT-DELEGATE-002</code>).</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Closure capture lets the parent choose at the spawn site which service the child can use, without giving the child an ambient grant.
+Trusted layout metadata identifies the captured capability, and the child receives a binding in its own authority table with the checked rights.</p>
+</section>
+<section id="CONTRACT-SERVICE-006" data-kind="rule">
+<h3>CONTRACT-SERVICE-006 — the retired JSON service</h3>
+<ol>
+<li id="CONTRACT-SERVICE-006(1)" data-kind="clause">Service kind 6, formerly <code>rill.service.json</code>, is retired and stays reserved.
+JSON is an intrinsic (<code>INTRINSIC-010</code>).
+The host registration and grant verbs refuse kind 6 with <code>RILL_E_INVALID_ARGUMENT</code>.
+The command-line allow grammar has no <code>json</code>.
+A spawn manifest that names kind 6 is refused as naming an unknown service.</li>
+</ol>
+</section>
+</section>
+<section id="N1PJTFEV1Z" data-kind="section">
+<h2>Contract summary (informative)</h2>
+<ol>
+<li><strong>Common envelope.</strong>
+<code>{service (from the binding), op, request bytes, deadline}</code> in; <code>{outcome, error code, response bytes}</code> out.
+Those bytes are fields in contract order, and a record inside them is the same rule again: there is one layout and it applies at every level.</li>
+<li><strong>Deadlines.</strong>
+Common metadata on the request, enforced by the VM.</li>
+<li><strong>Traps versus results.</strong>
+Authority and malformed-call failures trap at admission; a vanished service traps <code>PeerTerminated</code>; every other outcome is a <code>result</code> value.</li>
+<li><strong>Uninterruptible work.</strong>
+The VM completes the request as cancelled at once; the late response is discarded through <code>onDiscarded</code>.</li>
+<li><strong>Correlation limits.</strong>
+Each request has its own call record, so ids are never reused; concurrency is bounded by the in-flight request budget and each service's queue.</li>
+</ol>
+</section>
+<section id="AV61C9BHWX" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="NMCAJ2QP41" data-kind="table-row"><td>CONTRACT-SERVICE-001(1)</td><td><code>scheduler_tests::service completions target only their admitted record and release their queue slot once</code></td><td>structural</td></tr>
+<tr id="N0SDGNBH04" data-kind="table-row"><td>CONTRACT-SERVICE-001(2)</td><td><code>scheduler_tests::service completions target only their admitted record and release their queue slot once</code></td><td>structural</td></tr>
+<tr id="16MXDR42YQ" data-kind="table-row"><td>CONTRACT-SERVICE-001(3)</td><td><code>scheduler_tests::service completions target only their admitted record and release their queue slot once</code></td><td>structural</td></tr>
+<tr id="NE9HNRA798" data-kind="table-row"><td>CONTRACT-SERVICE-002</td><td><code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>host_services_tests::Host file-system service closes a handle whose open response was discarded</code>, <code>HostAbiConformanceTests.CompletionAfterTheDeadlineIsDiscarded</code>, <code>HostAbiConformanceTests.ShutdownCancelsAWaitingRequest</code>, <code>IsolateAndServiceTests.FileServiceErrorsAreResultsAndRightsAreEnforced</code>, <code>IsolateAndServiceTests.ServiceRequestsReachHostServicesThroughGrants</code>, <code>scheduler_tests::A completion from another thread wakes the parked scheduler</code>, <code>scheduler_tests::A deadline ends a request the service never answers</code>, <code>scheduler_tests::A service that answers inline completes the request without parking</code>, <code>scheduler_tests::A service that drops a call ends the request as a terminated peer</code>, <code>scheduler_tests::A service that throws ends the request as a terminated peer</code>, <code>scheduler_tests::Fiber cancellation ends a waiting service request</code>, <code>scheduler_tests::independent execution scopes survive a closed global registry and release pending work</code>, <code>scheduler_tests::Terminating a service ends its live requests and refuses new ones</code></td><td>structural and executable</td></tr>
+<tr id="P4YXBP5HKA" data-kind="table-row"><td>CONTRACT-SERVICE-003</td><td><code>IsolateAndServiceTests.FileServiceErrorsAreResultsAndRightsAreEnforced</code></td><td>unattributed</td></tr>
+<tr id="YR64PZ316N" data-kind="table-row"><td>CONTRACT-SERVICE-003(1)</td><td><code>IsolateAndServiceTests.AnAllowCanNameTheRightsItGrants</code>, <code>IsolateAndServiceTests.MalformedServiceRequestsTrap</code>, <code>scheduler_tests::Service requests trap on missing authority, unknown operations, and absent services</code>, <code>scheduler_tests::Terminating a service ends its live requests and refuses new ones</code></td><td>structural</td></tr>
+<tr id="1FG3W2ZR03" data-kind="table-row"><td>CONTRACT-SERVICE-003(2)</td><td><code>IsolateAndServiceTests.ServiceAdmissionReportsAnExhaustedRequestBudgetAsAResult</code>, <code>scheduler_tests::Admission rejects busy services and exhausted budgets without starting work</code></td><td>structural</td></tr>
+<tr id="GG2CY0PPBM" data-kind="table-row"><td>CONTRACT-SERVICE-003(3)</td><td><code>scheduler_tests::Admission rejects busy services and exhausted budgets without starting work</code>, <code>scheduler_tests::Service requests trap on missing authority, unknown operations, and absent services</code></td><td>structural</td></tr>
+<tr id="S9RN6BPZA3" data-kind="table-row"><td>CONTRACT-SERVICE-003(4)</td><td><code>scheduler_tests::service completions target only their admitted record and release their queue slot once</code></td><td>structural</td></tr>
+<tr id="WV4QK88K74" data-kind="table-row"><td>CONTRACT-SERVICE-004</td><td><code>ServiceContractTests.AnUnknownFieldTypeIsRejected</code></td><td>unattributed</td></tr>
+<tr id="7ZYYGGH08V" data-kind="table-row"><td>CONTRACT-SERVICE-004(1)</td><td><code>ServiceContractTests.ServiceContractsMatchTheServiceKindsGrantsName</code></td><td>structural</td></tr>
+<tr id="E5ZG95CN0V" data-kind="table-row"><td>CONTRACT-SERVICE-004(2)</td><td><code>host_services_tests::Host file-system service round-trips open, write, seek, read, and close</code>, <code>host_services_tests::Service wire round-trips every field type in contract order</code>, <code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code>, <code>IsolateAndServiceTests.ServiceRequestsReachHostServicesThroughGrants</code>, <code>ServiceContractTests.AVariableFieldNeedNotComeLast</code>, <code>ServiceContractTests.FloatFieldsRenderInContractOrder</code>, <code>ServiceWireTests.AMessageThatEndsInsideAFieldIsRejected</code>, <code>ServiceWireTests.EveryFieldTypeRoundTrips</code>, <code>ServiceWireVectorTests.SharedVectorsDecodeAndEncodeExactly</code></td><td>structural and executable</td></tr>
+<tr id="M0R8YT79NA" data-kind="table-row"><td>CONTRACT-SERVICE-004(3)</td><td><code>host_services_tests::Host args service answers with length-prefixed values</code>, <code>host_services_tests::Host console answers a line read with a length-prefixed line</code>, <code>host_services_tests::Host console writes exactly the text its request's length declares</code>, <code>host_services_tests::Host file-system service reads a variable field by its length, not to the end</code>, <code>host_services_tests::Service wire reader fails instead of reading past the message</code>, <code>host_services_tests::Service wire round-trips every field type in contract order</code>, <code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code>, <code>IsolateAndServiceTests.ServiceRequestsReachHostServicesThroughGrants</code>, <code>ServiceContractTests.AVariableFieldNeedNotComeLast</code>, <code>ServiceWireTests.ALengthPastTheEndIsRejected</code>, <code>ServiceWireTests.AStringWithHalfASurrogatePairFailsAndIsNamed</code>, <code>ServiceWireTests.AVariableFieldNeedNotComeLast</code>, <code>ServiceWireTests.EveryFieldTypeRoundTrips</code>, <code>ServiceWireVectorTests.SharedVectorsDecodeAndEncodeExactly</code></td><td>structural and executable</td></tr>
+<tr id="5FTQ0F6M5Q" data-kind="table-row"><td>CONTRACT-SERVICE-004(4)</td><td><code>host_services_tests::Host args service answers with length-prefixed values</code>, <code>host_services_tests::Service wire reader ignores bytes beyond the fields it declares</code>, <code>ServiceWireTests.TrailingBytesAreIgnored</code>, <code>ServiceWireVectorTests.FrozenRequestsAndResponsePrefixesRoundTripAcrossVersions</code></td><td>structural</td></tr>
+<tr id="7EME9NTFDW" data-kind="table-row"><td>CONTRACT-SERVICE-004(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XW7VN3SMPW" data-kind="table-row"><td>CONTRACT-SERVICE-004(6)</td><td><code>CompositeFieldTests.AStubAnswersARecordResponseWithTheEmptyRecord</code>, <code>CompositeFieldTests.TheCSharpHostGetsARecordTypeAndACodecForIt</code>, <code>ServiceContractTests.GeneratedServiceBindingsMatchTheContracts</code>, <code>ServiceContractTests.TheCSharpEmitterRendersAnAsyncInterfaceAndADispatcher</code></td><td>structural</td></tr>
+<tr id="MYHG4WEZJ2" data-kind="table-row"><td>CONTRACT-SERVICE-004(7)</td><td><code>ServiceContractTests.ThePublishedSchemaAgreesWithTheValidator</code></td><td>structural</td></tr>
+<tr id="K4N9GG6WW3" data-kind="table-row"><td>CONTRACT-SERVICE-004(8)</td><td><code>GreeterExampleTests.SystemConsoleWritesToTheTwoProcessStreams</code>, <code>IsolateAndServiceTests.BindingRefusesAContractTheServiceDoesNotAnswer</code></td><td>structural</td></tr>
+<tr id="EYGAV41ATX" data-kind="table-row"><td>CONTRACT-SERVICE-004(9)</td><td><code>IsolateAndServiceTests.AnOlderClientBindsToANewerService</code>, <code>IsolateAndServiceTests.BindingRefusesAContractTheServiceDoesNotAnswer</code></td><td>structural</td></tr>
+<tr id="9X07YH35DC" data-kind="table-row"><td>CONTRACT-SERVICE-004(10)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="6SQ5E8NYVG" data-kind="table-row"><td>CONTRACT-SERVICE-004(11)</td><td><code>HostAbiConformanceTests.ErrorLineIsRefusedBeforeAnOlderHostReceivesARequest</code>, <code>IsolateAndServiceTests.AnOlderClientBindsToANewerService</code>, <code>IsolateAndServiceTests.BindingRefusesAContractTheServiceDoesNotAnswer</code></td><td>structural and executable</td></tr>
+<tr id="JCE636ZK14" data-kind="table-row"><td>CONTRACT-SERVICE-004(12)</td><td><code>CompositeFieldTests.AFieldNamingARecordTheContractDoesNotDeclareIsRejected</code>, <code>CompositeFieldTests.ATypeExpressionSaysAScalarARecordOrAListOfEither</code>, <code>CompositeFieldTests.NestingStopsAtTheDeclaredLimit</code>, <code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>ServiceWireVectorTests.FrozenRequestsAndResponsePrefixesRoundTripAcrossVersions</code>, <code>ServiceWireVectorTests.SharedVectorsDecodeAndEncodeExactly</code></td><td>structural</td></tr>
+<tr id="EB5Y2DXV7C" data-kind="table-row"><td>CONTRACT-SERVICE-004(13)</td><td><code>CompositeFieldTests.ARecordOfFixedScalarsIsItselfFixedWidth</code>, <code>CompositeFieldTests.ATypeExpressionSaysAScalarARecordOrAListOfEither</code>, <code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>ServiceWireTests.ACountLargerThanTheMessageIsRejected</code>, <code>ServiceWireTests.AListIsACountAndThenItsElementsInline</code>, <code>ServiceWireVectorTests.FrozenRequestsAndResponsePrefixesRoundTripAcrossVersions</code>, <code>ServiceWireVectorTests.SharedVectorsDecodeAndEncodeExactly</code></td><td>structural</td></tr>
+<tr id="BQPD6G8W64" data-kind="table-row"><td>CONTRACT-SERVICE-004(14)</td><td><code>CompositeFieldTests.ARecordThatContainsItselfIsRejected</code>, <code>CompositeFieldTests.ARecordThatContainsItselfThroughAListIsAlsoRejected</code></td><td>structural</td></tr>
+<tr id="BBKKC1VTTH" data-kind="table-row"><td>CONTRACT-SERVICE-004(15)</td><td><code>host_turn_tests::other fibers run while a waiting operation is pending</code>, <code>scheduler_tests::A waiting request parks its fiber while another fiber runs</code>, <code>ServiceTurnTests.ASlowHandlerHoldsTheTurnAndAWaitingOperationDoesNot</code></td><td>structural</td></tr>
+<tr id="N9QHYRPDY6" data-kind="table-row"><td>CONTRACT-SERVICE-004(16)</td><td><code>ServiceTurnTests.APublishedContractCannotBeRegisteredWithOtherWaits</code></td><td>structural</td></tr>
+<tr id="QNQRY5VRBK" data-kind="table-row"><td>CONTRACT-SERVICE-005(1)</td><td><code>isolate_tests::bootstrap remints mailbox and service fields and rejects missing delegation</code></td><td>structural</td></tr>
+<tr id="3F74NMMR1A" data-kind="table-row"><td>CONTRACT-SERVICE-005(2)</td><td><code>IsolateAndServiceTests.ServiceCapabilitiesDelegateByCaptureWithoutAnAmbientGrant</code></td><td>structural</td></tr>
+<tr id="W1MY4G5RGA" data-kind="table-row"><td>CONTRACT-SERVICE-006</td><td><code>isolate_tests::manifests refuse a retired or unassigned reserved kind</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

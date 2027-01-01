@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: enums, static members and accessors</title>
+<article id="G8YCM1AGW8" data-kind="log">
+<h1>Phase 3: enums, static members and accessors</h1>
+<p>History: the design note of wave 6. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The profile (03, section 2) lists classes with <code>static</code> and accessors, and enums and <code>const</code> enums, as in.
+This note records how the new compiler builds them, the rules decided on merit for what TypeScript allows beyond them, and what waited for module state.
+The rules are written into the profile (03, section 9).
+Branch <code>ts-phase3-w6-surface</code>, on <code>ts-phase3</code> at <code>18a18b39</code>.
+Date: 2026-11-27.
+Static state on module state, built in wave 7 on <code>ts-phase3-w7-statics</code>, is section 7.</p>
+<p>No decision record: nothing here changes the VM, the specification, RMOD, Std or <code>Caldril.Compiler.Core</code>.
+A static method is an RMOD static callable of its class, a kind RMOD v6 already has (<code>SymbolDeclarationKind.StaticMethod</code>, the old compiler's static constant getters), and no intrinsic, section or opcode is added.
+The reserved intrinsic ids 175 to 177 are unused.</p>
+<section id="MNKJ2JPEBY" data-kind="section">
+<h2>1. What changed</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/ProfileCheck.Surface.cs</code> (new), <code>ProfileCheck.cs</code></td><td>The profile's enum and accessor rules (sections 2 and 4), one call from <code>CheckNode</code></td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Checking/Relater.Profile.cs</code>, <code>Relater.cs</code>, <code>Profiling/Detectors/ProfileRelationDetector.cs</code></td><td>ProfileAssignable's fourth rule, NumericEnums (section 2.3), one hook line in the relater</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Checking/Checker.PublicApi.Enums.cs</code> (new)</td><td>The checker's enum values, evaluator and <code>functionHasImplicitReturn</code>, as public accessors</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/ITypeSeam.Surface.cs</code>, <code>CheckerTypes.Surface.cs</code> (new), <code>CheckerTypes.cs</code></td><td>The seam's enum questions; an enum's members translate as numbers or strings</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/CheckerTypes.Check.cs</code></td><td>A missing return is judged by the checker's reachability, so an exhaustive <code>switch</code> ends a function (section 2.4)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.Enums.cs</code>, <code>Lowerer.Statics.cs</code>, <code>Lowerer.Accessors.cs</code> (new)</td><td>Enum reads, static members and accessors (sections 2 to 4)</td></tr>
+<tr><td><code>Lowerer.Classes.cs</code>, <code>Lowerer.Expressions.cs</code>, <code>Lowerer.Statements.cs</code>, <code>Lowerer.Functions.cs</code>, <code>Lowerer.Unions.cs</code>, <code>Lowerer.Shapes.cs</code>, <code>Lowerer.Shapes.Destructuring.cs</code>, <code>Lowerer.Shapes.Literals.cs</code>, <code>Lowerer.Printing.cs</code></td><td>One arm or line each, calling into the new files</td></tr>
+<tr><td><code>Caldril.Backend/Ir/ExecutableProgram.cs</code>, <code>Emission/ModuleEmitter.cs</code></td><td><code>IrFunctionKind.Static</code>: no receiver, emitted as a static callable of its class</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/EnumsStaticsAccessorsTests.cs</code> (new)</td><td>39 cases from TypeScript source; two expectations elsewhere (section 6)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="SH0926M49D" data-kind="section">
+<h2>2. Enums</h2>
+<p>An enum, <code>const</code> or not, is a closed set of named constants (14, item 57).
+There is no enum object at run time: a read of a member, <code>E.A</code> or <code>E["A"]</code>, is the member's value, a number or a string, inlined where it is read.
+The value is the one the checker computes for the member's literal type (upstream's <code>getEnumMemberValue</code>, the question its emitter asks to inline a <code>const</code> enum), so what runs is exactly what the types say.
+A numeric enum's values are carried as numbers and a string enum's as strings, so <code>typeof</code>, <code>===</code>, <code>switch</code>, templates, <code>+</code> and <code>console.log</code> treat them as the numbers and strings they are, as Node does.
+An enum declaration emits nothing.
+Both kinds work at the top level and in a block or function.</p>
+<section id="3B03SWXBA0" data-kind="section">
+<h3>2.1 The rules, on merit</h3>
+<table>
+<thead>
+<tr><th>TypeScript allows</th><th>Profile</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>The reverse map, <code>Color[0]</code></td><td>Refused (14, item 57)</td><td>A JavaScript object's quirk: a numeric enum's object also maps values to names</td></tr>
+<tr><td>A heterogeneous enum (<code>A = 1, B = "b"</code>)</td><td>Refused</td><td>The enum's type would be a union of numbers and strings, so every value would need the union carrier and a test to use; TypeScript's own handbook advises against them. Two enums, or a union of literal types, say the same with one representation each</td></tr>
+<tr><td>A computed member (<code>A = "x".length</code>, <code>B = f()</code>)</td><td>Refused</td><td>A member computed at run time needs an enum object initialized when the file runs (an effectful file, 14, item 40), and its type is no literal, so the enum is no longer a union of its members and narrowing and exhaustiveness are lost</td></tr>
+<tr><td><code>**</code> in a member's value</td><td>Refused</td><td>The compiler computes members, and its <code>**</code> (.NET's <code>Math.Pow</code>, or an exact integer power) is not the VM's fdlibm <code>pow</code>: <code>E.A === 2 ** 0.5</code> could be false. Write the value, or a shift for a power of two</td></tr>
+<tr><td>Negative zero written as text in a member's value (<code>`${-0}`</code>)</td><td>Refused</td><td>The checker's text is <code>"0"</code> (ECMAScript's ToString) and the profile's is <code>"-0"</code> (14, item 36), so the type and the profile's rule would disagree</td></tr>
+<tr><td><code>keyof typeof E</code></td><td>In</td><td>A type: the union of the members' names, carried as a string</td></tr>
+<tr><td><code>typeof E</code> as a type</td><td>In</td><td>A type only; there is no value of it</td></tr>
+<tr><td>Iterating an enum's members (<code>Object.values(E)</code>, <code>for…in</code>)</td><td>Refused</td><td>There is no enum object to iterate; <code>for…in</code> is out anyway. Declare the members you iterate as an array: <code>const all = [E.A, E.B]</code></td></tr>
+<tr><td>The enum as a value (<code>const e = E</code>, <code>f(E)</code>)</td><td>Refused</td><td>The same reason; as with module objects (14, item 54), the name is read through its members only, and making it a value later would be additive</td></tr>
+<tr><td><code>E[k]</code>, a key computed at run time</td><td>Refused</td><td>A lookup by name is reflection over the member list; write a <code>switch</code> or a <code>Map</code></td></tr>
+<tr><td>Declaration merging (two <code>enum E</code>)</td><td>Refused</td><td>Declarations of a value are not merged (03, section 2)</td></tr>
+<tr><td>A member named by a number or a computed name</td><td>Refused</td><td>An identifier or a string literal names a member</td></tr>
+<tr><td><code>const enum</code> and <code>enum</code></td><td>The same</td><td>Both are inlined; TypeScript's restrictions on <code>const enum</code> use are what every enum gets here</td></tr>
+<tr><td><code>export enum</code>, <code>declare enum</code></td><td>Refused for now</td><td>Exports belong to the module stream; an ambient enum declares a value defined elsewhere</td></tr>
+</tbody>
+</table>
+</section>
+<section id="G6XW7FQKXA" data-kind="section">
+<h3>2.2 Representation and output</h3>
+<table>
+<thead>
+<tr><th>Source</th><th>Lowers to</th><th>Prints (as Node)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enum Color { Red, Green = 5, Blue }</code>, <code>Color.Blue</code></td><td><code>6.0</code></td><td><code>6</code></td></tr>
+<tr><td><code>const enum Dir { Up = "UP" }</code>, <code>Dir.Up</code>, <code>Dir["Up"]</code></td><td><code>"UP"</code></td><td><code>UP</code></td></tr>
+<tr><td><code>enum Flags { Read = 1 &lt;&lt; 0, Write = 1 &lt;&lt; 1, Both = Read | Write }</code>, <code>Flags.Both</code></td><td><code>3.0</code>, computed by the checker</td><td><code>3</code></td></tr>
+<tr><td><code>enum L { P = "item", T = `${P}-${Flags.Both}` }</code>, <code>L.T</code></td><td><code>"item-3"</code></td><td><code>item-3</code></td></tr>
+</tbody>
+</table>
+<p>A string member's value is a constant string in the IR, so <code>console.log(Dir.Up, 1)</code> joins its arguments when the value has no <code>%</code> (Lowerer.Printing.cs), as it does for a literal.</p>
+</section>
+<section id="J9CG57MRBE" data-kind="section">
+<h3>2.3 A number is not an enum's value</h3>
+<p>TypeScript lets any <code>number</code> stand for a numeric enum (<code>const c: Color = n</code>), so that bit flags can be combined.
+That makes the enum's type a claim about nothing: a value of type <code>Color</code> may then be any number, and an exhaustive <code>switch</code> over it can fall through at run time.
+The profile's types must be trustworthy (03, section 1.4), and item 57 makes an enum a closed set, so ProfileAssignable gains a fourth rule, <strong>NumericEnums</strong>: <code>number</code> is not assignable to a numeric enum or its members, wherever TypeScript checks assignability (initializers, arguments, returns, assignments, compound assignments).
+A numeric literal whose value is a member's stays assignable to it (<code>const c: Color = 1</code>, as upstream relates it), and an enum value is still a number (<code>const n: number = Color.Red</code>).
+<code>++</code> and <code>--</code> on a value of a numeric enum's type are refused in the profile check, since TypeScript makes no assignability check there.</p>
+<p>The cost is bit flags: a combination such as <code>Flags.Read | Flags.Write</code> is a <code>number</code>, and is kept in a <code>number</code>.
+That is what it is: not a member, unless the enum declares it (<code>Both = Read | Write</code>).</p>
+</section>
+<section id="962A0VDG5Y" data-kind="section">
+<h3>2.4 Exhaustive switches</h3>
+<p><code>function name(c: Color): string { switch (c) { case Color.Red: return "red"; ... } }</code> is accepted by TypeScript when the cases cover every member.
+The seam's missing-return check read only the binder's flag (the end is reachable syntactically), so it refused this.
+It now asks the checker's <code>functionHasImplicitReturn</code>, which judges an exhaustive <code>switch</code> as upstream does; this applies to a union of literals as well.
+Lowering still ends such a function with its trap, which is never reached.</p>
+</section>
+</section>
+<section id="8TRF8X5TB7" data-kind="section">
+<h2>3. Static members</h2>
+<section id="4DA8MRDJSM" data-kind="section">
+<h3>3.1 What exists for per-isolate state, and why it is not used yet</h3>
+<p>Caldril has one per-isolate mechanism: the cached module and class constant (CMP-TYPE-CHECK-017, CMP-MIR-010).
+A read calls one generated function that acquires a slot by key (<code>IntrinsicId::ModuleConstantAcquire</code>), evaluates the initializer when this fiber wins, publishes the value (<code>IntrinsicId::ModuleConstantPublish</code>) or poisons the slot on failure (<code>IntrinsicId::ModuleConstantAbort</code>).
+The old compiler lowers <code>static readonly</code> through it and refuses mutable statics and static blocks (CMP-TS-013(4)).
+The profile's P-5 and P-6 planned mutable module state and mutable static fields as a capture cell in such a constant, "initialized on first use in module order".</p>
+<p>That initialization is on first read, which 14, item 40 has since rejected for TypeScript's module state ("lazy init is not deterministic"); items 43 and 55 make module-level state fields of a module object constructed in dependency order.
+A mutable static field, a static block and a <code>static readonly</code> field with an effectful initializer are the same question (P-6 pairs them with P-5), so building them here, on the cache, would be the second mechanism the brief forbids.
+So:</p>
+<ul>
+<li><strong>Built now:</strong> static methods and accessors, which hold no state, and <code>static readonly</code> fields whose initializer is a constant expression, which need none (3.3).</li>
+<li><strong>Refused until module state:</strong> a mutable static field, a static block, and a <code>static readonly</code> field whose initializer is not a constant or whose value is not a number, boolean or string.
+The diagnostic says it needs per-isolate state, which arrives with module state, and names this section.</li>
+</ul>
+<p>What the module-state design has to give static members, for when it lands: one value per isolate per field (14, item 41); initialization in the declaring file's construction order, with the class's static fields and blocks in source order; reads of the field by name through the class, and writes only where TypeScript allows them; identity for a reference value (<code>static readonly ORIGIN = new Point(0, 0)</code> is one object per isolate); and a static block's statements run once, in that order.
+Module state landed in wave 6, and wave 7 built all of this on it (section 7).</p>
+</section>
+<section id="Z1TGHDWW64" data-kind="section">
+<h3>3.2 Static methods and accessors</h3>
+<p>A static method, getter or setter lowers to a function of kind <code>IrFunctionKind.Static</code>: it has no receiver, and the backend emits it as a static callable owned by its class (RMOD's <code>SymbolDeclarationKind.StaticMethod</code>), so a static member and an instance member of one name are different callables.
+A getter is named <code>get:x</code> and a setter <code>set:x</code>, which no method's name can be.
+A call <code>C.m(...)</code>, a read <code>C.x</code> and a write <code>C.x = v</code> (or <code>C.x op= v</code>, <code>C.x++</code>: the getter, then the setter) call the function the checker resolved the name to, directly: through a derived class, <code>D.m()</code> calls the base's <code>m</code> unless <code>D</code> declares its own.
+Static methods may be <code>async</code>.</p>
+<p>Refused for now:</p>
+<ul>
+<li><code>this</code> and <code>super</code> in a static member: each would be the class itself, which is not a value here; the diagnostic says to write the class's name.
+(Built in wave 7, read through their members: section 7.4.)</li>
+<li>A static member of a generic class, and a static method with type parameters of its own.</li>
+<li>A static method read as a value: as for any method, call it or wrap it in an arrow function.</li>
+</ul>
+</section>
+<section id="FCPS7BAYVR" data-kind="section">
+<h3>3.3 Static constants</h3>
+<p>A <code>static readonly</code> field of type number, boolean or string whose initializer is a constant expression is a constant: each read is its initializer, evaluated where it is read.
+A constant expression is a number, string, boolean or template literal; an enum member; another static constant; and <code>-</code>, <code>!</code>, <code>+ - * / % **</code> and templates of them (the operators lowering evaluates).
+Such an expression has no effect and no identity, so every read gives the same value and the field needs no storage and no initialization order.
+Because the VM evaluates it, <code>**</code> and a number written as text follow the VM exactly; nothing is computed by the compiler.
+A cycle between static constants is refused (the checker reports a use before initialization first).
+A static constant may be read through a derived class.</p>
+</section>
+</section>
+<section id="XZGGTT77VB" data-kind="section">
+<h2>4. Accessors</h2>
+<p>A class's <code>get x()</code> and <code>set x(v)</code> are methods with dispatch slots of their own, keyed <code>get:x</code> and <code>set:x</code>, so an override in a derived class takes over its base's slot as a method's override does.</p>
+<table>
+<thead>
+<tr><th>Use</th><th>Lowers to</th></tr>
+</thead>
+<tbody>
+<tr><td><code>o.x</code></td><td>the getter, through its slot</td></tr>
+<tr><td><code>o.x = v</code></td><td>the setter, through its slot</td></tr>
+<tr><td><code>o.x op= v</code>, <code>o.x++</code></td><td>the getter, then the setter; the object is evaluated once, into a local when it is not one</td></tr>
+<tr><td><code>super.x</code>, <code>super.x = v</code></td><td>the base class's getter or setter, called directly on <code>this</code></td></tr>
+<tr><td><code>o.x</code> where <code>o</code> is a view (an interface or type literal the class was converted to)</td><td>the view's slot function, which calls the getter or setter through its slot; a getter alone gets the trapping setter a readonly field gets</td></tr>
+<tr><td><code>u.x</code> on a union of classes</td><td>the member's getter or field, by the member's test (or the common base's getter)</td></tr>
+<tr><td><code>o?.x</code></td><td>the getter, in the chain</td></tr>
+<tr><td><code>const { x } = o</code></td><td>the getter</td></tr>
+<tr><td><code>{ ...o }</code></td><td>no accessor: spread copies fields only, as TypeScript's spread type says (it drops a class's accessors) and as JavaScript copies own properties</td></tr>
+<tr><td><code>o.f()</code> where <code>f</code> is a getter of a function type</td><td>the getter, then a call of its value</td></tr>
+</tbody>
+</table>
+<p>Interfaces and type literals declare accessors (<code>get area(): number; set area(v: number)</code>), which the checker types as properties: readonly with a getter alone.
+A class implements such a property with a field or an accessor, and an object literal with a field.</p>
+<p>The profile's rules (ProfileCheck.Surface.cs):</p>
+<ul>
+<li><strong>A class's accessor has a getter.</strong>
+A setter alone would read as the absent value, which its type does not say (TypeScript types the read as the setter's parameter).</li>
+<li><strong>The getter and the setter have one type.</strong>
+TypeScript allows unrelated types since 5.1; a property here has one type, which views relate invariantly when it is writable (R3).</li>
+<li><strong>An override keeps its base's setter.</strong>
+A derived class that overrides a writable accessor (or property) with a getter alone would leave a write through the base type nothing to call; in JavaScript that write throws.</li>
+<li><strong>An object literal has no accessors.</strong>
+Its members are values, laid out as a fixed-shape object (03, section 4): an accessor would make a read run code captured from the literal's scope, which is a class's job, and spread and views treat a literal as data.
+Declare a class with the accessor, or write the value.</li>
+</ul>
+<p>Refused for now: an accessor of a generic class.</p>
+</section>
+<section id="BNQBJ3KXV4" data-kind="section">
+<h2>5. Tests</h2>
+<p><code>EnumsStaticsAccessorsTests.cs</code> compiles TypeScript source and runs it on the native VM, and the kept modules are run again on the WASM VM (section 6).
+Every executable case prints what Node 24 prints (<code>node --experimental-transform-types</code>, which compiles enums):</p>
+<ul>
+<li>enums: numeric, string and <code>const</code> enums, members by name and by string literal, <code>typeof</code>, templates, <code>keyof typeof</code>, members computed from members with bit operators and templates, an exhaustive <code>switch</code>, a default parameter, an enum in a function, a string-named member, <code>??</code> on an optional enum value, a member's literal assigned to the enum;</li>
+<li>static members: methods through the class and a derived class, recursion, a function value argument, static constants from other constants, <code>!</code>, <code>-</code> and templates, static getters and setters with compound assignment, a static and an instance accessor of one name, an async static method;</li>
+<li>accessors: get, set, compound assignment and <code>++</code> with the object evaluated once, overrides calling <code>super</code>'s accessors and dispatched through the base type, destructuring, views (read, written, readonly), interfaces and type literals declaring accessors, spread, optional chains, a constructor calling a setter, unions;</li>
+<li>the refusals of sections 2 to 4, each by its diagnostic, and the RMOD form of a static method.</li>
+</ul>
+</section>
+<section id="4GCESSSX11" data-kind="section">
+<h2>6. Verification</h2>
+<p>On <code>ts-phase3-w6-surface</code>, 2026-11-27, on a shared machine:</p>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>854/854 (816 at <code>18a18b39</code>, less the enum case removed from <code>WalkingSkeletonTests</code>, plus 39 new). Under a load average near 36, the runner's 10 s process limit stopped up to four timing-bound tests (<code>AsyncScalingTests</code>, <code>CodePointStringTests.AnIndexLoopOverAsciiIsLinear</code>); they pass when the machine is quieter</td></tr>
+<tr><td>The same suite on <code>bin/wasm/std</code>, kept modules re-run on the WASM VM</td><td>native = wasm on all 311 kept modules (302 at <code>18a18b39</code>), the ten new ones among them</td></tr>
+<tr><td><code>rl run compiler.test</code></td><td>Caldril.Compiler.Tests: the 7 known failures, by name, and nothing else (three <code>CompilerResourceLimitTests</code> time limits failed under load and pass alone, 18/18); RMOD fragments 329/329; Index 58/58</td></tr>
+<tr><td><code>rl run vm.build</code>, <code>vm.test</code></td><td>8/8</td></tr>
+<tr><td><code>rl run wasm.build --test</code></td><td>portable tests 126/126</td></tr>
+<tr><td><code>rl run wasm.test</code></td><td>39/39</td></tr>
+<tr><td><code>rl run examples.test</code></td><td>20/20</td></tr>
+<tr><td><code>rl run docs.check</code>, <code>conformance.generate</code>, <code>conformance.check</code>, <code>ids.check</code></td><td>pass; no table rewritten, no id registered</td></tr>
+</tbody>
+</table>
+<p>The expectation changes:</p>
+<ul>
+<li><code>WalkingSkeletonTests.AnUnsupportedStatementIsRefused</code> no longer lists <code>enum E { A, B }</code>, which compiles;</li>
+<li><code>SliceTwoTests.ClassErrorsAreReportedAtTheirSource</code>: <code>class A { static s: number = 1; }</code> is refused as a mutable static field (section 3.1), not by its <code>static</code> modifier.</li>
+</ul>
+<p>The stub typer (<code>RILL_TS_SEAM=stub</code>, kept for comparison) has no enum values, so it refuses enums as computed; 17 of the 39 new cases pass under it, and none fails with an internal error.</p>
+</section>
+<section id="YKJMEN3P0B" data-kind="section">
+<h2>7. Static state on module state (wave 7)</h2>
+<p>Branch <code>ts-phase3-w7-statics</code>, on <code>ts-phase3</code> at <code>6d4c4976</code>, 2026-11-27.
+Wave 6's modules stream built per-isolate module state and module initializers (<a href="27-modules.html">27-modules.html</a>, section 14), and 27-modules.html section 5.1 already lists a class's static fields among a file's module object's fields.
+This section builds what section 3.1 refused on it, as 3.1 asked: one value per isolate per field, initialized in the declaring file's construction order, with no second mechanism and no lazy initialization (14, items 40, 41 and 43).
+The rules a program sees are in the profile (03, sections 8.3 and 9).</p>
+<p>No decision record: nothing here changes the VM, RMOD, the specification, Std or <code>Caldril.Compiler.Core</code>.
+Static state is ordinary fields of the <code>&lt;module&gt;</code> class that 27-modules.html section 5.1 defines, read and written with the intrinsics and instructions module bindings use.
+The reserved intrinsic id 176 is not used.</p>
+<section id="QMP2JKWTVA" data-kind="section">
+<h3>7.1 What changed</h3>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend/Lowering/Lowerer.StaticState.cs</code> (new)</td><td>Static state's declaration, a class declaration in its file's construction, the targets of <code>this</code> and <code>super</code> in a static member, and the two receiver rules (7.4)</td></tr>
+<tr><td><code>Lowerer.Statics.cs</code></td><td>A static field is a constant (3.3) or static state; static blocks are accepted; reads, calls and writes reach static state; <code>this</code> as a value is refused by the profile's rule</td></tr>
+<tr><td><code>Lowerer.Modules.cs</code></td><td>Static fields as module fields; the <code>&lt;assigned:x&gt;</code> flag of a field that may be unassigned, its writer <code>&lt;write:x&gt;</code>, and its check in the reader (7.5); a class declaration is one of a file's construction statements</td></tr>
+<tr><td><code>Lowerer.ControlFlow.cs</code></td><td>The refusal of a module-level <code>let</code> without an initializer that a function or another file reads is lifted (7.5)</td></tr>
+<tr><td><code>Lowerer.Statements.cs</code>, <code>Lowerer.Expressions.cs</code></td><td>One arm each: a class declaration, <code>new this(…)</code></td></tr>
+<tr><td><code>AstQueries.cs</code>, <code>CheckerTypes.Expressions.cs</code></td><td><code>StaticThisClass</code>; the seam's base class for <code>super</code> in a static member</td></tr>
+<tr><td><code>Lowerer.Bindings.cs</code></td><td>A fix found on the way (7.7)</td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests/StaticStateTests.cs</code> (new)</td><td>23 cases; the expectation changes elsewhere are in 7.8</td></tr>
+</tbody>
+</table>
+</section>
+<section id="3NCVG87ACX" data-kind="section">
+<h3>7.2 Storage and initialization</h3>
+<ul>
+<li><strong>Fields.</strong>
+Each static field that is not a constant is the field <code>&lt;Class&gt;.&lt;name&gt;</code> of the declaring file's <code>&lt;module&gt;</code>, whatever reads it, among the file's other fields in source order.
+Its type is any type lowering carries: an object, an array, a nullable value, a function.</li>
+<li><strong>Initialization.</strong>
+A class is still code, not a field, but a class declaration is now one of its file's construction statements: where it stands, the construction runs each static field's initializer and each static block's statements, in member order, and sets <code>&lt;stage&gt;</code> to each field's ordinal once its initializer has run.
+So initialization is ordered as everything else is: the files in the import graph's order (27-modules.html, section 7.1), each file's top-level statements in order, each class's static members in order.
+The program file's classes are initialized in <code>main</code>, at their place; a single source with static state gets a <code>&lt;module&gt;</code> object and an <code>&lt;init&gt;</code> that only publishes it.</li>
+<li><strong>Effects.</strong>
+A static block makes its file effectful, and MODULE_INIT names it ("registry.ts:5:3: the static block"); a static field initializer is judged as before (profile 8.5, whose rule 4 now says "with no static block", as the classifier always did).</li>
+<li><strong>What is not state.</strong>
+A static constant (3.3) still has no field and is evaluated where it is read; static methods and accessors are code.</li>
+</ul>
+</section>
+<section id="G8XYMZAK2Q" data-kind="section">
+<h3>7.3 Reads and writes</h3>
+<table>
+<thead>
+<tr><th>Access</th><th>Lowers to</th></tr>
+</thead>
+<tbody>
+<tr><td><code>C.x</code> in another file</td><td>The module state's field for the declaring file, then <code>C.x</code>: no check, since that file was constructed first (27-modules.html, section 5.4). Live: no copy is taken</td></tr>
+<tr><td><code>C.x</code> in the declaring file's top-level code</td><td>The same, unchecked: TypeScript refuses a class or a static field used before its declaration there (TS2449, TS2729)</td></tr>
+<tr><td><code>C.x</code> in a static initializer or static block of the declaring file</td><td>The reader, checked as in a function: TypeScript's definite assignment does not look into a static field's initializer (7.5), so the class's static initialization checks every module field it reads</td></tr>
+<tr><td><code>C.x</code> in a function, method, constructor, accessor or closure of the declaring file</td><td>The field's reader, <code>&lt;read:C.x&gt;</code>, which traps NullDeref before the field's declaration has run: "'C.x' is read before its declaration has run (a.ts:2:10)"</td></tr>
+<tr><td><code>C.x = v</code>, <code>C.x op= v</code>, <code>C.x++</code></td><td>A write of the field, after a read for a compound form, checked as a read is</td></tr>
+<tr><td>A field without an initializer whose type has no absent value</td><td>Every read through the reader, which also checks <code>&lt;assigned:C.x&gt;</code>; every write through <code>&lt;write:C.x&gt;</code>, which sets it (7.5)</td></tr>
+<tr><td><code>D.x</code> for <code>C</code>'s <code>x</code>, <code>m.C.x</code> of a namespace import</td><td>As <code>C.x</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="VVPYVNJ159" data-kind="section">
+<h3>7.4 <code>this</code> and <code>super</code>, decided on merit</h3>
+<p>In a static member (a static method, accessor, field initializer or static block, through arrow functions), <code>this</code> is the class and <code>super</code> its base, as TypeScript types them: <code>typeof C</code>, and the base's static side.
+Neither is a value here, so each is read through its members, as a class name is: <code>this.x</code>, <code>this.m()</code>, <code>new this(…)</code>, <code>super.m()</code>, <code>super.x</code>.
+<code>this</code> as a value (<code>return this</code>, <code>this === C</code>) is refused by a profile rule, as a module object and an enum are used only through their members (14, items 54 and 57).</p>
+<p>TypeScript's meaning is static; what runs could differ from it in two places, and the profile refuses both, so that wherever a program is accepted the two agree (and Node prints the same):</p>
+<ul>
+<li><strong>A static method or accessor that uses <code>this</code>, reached through another class.</strong>
+TypeScript types <code>this</code> in <code>C</code>'s <code>static create() { return new this(); }</code> as <code>typeof C</code>, and <code>D.create()</code> as a <code>C</code>; reached through <code>D</code>, the source reads as if <code>this</code> were <code>D</code>. The member's <code>this</code> is its declaring class here, so it is reached only through that class: <code>D.m()</code>, <code>this.m()</code> in a static member of <code>D</code>, and <code>super.m()</code> (whose receiver is the calling class) are refused for <code>C</code>'s <code>m</code> when <code>m</code> uses <code>this</code>, with a fix-it, "write 'C.m', not 'D.m'". Declaring <code>m</code> in <code>D</code> gives it a meaning of its own there.
+A static member that does not use <code>this</code> is reached through any derived class, as before.
+Refusing is the simple, predictable rule: the alternative, passing the receiving class to every static member, needs classes as values or a copy of each member per derived class.</li>
+<li><strong>A static field written through another class.</strong>
+<code>D.x</code> reads <code>C.x</code>: there is one field, <code>C</code>'s. A write <code>D.x = v</code> (or <code>this.x = v</code>, <code>super.x = v</code> in <code>D</code>) would either change what every class derived from <code>C</code> reads, or (as JavaScript does) give <code>D</code> a separate field of its own, a quirk the profile does not keep.
+It is refused, with the fix-it "write 'C.x', not 'D.x'". A read through <code>D</code> stays: with no write through <code>D</code>, it always reads <code>C.x</code>.</li>
+</ul>
+<p>The static member a <code>this</code>-using check looks at is the method's or accessor's own body, through its arrow functions (a nested function expression has its own <code>this</code>).
+A field initializer or static block always runs with its own class, so it needs no such rule.</p>
+</section>
+<section id="WRMTPF82A0" data-kind="section">
+<h3>7.5 A field that may be unassigned</h3>
+<p>A module-level <code>let x: T;</code> that a function, a closure or another file reads, and a static field without an initializer, may be read before anything assigns them.
+When <code>T</code> holds the absent value they read it until assigned (profile, section 5), as before; otherwise there is no value of <code>T</code> to read.
+Wave 6 refused the <code>let</code>; it is lifted here, with one mechanism for both:</p>
+<ul>
+<li>such a field has a flag field, <code>&lt;assigned:x&gt;</code> (a boolean, false in a new module object), after the bindings' fields;</li>
+<li>every write goes through the field's writer, <code>&lt;write:x&gt;(value)</code>, which checks <code>&lt;stage&gt;</code> as a checked write does, writes the field and sets the flag;</li>
+<li>every read goes through the reader, which checks <code>&lt;stage&gt;</code>, then the flag: "'x' is read before it is assigned (config.ts:1:12)", <code>NullDeref</code>, as for any read that would see no value (P-4: a bug traps).
+The one exception is a <code>let</code>'s own top-level reads, which TypeScript's definite assignment analysis checks (TS2454); a static field has no such analysis, so all its reads check.
+A class's static initialization checks its module-field reads as a function does: TypeScript's analysis covers a static block but not a static field's initializer (<code>let x: number; class C { static y = x; }</code> compiles in TypeScript).</li>
+</ul>
+<p>A flag, rather than a sentinel value, because a number or boolean field has no spare value, and a nullable carrier would box every number written.
+A writer function, because a write is one IR statement wherever lowering makes one.
+A <code>let</code> without an initializer that only closures read is now a module field too (a capture cell has no flag), so <code>let y: number; const read = () =&gt; y;</code> compiles.</p>
+<p>A <code>static readonly</code> field without an initializer whose type has no absent value is refused by a profile rule: TypeScript allows no assignment to it anywhere (TS2540), so it could never hold a value of its type.</p>
+<p>Still refused: a definite assignment assertion (<code>let x!: T</code>), and a <code>let</code> without an initializer inside a function that a nested function reads (a local's capture cell has no flag).</p>
+</section>
+<section id="P9KR7TPXD1" data-kind="section">
+<h3>7.6 The rules, in one place</h3>
+<table>
+<thead>
+<tr><th>Question</th><th>Profile (03, section 9)</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>A static read from another file</td><td>The field's current value, live, unchecked</td><td>The declaring file was constructed first (8.4); live as an exported binding is (14, item 55)</td></tr>
+<tr><td>A static read before its class's file has run</td><td>Traps <code>NullDeref</code>, naming the field</td><td>As 8.3's "a read before the declaration has run": only the file's own functions can read early. In a child isolate the program file never runs, so its classes' static state traps there</td></tr>
+<tr><td>A static field without an initializer</td><td>The absent value if its type has one; otherwise unassigned, and a read before a write traps</td><td>JavaScript's <code>undefined</code> is no value of the type; bugs trap (P-4)</td></tr>
+<tr><td><code>static readonly</code> without an initializer, of such a type</td><td>Refused</td><td>Nothing can ever assign it (TS2540)</td></tr>
+<tr><td>A write from another file</td><td>Allowed where TypeScript allows it, through the declaring class</td><td>A static field is a member of its class, whose <code>readonly</code>, <code>private</code> and <code>protected</code> say who writes; item 55 governs exported bindings, which TypeScript itself makes read-only to importers (TS2632)</td></tr>
+<tr><td>A write through a derived class</td><td>Refused, with a fix-it</td><td>7.4</td></tr>
+<tr><td><code>this</code> and <code>super</code> in a static member</td><td>The class and its base, as TypeScript types them, through their members</td><td>7.4</td></tr>
+<tr><td>A <code>this</code>-using static member through a derived class</td><td>Refused, with a fix-it</td><td>7.4</td></tr>
+<tr><td><code>this</code> as a value</td><td>Refused</td><td>A class is not a value</td></tr>
+</tbody>
+</table>
+</section>
+<section id="P80S501QTF" data-kind="section">
+<h3>7.7 A fix on the way</h3>
+<p><code>FindCapturedSymbols</code> (<code>Lowerer.Bindings.cs</code>) replaced its set for each file, so only the last file's captured variables got capture cells.
+A closure over a mutable local of any other file of a project crashed lowering ("A captured binding without a cell cannot be written"), or, when the closure only read it, captured its value at creation.
+Static blocks with loops of closures in a library file met it at once.
+It now collects every file's set; <code>StaticBlocksAndClosuresInALibraryFile</code> covers it.</p>
+</section>
+<section id="7P5VYZTKHB" data-kind="section">
+<h3>7.8 Tests and verification</h3>
+<p><code>StaticStateTests.cs</code> compiles TypeScript source, single files and projects, and runs it on the native VM; the kept modules run again on the WASM VM.
+Every case whose semantics the profile shares prints what Node 24 prints (<code>node --experimental-strip-types</code>):</p>
+<ul>
+<li>static fields and blocks in source order, with compound assignments and increments; <code>this</code> and <code>super</code> in methods, initializers and blocks; objects, arrays, nullable fields narrowed where read, function-typed fields and <code>new this()</code>; private static state behind static accessors, an optional static field and an async static method writing after an <code>await</code>; constructors counting instances; static fields and module bindings interleaved; static blocks with locals, loops of closures, <code>this</code> in an arrow and <code>try</code> in a library file; a default-exported class;</li>
+<li>across files: reads and writes through the class, a namespace import and a third file's function, live; static blocks in the import graph's order; MODULE_INIT's reason and the module object's writer;</li>
+<li>a module-level <code>let</code> without an initializer, read by functions, closures and another file;</li>
+<li>the traps (each where Node reads <code>undefined</code> or throws a ReferenceError): a static field read unassigned, a static field read before its class has run, a <code>let</code> read before it is assigned, from its file and another;</li>
+<li>the refusals of 7.4 and 7.5, each by its diagnostic.</li>
+</ul>
+<p>The expectation changes elsewhere, each a refusal this section lifts:</p>
+<ul>
+<li><code>EnumsStaticsAccessorsTests.WhatNeedsStateOrAClassValueIsRefusedForNow</code> is now <code>WhatGenericClassesNeedIsRefusedForNow</code>: the rows for a mutable static field, a static block, non-constant <code>static readonly</code> initializers, <code>this</code> and <code>super</code> are gone (StaticStateTests runs them), the <code>static readonly V: number</code> row expects the profile rule of 7.5, and a row for a static block of a generic class is added;</li>
+<li><code>ProjectRefusalTests.AModuleLevelLetWithoutAnInitializerThatAFunctionUsesIsRefused</code> is removed: its program now runs (<code>AModuleLevelLetWithoutAnInitializerIsReadOnceAssigned</code>);</li>
+<li><code>SliceTwoTests.ClassErrorsAreReportedAtTheirSource</code>: <code>class A { static s: number = 1; }</code> compiles, so the row now writes <code>B.s</code> through a derived class, refused at its source;</li>
+<li><code>StatementTests.MisplacedJumpsAndCasesAreRefused</code>: the captured <code>let</code> without an initializer moves into a function, where it is still refused (7.5).</li>
+</ul>
+<p>Verification on <code>ts-phase3-w7-statics</code>, 2026-11-27, on a shared machine:</p>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>971/971: 954 at <code>6d4c4976</code>, less one removed refusal test and five removed refusal rows, plus the 23 cases of <code>StaticStateTests</code>. In the parity run, under a load average near 35, <code>CodePointStringTests.AnIndexLoopOverAsciiIsLinear</code> hit the runner's 10 s process limit; it passes alone, and the suite passed 971/971 inside <code>compiler.test</code></td></tr>
+<tr><td>The same suite on <code>bin/wasm/std</code>, kept modules re-run on the WASM VM</td><td>native = wasm on all 367 kept modules (347 at <code>6d4c4976</code>), 0 differ</td></tr>
+<tr><td>The stub typer (<code>RILL_TS_SEAM=stub</code>)</td><td>8 of the 23 new cases pass; none fails with an internal error</td></tr>
+<tr><td><code>rl run compiler.test</code></td><td>Caldril.Compiler.Tests 2322/2323: one <code>CompilerResourceLimitTests</code> time limit failed under a load average near 38 and the class passes alone, 18/18; RMOD fragments 351/351; Index 58/58</td></tr>
+<tr><td><code>rl run vm.build</code>, <code>vm.test</code></td><td>8/8</td></tr>
+<tr><td><code>rl run package.build</code>, <code>wasm.build --test</code></td><td>portable tests 162/162</td></tr>
+<tr><td><code>rl run wasm.test</code></td><td>42/42</td></tr>
+<tr><td><code>rl run examples.test</code></td><td>20/20</td></tr>
+<tr><td><code>rl run hosting.test</code></td><td>14/14</td></tr>
+<tr><td><code>rl run docs.check</code>, <code>conformance.generate</code>, <code>conformance.check</code>, <code>ids.check</code></td><td>pass; one table rewritten, RMOD-SECTIONS-008(1) citing <code>StaticStateTests.StaticFieldsAreFieldsOfTheFilesModuleObject</code>; no id registered</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="B0K2H636PZ" data-kind="section">
+<h2>Accessors across projects</h2>
+<p>An importer binds an accessor declaration to the exported <code>get:x</code> and <code>set:x</code> callables.
+An imported instance uses the library dispatch slot.
+An importer-defined subclass inherits that slot.
+Static accessors have no receiver.
+Static fields would need a separate export for reading or writing the defining module's state, or for evaluating its constant.</p>
+</section>
+<section id="DBG8KMADVS" data-kind="section">
+<h2>8. Left open</h2>
+<ul>
+<li><strong>Bitwise operators in lowering:</strong> an enum member computed with <code>|</code> or <code>&lt;&lt;</code> works (the checker computes it), but <code>Flags.Read | Flags.Write</code> in ordinary code is still refused by lowering, as any bitwise operator is today; static constants therefore exclude them.</li>
+<li><strong>Static fields across projects</strong> still need published readers and writers.
+Exported enum members, static methods and accessors cross under profile sections 8.7 and 9.</li>
+<li><strong>Unassigned bindings beyond module level</strong> (7.5): <code>let x!: T</code>, and a function's <code>let</code> without an initializer that a nested function reads.</li>
+<li><strong>A child isolate's view of static state</strong> is the module state's (27-modules.html, section 6), covered by the VM's portable test; a TypeScript test waits for a TypeScript spawn surface.</li>
+</ul>
+</section>
+</article>

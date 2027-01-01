@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Hostile modules: hardening the VM's loader and verifier (2026-11-29)</title>
+<article id="SP02FHP6DW" data-kind="log">
+<h1>Hostile modules: hardening the VM's loader and verifier (2026-11-29)</h1>
+<p>Wave 20 of the TypeScript phase 3 work, before <code>ts-phase3</code> merges into <code>main</code>.
+Scope: the C++ module reader, loader and verifier (<code>components/caldril-vm/src/runtime/vm/module_format.cpp</code>, <code>module_image.cpp</code>, <code>module_initialization.cpp</code>, <code>shape_identity.cpp</code>, <code>verifier.cpp</code>), the Host ABI's load verbs, and the tests and tools that hold them.
+The rule this work states is <code>VM-LOAD-019</code>; the verifier rule it tightens is <code>VM-VER-010(4)</code>.</p>
+<section id="8TF5XBV9VN" data-kind="section">
+<h2>The threat</h2>
+<p>A module is untrusted input.
+An embedder may load one that a third party wrote, and the loader and verifier are the boundary: until they have accepted a module, nothing in it is believed.
+Phase 3 added much to what they read: shape identities and their back-references in <code>TYPES</code>, <code>ERROR_CODES</code>, <code>GENERIC_DISPATCH</code>, <code>MODULE_INIT</code>, <code>DECLARATIONS</code>, the <code>EXPORTS</code> obligation table, Inherited dispatch targets and recipes, capture cells, VirtualTemplate patches, and the load-time checks over them.</p>
+<p>For any bytes, loading must end in one of two ways: a refusal that says why, or a verified program that then runs safely.
+It must never crash the host, read or write out of bounds, fail to return, allocate without bound, or reach undefined behaviour.
+A trap in a verified program is not a failure: that is the VM working.</p>
+<p>Verification is not integrity.
+Of the 13,505 single-byte changes to <code>Prelude.rmod</code> that the sweep below makes, 3,540 still load and verify.
+Whether a module is the one its producer compiled is settled by the import pins (<code>VM-LOAD-012</code>) for dependencies and by the host for the entry module.</p>
+</section>
+<section id="K35FX6RM00" data-kind="section">
+<h2>The sanitizer build</h2>
+<p><code>components/caldril-vm/CMakePresets.json</code> has a preset <code>linux-gcc-asan</code>: the <code>linux-gcc</code> preset with <code>RILL_VM_SANITIZE=ON</code> (<code>components/caldril-vm/CMakeLists.txt</code>), which compiles and links every target, tests included, with <code>-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer</code>.
+Nothing recovers, so the first report fails the test that made it.
+<code>float-cast-overflow</code> is not in GCC's <code>undefined</code> group; it is named because a float converted out of an integer's range would differ between hosts.
+Floating-point options are unchanged.
+The preset's CTest runs set <code>ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1: detect_stack_use_after_return=1:check_initialization_order=1</code> and <code>UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1</code>.</p>
+<pre><code>rl run vm.build --preset linux-gcc-asan                 # Debug, with assertions
+rl run vm.build --preset linux-gcc-asan --config release
+rl run vm.test  --preset linux-gcc-asan                 # the nine CTest suites under it
+rl run vm.fuzz  --preset linux-gcc-asan --iterations 200000 --seed 7</code></pre>
+<p>The build tree is <code>components/caldril-vm/out/build/linux-gcc-asan</code>, beside the ordinary one.
+It is a Linux GCC preset; it is not part of the check-in gate.</p>
+</section>
+<section id="Y8K3GAS3S2" data-kind="section">
+<h2>The fuzzer</h2>
+<p><code>components/caldril-vm/tests/fuzz/loader_fuzz.cpp</code> builds <code>rill_vm_loader_fuzz</code>.
+There is no libFuzzer in the toolchain (GCC only), so the mutator is its own: a SplitMix64 generator and nothing from <code>&lt;random&gt;</code>, whose distributions differ between standard libraries.
+Iteration <code>i</code> of seed <code>s</code> is the same mutant on every host and in every build, and the run prints a digest of every outcome, so two runs can be compared by one line.</p>
+<p><strong>A case.</strong>
+One mutant is given to a fresh machine through the Host ABI, as an embedder would: <code>rill_machine_load_module</code> for the mutant and then for each module it references, <code>rill_machine_select_entry</code> (link and verify), the inspection verbs over the verified program (names, spans, source paths, disassembly), then <code>rill_machine_begin</code> and <code>rill_machine_step</code> under an instruction budget of 20,000, and the exit record, trap name, message, report and frames.
+Every isolate the mutant spawns is deferred to the drive, so a case is one thread and one order.
+A console that accepts everything is registered and granted, with the spawn grant, so a mutant that still prints runs on; clock, file system and arguments are not granted.
+The root budget is small (16 MiB heap, 4 MiB one allocation, 256 frames, 4 isolates, 64 fibers).
+The mutant is also read by <code>rill_read_custom_sections</code>, the standalone metadata path.
+One time in twelve, a seed with dependencies keeps its entry module and has a dependency mutated instead.</p>
+<p><strong>The judgement.</strong>
+A case passes when the module is refused with a reason, or verifies and then returns, traps, parks, or spends its budget.
+It is a finding when:</p>
+<ul>
+<li>the process crashes or a sanitizer reports (the failing iteration and the mutant's file are printed by a signal handler and the sanitizers' death callback); under the sanitizer build LeakSanitizer is also asked every 512 cases, so a leak is tied to those cases;</li>
+<li>one case runs longer than the timeout (60 s; a watchdog thread; time decides only whether the run fails, never what a mutant is);</li>
+<li>any verb returns <code>RILL_E_INTERNAL</code> or an unexpected status;</li>
+<li>a refusal's diagnostic is empty, or is only a caller's prefix (<code>"invalid module: "</code>);</li>
+<li>one case makes the process hold more than 1 GiB of C++ allocations (every <code>operator new</code> of the process is counted; glibc only).</li>
+</ul>
+<p><strong>Seeds.</strong>
+A directory given with <code>--seeds</code> holds entry modules; a referenced module is found by file name in its <code>lib</code> subdirectory, in a <code>&lt;seed&gt;.refs</code> directory beside the seed (the layout <code>RILL_TS_KEEP_DIR</code> writes), or in a <code>--lib</code> directory.
+Libraries are seeds too.
+Every seed must be accepted unmutated; a seed this VM refuses fails the run ("stale seed"), so a format change cannot turn the fuzzer into a no-op without anyone noticing.
+A seed is drawn with a weight that falls with the bytes it loads.</p>
+<p>The checked-in seeds are <code>components/caldril-vm/tests/fuzz/seeds</code>, compiled from <code>components/caldril-vm/tests/fuzz/seeds/src</code> by <code>rl run vm.fuzz-seeds</code> (after <code>rl run package.build</code>):</p>
+<table>
+<thead>
+<tr><th>Seed</th><th>Source</th><th>What it carries</th></tr>
+</thead>
+<tbody>
+<tr><td><code>tiny.rmod</code> (1,439 bytes)</td><td><code>tiny.caldril</code>, no library</td><td>a loop and a call: small enough to sweep whole</td></tr>
+<tr><td><code>objects.rmod</code></td><td><code>objects.caldril</code>, no library</td><td>classes, an interface, a generic class, closures, records, declared error codes with a payload (<code>ERROR_CODES</code>), handlers, a rethrow</td></tr>
+<tr><td><code>library.rmod</code></td><td><code>library.caldril</code> over Std</td><td>linked against Std's exports, templates and contracts</td></tr>
+<tr><td><code>Shapes.rmod</code></td><td><code>shapes/</code> (TypeScript)</td><td>shape identities with a recursive one, unions and string choices, tuples, a generic class, module state and its initializer (<code>MODULE_INIT</code>), captured variables (relocating stores, capture cells), a thrown error class</td></tr>
+<tr><td><code>Tasks.rmod</code></td><td><code>tasks/</code> (TypeScript)</td><td>async functions and promises: fibers, relocating stores</td></tr>
+<tr><td><code>App.rmod</code></td><td><code>app/</code> (TypeScript)</td><td>a program over the <code>Units</code> library project: a shape, a class and module state across a module boundary</td></tr>
+<tr><td><code>lib/Units.rmod</code></td><td><code>units/</code> (TypeScript library)</td><td><code>DECLARATIONS</code>, <code>EXPORTS</code> with its obligation table, <code>GENERIC_DISPATCH</code>, <code>MODULE_INIT</code></td></tr>
+<tr><td><code>lib/Prelude.rmod</code>, <code>lib/Std.rmod</code>, <code>lib/Caldril.TypeScript.Runtime.rmod</code></td><td>the toolchain's</td><td>what the seeds were compiled against: each seed pins its Std's digest</td></tr>
+</tbody>
+</table>
+<p><strong>Mutations.</strong>
+A mutant has one mutation two times in three, and up to five.
+The container is read tolerantly, so a later mutation still finds what an earlier one left.
+Mutations inside a section repair the directory (that section's size, later sections' offsets, the directory's own offset), so the edit reaches the section's reader instead of being refused at the container.</p>
+<table>
+<thead>
+<tr><th>Mutation</th><th>What it changes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>bit-flip</code>, <code>byte-set</code>, <code>word-set</code></td><td>any byte, or a u16 or u32, of the file: bits, and values worth trying (0, 1, the neighbours, 0x7F/0x80, the extremes, the file's size, an imported-target tag)</td></tr>
+<tr><td><code>truncate</code>, <code>insert-raw</code>, <code>delete-raw</code></td><td>the file's length, with no repair</td></tr>
+<tr><td><code>header</code></td><td>magic, version, flags (the relocating-stores flag among them), section count, directory offset</td></tr>
+<tr><td><code>directory-kind</code></td><td>a section's kind: any number, a reserved or unknown one, a duplicate, the newest kinds, or two sections' kinds exchanged, so each payload is read by the other's reader</td></tr>
+<tr><td><code>directory-range</code></td><td>a section's offset or size: off by a few, the extremes, overlapping another section, the header or the directory</td></tr>
+<tr><td><code>section-drop</code></td><td>a section removed from the directory</td></tr>
+<tr><td><code>section-byte</code></td><td>a byte in a section drawn by weight (the sections phase 3 changed are drawn most)</td></tr>
+<tr><td><code>section-index</code></td><td>a u32 or u16 in a section set to a plausible index: a neighbour, a small number, one past the end, an extreme</td></tr>
+<tr><td><code>section-count</code></td><td>a LEB128 count or length rewritten: neighbours, powers of two, the extremes, an overlong encoding, a value past 64 bits, an unterminated one</td></tr>
+<tr><td><code>section-resize</code></td><td>bytes inserted or deleted, the tail dropped, or a run of bytes repeated (a record twice)</td></tr>
+<tr><td><code>section-splice</code></td><td>a whole section replaced by the same kind's payload from another seed: every index in it now names this module's strings, types and templates</td></tr>
+<tr><td><code>strings</code></td><td>the string table: its count, a length, bytes that are not UTF-8, a string emptied, copied over another, changed by a byte (member and scope orders, identities), grown by 4 KiB, or removed</td></tr>
+<tr><td><code>code</code></td><td>an instruction of <code>CODE</code>, found by decoding from its start: another opcode of the same operand layout, any opcode byte, another instruction's bytes, or one operand by its kind (a register or local, an intrinsic id through the retired and unassigned ones and past the last, a branch offset including into an instruction, an argument count, THROW's code operand across the catalogue and the program range, an index, an immediate)</td></tr>
+<tr><td><code>phase3-record</code></td><td>one field of <code>TYPES</code>, <code>TEMPLATES</code>, <code>INSTANTIATIONS</code>, <code>ERROR_CODES</code>, <code>GENERIC_DISPATCH</code>, <code>MODULE_INIT</code>, <code>DECLARATIONS</code>, <code>CLOSURES</code>, <code>EXPORTS</code> or <code>IMPORTS</code>: a kind or flag, an index, a count or depth, a schema or code</td></tr>
+</tbody>
+</table>
+<p><strong>Sweeps.</strong>
+With <code>--sweep n</code>, every seed of at most <code>n</code> bytes is first swept without the generator: each byte in turn set to each of six values, and the module cut at every length.</p>
+<p><strong>In the check-in tests.</strong>
+CTest's <code>loader-fuzz</code> (so <code>rl run vm.test</code>, and the Linux gate) runs the checked-in seeds with seed 1: the sweep of <code>tiny.rmod</code> (6,539 cases) and iterations 0 to 1,999, 8,539 cases in about 13 s in a Debug build.
+The seed and counts are the cache variables <code>RILL_VM_FUZZ_SEED</code>, <code>RILL_VM_FUZZ_ITERATIONS</code> and <code>RILL_VM_FUZZ_SWEEP</code>, and the run prints them.</p>
+<p><strong>Longer runs.</strong>
+<code>rl run vm.fuzz</code> builds the tool with a preset and runs it:</p>
+<pre><code>rl run vm.fuzz --iterations 100000 --seed 3
+rl run vm.fuzz --preset linux-gcc-asan --config release --iterations 300000 --seed 20261129 \
+    --seeds /path/to/kept --seeds components/caldril-vm/tests/fuzz/seeds --lib bin/wasm/std
+rl run vm.fuzz --replay 4711 --no-build          # one iteration, verbosely
+rl run vm.fuzz --run artifacts/vm-fuzz/loader-fuzz-seed1-iteration-4711.rmod --no-build</code></pre>
+<p>A directory of kept modules is what the test suites leave with <code>RILL_TS_KEEP_DIR</code> set: each corpus program as <code>Program-&lt;name&gt;.rmod</code> with its runtime library in <code>Program-&lt;name&gt;.refs/</code>, every module the TypeScript suite runs, and the RMOD fragment suite's <code>module-init-*.rmod</code>.
+They pin the digest of the Std they were compiled against, so <code>--lib</code> names that Std (<code>bin/wasm/std</code> when the suite ran with <code>RILL_TS_STD_DIR</code> set to it).
+A failing mutant is written to <code>artifacts/vm-fuzz</code> (<code>--output</code>); <code>--replay</code> reproduces it from the seed and the iteration, and <code>--run</code> judges the file itself.
+<code>--report-trap &lt;name&gt;</code> lists the cases whose verified mutant trapped with that trap.</p>
+</section>
+<section id="45MHZ3Y91M" data-kind="section">
+<h2>The interpreter-directed mutator and the nightly campaign (W3, 2026-12-02)</h2>
+<p>The mutations above change a module's bytes, and the reader refuses most of what they make: in the check-in pass today, 1,627 of 8,077 cases verify.
+What the threat model's rank 5 rests on, though, is the run-time checks (VM-VER-014(7)), and those only see a mutant that verifies and then executes the changed code.
+Threat-model item W3 adds a second mutator for that, and a standing campaign that runs both under the sanitizers.</p>
+<p><strong>The interpreter mutator</strong> (<code>--mutator interp</code>) changes code only: one instruction at a time, in place and at its own length, so the container, the directory and every other section stay as the compiler wrote them.
+Before mutating, it reads each entry seed with the VM's own reader (<code>readModuleFile</code>; the fuzzer links <code>rill_vm</code> for this and nothing else) for each function's frame tables, the declared kind, role and storage of every register and local, and decodes the code where <code>CODE</code> places each body.
+It runs each seed once under the Host ABI's trace and keeps the instructions of the seed's own module that executed; seven mutations in eight go to one of those, half of them drawn by opcode first, so that a <code>THROW</code> or a field store is drawn as often as the moves that outnumber them.
+Only entry modules are mutated: a dependency is pinned by its digest (VM-LOAD-012), so a mutated one is refused.</p>
+<table>
+<thead>
+<tr><th>Mutation</th><th>What it changes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>imm</code></td><td>a constant: i32 or f32 bits, i64 or f64 bits by the register's declared kind (NaN, infinities, -0, extremes, 2^53, 2^63), a bool byte of 2 or 255, a string, type or token index</td></tr>
+<tr><td><code>op-family</code></td><td>another opcode of the same operands: arithmetic, comparisons, unary, indirect loads and stores of another width, field access of another width, conversions, store enter and exit, <code>RETHROW</code> and <code>END_FINALLY</code>, <code>CALL_VIRT</code> and <code>CALL_IFACE</code></td></tr>
+<tr><td><code>branch</code></td><td>a conditional inverted, or a branch sent to another instruction of its function (nearby or anywhere)</td></tr>
+<tr><td><code>reg</code>, <code>local</code></td><td>an operand replaced by another register or local of the same declared kind and role (and storage, for a local)</td></tr>
+<tr><td><code>field</code></td><td>a field index, a field address's offset or a copy's size: neighbours, 0, 0xFFFF, or another value the same opcode uses in the function</td></tr>
+<tr><td><code>call</code></td><td>a callee of the same arity, another import, a dispatch slot, an argument count, the raw-receiver flag</td></tr>
+<tr><td><code>intrinsic</code></td><td>another live intrinsic of the same arity (the handler checks operand kinds at run time, threat model section 3, item 4), or of another arity with the count to match</td></tr>
+<tr><td><code>replace</code>, <code>swap</code>, <code>skip</code></td><td>an instruction overwritten by another of its function (a branch keeps its target), two neighbours of one length exchanged, a five-byte instruction replaced by a branch to the next</td></tr>
+<tr><td><code>throw</code></td><td><code>THROW</code>'s code across the catalogue and the program range</td></tr>
+</tbody>
+</table>
+<p>A mutant has one patch about half the time and up to four.
+One that the loader refuses is made again (<code>--verify-attempts</code>, 4 by default) and the last is judged either way; the check is a load, a link and a verification, under the watchdog and the crash report like a case.
+Iteration <code>i</code> of seed <code>s</code> is always the same mutant (its own generator stream, so it is not the loader mutator's iteration <code>i</code>).
+A mutant is a list of patches to its seed, so <code>--drop i,j</code> replays it without some of them; the loader mutator takes <code>--drop</code> too, applying the dropped mutation to a copy so that the generator draws the rest as before.
+The case is judged as the loader mutator's is, and the trace adds two measures: whether a changed instruction executed, and which opcodes ran.
+A run of 100 cases or more in which fewer than one in ten executes a changed instruction fails, as a stale seed does.</p>
+<p>Its seeds are the checked-in ones and <code>components/caldril-vm/tests/fuzz/seeds/programs</code>, which <code>rl run vm.fuzz-seeds</code> compiles against the same Std: the examples <code>numbers</code>, <code>collections</code>, <code>equality</code> and <code>formatting</code>; the VM proofs <code>struct_return_loop</code>, <code>metering_frame_copies</code>, <code>isolate_handle_transfer</code> and <code>record_graph</code> (local memory, isolates, record graphs); and the TypeScript corpus programs <code>Matrix</code>, <code>StateMachine</code>, <code>DynamicProgramming</code> and <code>BigDecimal</code>.
+The loader-fuzz CTest pass does not read that directory, so its digest is unchanged.</p>
+<p><strong>In the check-in tests.</strong>
+CTest's <code>interp-fuzz</code> runs 150 interpreter mutants of seed 1 under a budget of 20,000 instructions (<code>RILL_VM_INTERP_FUZZ_ITERATIONS</code>).
+In a Debug build: 150 cases, 150 verified, 150 ran, 147 executed a changed instruction, 76 of 127 opcodes executed, 13 s. In the same pass, 49 mutants were refused and made again.</p>
+<p><strong>The campaign.</strong>
+<code>rl run vm.fuzz-campaign</code> builds <code>rill_vm_loader_fuzz</code> in <code>linux-gcc-asan</code> Release and runs both mutators over both seed directories, side by side for 75 minutes by default (<code>--jobs 1</code>: one after the other, each for half the time), with the day's date as the seed.
+The runtime has no <code>assert</code> of its own, so Release loses nothing to Debug here; the sanitizer build turns on libstdc++'s assertions (<code>_GLIBCXX_ASSERTIONS</code>), so an index past a container's size but inside its capacity aborts.
+Each mutator runs under a supervisor (the tool's <code>--campaign-dir</code>): children run until the time is spent; a child that crashes, reports a sanitizer error (an UndefinedBehaviorSanitizer report reaches the crash report through <code>__ubsan_on_report</code>, since that runtime keeps its own death callbacks) or hangs past the 60-second timeout ends with its iteration named, and the next child starts after it.
+Each new kind of failure, up to ten, is replayed alone, minimised by leaving out each mutation in turn while the failure stays the same, and saved in <code>&lt;reports&gt;/&lt;date&gt;/&lt;mutator&gt;-finding-&lt;n&gt;</code> with the minimised mutant and <code>replay.txt</code>, the <code>rl run vm.fuzz</code> and binary command lines that replay it.
+A leak LeakSanitizer reports at a child's exit is a finding too.
+The script prints one line, also appended to <code>&lt;reports&gt;/summary.log</code>, and exits 1 on a finding and 2 if the campaign itself failed.
+<code>--self-test-fault &lt;i&gt;:&lt;kind&gt;</code> (signal, asan, ubsan, hang) makes iteration <code>i</code> fault on purpose; each kind was reported with its iteration, and a supervised one was minimised from two mutations to one while the campaign carried on.</p>
+<p><strong>The first run</strong> (2026-12-02, <code>rl run vm.fuzz-campaign --minutes 30</code>, under the heavy-run lock, seed 20261202, both mutators side by side, report in <code>/work/caldril/verify-reports/fuzz/2026-12-02</code>):</p>
+<table>
+<thead>
+<tr><th>Mutator</th><th align="right">Cases</th><th align="right">Verified</th><th align="right">Ran</th><th align="right">Changed instruction executed</th><th align="right">Opcodes executed</th><th>Findings</th></tr>
+</thead>
+<tbody>
+<tr><td>loader</td><td align="right">137,681</td><td align="right">16,314 (11.8%)</td><td align="right">11,951</td><td align="right">not measured</td><td align="right">not measured</td><td>5 cases, one failure</td></tr>
+<tr><td>interpreter</td><td align="right">13,738</td><td align="right">13,694 (99.7%)</td><td align="right">13,694</td><td align="right">13,478 (98.1%)</td><td align="right">95 of 127</td><td>1 case, the same failure</td></tr>
+</tbody>
+</table>
+<p>The two together found one defect, by two paths: a verified module whose record is shorter than the layout its type witness names made the walk behind <code>@hash_builtin</code> (loader mutator, iteration 9341: one byte of <code>record_graph.rmod</code>'s <code>CLASSES</code>) and <code>@equals_builtin</code> (interpreter mutator, iteration 6062: one instruction of <code>equality.rmod</code>'s <code>main</code> replaced) read past the record's slots.
+The read was <code>std::vector::at</code>, so no memory outside the object was touched and the sanitizers had nothing to report, but the <code>std::out_of_range</code> left the machine through the Host ABI's guard as <code>RILL_E_INTERNAL</code> from <code>rill_machine_step</code>, where a hostile value must trap.
+The walk now checks the slot and traps <code>InvalidHandle</code> (INTRINSIC-007(3)); both mutants are in <code>components/caldril-vm/tests/fuzz/regressions</code>, which CTest's <code>fuzz-regressions</code> runs unmutated as seeds, so one that is still a finding fails.
+No crash, no sanitizer report, no hang and no leak was found.
+The opcodes no interpreter mutant executed are the f32 arithmetic and conversions, most i64 bitwise operations and conversions, the reference and i64 indirect loads and stores, <code>BOOL_AND</code>, <code>BOOL_OR</code>, <code>CONST_TOKEN</code>, <code>NEW_OBJ</code>, <code>LD_ELEMENT_ADDR</code> and <code>CALL_NATIVE</code>: no seed's own code uses them, and natives are not registered in a case.
+The f32 and i64 arithmetic, the indirect loads and stores and <code>LD_ELEMENT_ADDR</code> have since been removed (<code>OPCODE-003(1)</code>).</p>
+</section>
+<section id="J85K76N69D" data-kind="section">
+<h2>What was run</h2>
+<p>A case is one mutant through one machine.
+"Corpus seeds" are 188 modules: the 175 corpus programs that pass (<code>Program-*.rmod</code>, each with its runtime library), the RMOD fragment suite's three <code>module-init-*.rmod</code>, the checked-in seeds and their libraries.</p>
+<table>
+<thead>
+<tr><th>Run</th><th>Build</th><th>Seeds</th><th>Seed</th><th align="right">Cases</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>The check-in pass (<code>loader-fuzz</code>)</td><td>Debug; also Release and the sanitizer build</td><td>checked-in</td><td>1</td><td align="right">8,539 (a sweep of 6,539 and iterations 0 to 1,999)</td><td>no finding; digest <code>343838157563c058</code> in Debug, Release and sanitizer Release alike</td></tr>
+<tr><td>First sanitizer run</td><td>sanitizer, Debug</td><td>checked-in</td><td>1</td><td align="right">26,539</td><td>finding 2 at its first case; with it fixed, no finding</td></tr>
+<tr><td>Sanitizer, with assertions</td><td>sanitizer, Debug</td><td>checked-in</td><td>2</td><td align="right">46,539 (a sweep and iterations 0 to 39,999)</td><td>no finding; 23 minutes</td></tr>
+<tr><td>Sanitizer, over the corpus</td><td>sanitizer, Release</td><td>corpus seeds</td><td>20261129</td><td align="right">60,000 (iterations 0 to 59,999, as four ranges side by side)</td><td>no finding; 16 minutes a range</td></tr>
+<tr><td>Volume</td><td>Release</td><td>corpus seeds</td><td>7</td><td align="right">115,286 (a sweep of 15,286 and iterations 0 to 99,999)</td><td>no finding; 10 minutes</td></tr>
+<tr><td>Development runs</td><td>Debug</td><td>compiled corpus programs, then the checked-in seeds</td><td>1</td><td align="right">about 30,000</td><td>findings 1 and 3</td></tr>
+</tbody>
+</table>
+<p>About 290,000 cases in all, 133,000 of them under the sanitizers.
+The long runs took under an hour of wall-clock time together; that is a session, not a campaign (follow-up 5).</p>
+<p>In the sanitizer run over the corpus, 81% of the mutants were refused when read, 9% when linked or verified, and 10% verified: of those, 16% returned, 14% trapped, 6% had no entry to run, and 63% were still running when their 20,000 instructions were spent.
+The traps in verified mutants were the VM's own (<code>NullDeref</code>, <code>TypeMismatch</code>, <code>InvalidArray</code>, <code>InvalidHandle</code>, <code>BudgetExhausted</code>, a thrown <code>Caldril.TypeScript.Runtime.Error</code>) and catalogue codes a mutant's <code>throw</code> names.
+The largest C++ allocation any one mutant caused was 16 MB (loading Std and the runtime library is 6 MB), and the slowest case took 3.6 s, under the sanitizers in a Debug build.</p>
+<p>The volume run reported three findings that were the fuzzer's own mistake: it took a diagnostic that ended in a space for one that gave no reason, and a mutant's module names end with anything ("... imported module app ").
+The judgement now strips only the prefixes the callers add and asks whether anything is left; the three iterations (seed 7: 4,867, 56,110 and 68,785) replay as ordinary refusals.</p>
+</section>
+<section id="5XWE1XFVYN" data-kind="section">
+<h2>Findings and fixes</h2>
+<p>Eleven defects, none of them a memory-safety failure reachable from a module file.
+Each has a regression test, named in the last column; where a fix keeps behaviour and only removes repeated work, the tests that already held the behaviour are its guard, and that is said.</p>
+<table>
+<thead>
+<tr><th>#</th><th>Found by</th><th>Defect</th><th>Fix</th><th>Test</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>fuzzer (seed 1, iteration 42 of the first run: one bit of <code>Prelude.rmod</code>'s <code>EXPORTS</code>), then a scan of the reader for the same pattern</td><td><strong>A refusal with no reason.</strong> Five conditions returned <code>false</code> without setting the error, so the host saw <code>"invalid module: "</code>: a truncated function namespace owner; a truncated class-template vtable slot; an exported method whose generic parameter count differs from its identity's; and two defensive checks (a fingerprint's nullability, a custom section's function index)</td><td>each sets its diagnostic (<code>module_format.cpp</code>, <code>module_image.cpp</code>)</td><td><code>module_format_tests</code>: "a refused module is always told why" (every fixture and three compiled seeds, over 40,000 byte changes and section cuts; it fails without the fixes), "a class template's vtable cut inside an entry's slot is refused with a reason"; and the fuzzer's own judgement</td></tr>
+<tr><td>2</td><td>fuzzer under UBSan (first case of the first sanitizer run)</td><td><strong><code>memcpy</code> from a null pointer</strong> in the Host ABI's <code>copyText</code>, when <code>rill_machine_unresolved_module</code> answers "nothing is unresolved" from an empty view. Zero bytes, so harmless in practice, and undefined behaviour</td><td>an empty text is not copied (<code>caldril_host.cpp</code>)</td><td><code>rill_host_conformance</code> (CTest <code>host-abi-conformance</code>): the verb on a machine with nothing loaded</td></tr>
+<tr><td>3</td><td>fuzzer (verified mutants trapping <code>InvalidOpcode</code> and <code>BadBranch</code>), then the review</td><td><strong>A branch into the middle of an instruction verified.</strong> <code>VM-VER-010</code> checked targets only against the function's size, so a hostile module could hide an instruction in a constant's bytes and branch to it: code the verifier never checked. The interpreter's own checks held (nothing was unsafe under the sanitizers), but every verifier rule, the refusal of retired intrinsics among them, could be stepped round</td><td>branch and resume targets and handler entries must start an instruction (<code>verifier.cpp</code>, <code>VM-VER-010(4)</code>)</td><td><code>vm_verifier_tests</code>: "VM verifier rejects a branch, a resume target or a handler inside an instruction"</td></tr>
+<tr><td>4</td><td>review</td><td><strong>Range checks that could wrap.</strong> <code>offset + 11 &gt; size</code> on a VirtualTemplate patch, and <code>offset + 3 &gt;= size</code> in the patch writers, wrap for an offset near 2^32. From a file the reader's boundary check comes first; an image built in memory reached the read (a segmentation fault before the fix)</td><td>compared as <code>offset &gt; size - width</code> (<code>module_image.cpp</code>)</td><td><code>generics_completeness_tests</code>: "a VirtualTemplate patch whose offset is past the code is refused, at any offset"</td></tr>
+<tr><td>5</td><td>review</td><td><strong>Quadratic: the built-ins a shape needs.</strong> Each shape scanned all of <code>TYPES</code> for <code>object</code>, <code>void</code> and <code>bool</code>. 40,000 one-member shapes, a module under one megabyte, took 10.8 s to read in a Debug build</td><td>the listed built-ins are found once per table (<code>module_format.cpp</code>); 0.14 s</td><td><code>module_format_tests</code>: "a table of many shapes is validated in one pass over TYPES"</td></tr>
+<tr><td>6</td><td>review</td><td><strong>Quadratic: the shape-obligation table.</strong> Both runtime forms were spelled again for every row and compared byte by byte: 57,360 rows over 240 shapes took 5.8 s</td><td>each shape's form is spelled once and ranked; a row compares two integers; 0.15 s</td><td><code>module_format_tests</code>: "a long shape-obligation table spells each shape's runtime form once" (order and duplicates still refused)</td></tr>
+<tr><td>7</td><td>review</td><td><strong>Quadratic: VirtualTemplate patches in the reader</strong>, each found by a search of the body's instructions</td><td>bisection (<code>module_format.cpp</code>)</td><td>behaviour unchanged; held by the generic virtual call tests and every compiled module with one</td></tr>
+<tr><td>8</td><td>review</td><td><strong>Quadratic: generic virtual call sites.</strong> The loader kept each function's list sorted at every patch, and the verifier searched all of it for every call</td><td>appended, ordered once per function, and bisected (<code>module_image.cpp</code>, <code>verifier.cpp</code>)</td><td><code>generics_completeness_tests</code>: "generic virtual call sites are in program-counter order whatever order their patches are listed in"</td></tr>
+<tr><td>9</td><td>review</td><td><strong>Quadratic: inheriting dispatch passes.</strong> Each pass merges the classes whose base is complete and reads every table again; a chain listed leaf first takes a pass per class</td><td>the passes draw on the load's work allowance (<code>module_image.cpp</code>, <code>VM-LOAD-019(3)</code>)</td><td><code>generics_completeness_tests</code>: "a chain of inheriting closed classes listed leaf first draws on the loader's work allowance" (48 load; 3,200 are refused), natively and in WASM</td></tr>
+<tr><td>10</td><td>review</td><td><strong>Quadratic: <code>MODULE_INIT</code> dependencies</strong>, each found by a search of <code>MODULE_REFERENCES</code>, which may list one module many times</td><td>found by ordinal (<code>module_initialization.cpp</code>)</td><td><code>module_initialization_tests</code>: "a module's initialization dependencies are found by ordinal, however many it lists" (120,000)</td></tr>
+<tr><td>11</td><td>review</td><td><strong>Products elsewhere in the load</strong>: a closure's exposed type was found by a search of every module's types; every function type was tried against every closure type; the verifier searched the handlers for each catch handler and each <code>rethrow_handler</code></td><td>the types are indexed by key once; the pairs draw on the work allowance (<code>chargeLoaderWork</code>); the catch handlers are sorted once (<code>module_image.cpp</code>, <code>register_moves.cpp</code>, <code>verifier.cpp</code>)</td><td>behaviour unchanged and held by the closure, function-variance and verifier suites; no test exhausts the allowance through pairs, which needs 4,096 closure types</td></tr>
+</tbody>
+</table>
+<p>The sanitizer build found nothing in the existing suites: the eight CTest suites passed under AddressSanitizer and UndefinedBehaviorSanitizer before any change here, with leak detection on.
+Finding 2 is its only report, and it took the fuzzer to reach it.</p>
+<p>The sanitizer build itself needed one thing: with <code>-O3</code> and the instrumentation, GCC 13 reports <code>-Warray-bounds</code> inside libstdc++ where a vector is assigned from a braced list of one element, a known false positive.
+<code>RILL_VM_SANITIZE</code> keeps it a warning (<code>-Wno-error=array-bounds</code>); it is an error in every other build.</p>
+</section>
+<section id="SGGVCRW38X" data-kind="section">
+<h2>The review of phase 3's loader paths</h2>
+<p><code>git diff a163d960..2db40232</code> over <code>module_format.cpp</code> (686 lines changed), <code>module_image.cpp</code> (1,617), <code>module_initialization.cpp</code>, <code>shape_identity.cpp</code>, <code>register_moves.cpp</code>, <code>interface_call_sites.cpp</code>, <code>closure_call_sites.cpp</code>, <code>error_codes.cpp</code> and <code>verifier.cpp</code> was read for four things.</p>
+<p><strong>Bounds on counts and indices.</strong>
+They hold.
+Every count the new readers take is checked against the bytes that remain before storage is sized (<code>readRmodContractCount</code>, and the shape reader's own checks against 11 bytes a member and 5 a parameter); every index is checked before it is used, in the reader or, where it names something a later section defines, once that section is read (<code>MODULE_INIT</code>'s initializer, <code>ERROR_CODES</code>' import ordinals, handler codes).
+<code>validateRmodTypes</code> checks every component index before the per-kind checks that follow them.
+Nothing was found here, and the sanitizers agree.</p>
+<p><strong>Recursion.</strong>
+It is bounded where it exists: type references in contracts (<code>kMaximumRmodContractTypeDepth</code>), type facts and fingerprints (512).
+Shapes do not nest in <code>TYPES</code>: a shape names its members' types by index, the graph is checked acyclic with a queue, and a recursive shape is a back-reference by depth (at most 65,535, compared as a number).</p>
+<p><strong>Size arithmetic.</strong>
+Two range checks added an operand width to a 32-bit offset before comparing (finding 4), and the patch writers <code>writeU16</code> and <code>writeU32</code> did the same.
+All compare without adding now.</p>
+<p><strong>Work.</strong>
+This is where phase 3's additions were weak: several checks searched a whole table for each of its entries (findings 5 to 11).
+The loader has a work allowance for the type universe's identity keys (16,777,216 units, "vm.load: loader work budget exhausted"), but the reader has none, and a module's size is not bounded by Caldril (the host copies the bytes it is given).
+The checks found are fixed by doing the work once, or charged to the allowance where the work is inherently a product.
+What was seen and left:</p>
+<ul>
+<li><code>fieldTypeOf</code> in <code>register_moves.cpp</code> searches a class's field table for every field access of every body.
+A class has at most 65,535 fields, so the cost is bounded by that times the code's size, not by a square, but it is a large factor for a hostile module.</li>
+<li>The reader's custom-section, token and dispatch readers predate phase 3 and were not read line by line; the fuzzer's <code>section-*</code> mutations cover them, the review did not.</li>
+<li>There is no bound on a module's size.
+A host that loads a third party's module should cap it; Caldril could offer the cap (a <code>rill_machine_options</code> field), which is a Host ABI decision.</li>
+</ul>
+<p><strong>The order of checks.</strong>
+One real gap, in the verifier: finding 3.</p>
+</section>
+<section id="DEVTYV05R7" data-kind="section">
+<h2>Rules tightened</h2>
+<ul>
+<li><code>VM-LOAD-019</code> (new, <code>spec/50-virtual-machine/04-loading-and-linking.html</code>): a module is untrusted until verified; every refusal says why; a load's work is bounded by its input, with the work allowance paying for what can grow faster; offsets are compared without arithmetic that can wrap.
+One behaviour is new: the passes that merge inheriting dispatch tables, and the pairs of function types and closures, draw on the allowance, so a chain of thousands of inheriting classes listed leaf first is refused ("vm.load: loader work budget exhausted") where it used to load slowly.
+The largest corpus program with Std and the runtime library uses 128,979 of the 16,777,216 units, and has 22 function types and 16 closure types.</li>
+<li><code>VM-VER-010(4)</code> (new clause, <code>06-bytecode-verification.html</code>): a branch target, a resume target and a handler entry must be the first byte of an instruction.
+The messages are "branch target is inside an instruction", "resume target is inside an instruction" and "handler pc is inside an instruction".</li>
+</ul>
+<p>No trap code, error code, opcode, section kind or intrinsic was added.
+No well-formed module's behaviour changes: every suite and the native = WASM comparison are unchanged (below).</p>
+</section>
+<section id="GEM445GHQE" data-kind="section">
+<h2>Verification</h2>
+<p>On the final tree, from <code>ts-phase3</code> at 2db40232:</p>
+<table>
+<thead>
+<tr><th>Suite</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rl run vm.build</code> (every target, <code>caldril-trace</code> included), <code>rl run vm.test</code></td><td>9 of 9 CTest suites (the eight, and <code>loader-fuzz</code>): 514 native test cases, 184 portable</td></tr>
+<tr><td><code>rl run vm.test --preset linux-gcc-asan</code></td><td>9 of 9 under AddressSanitizer and UndefinedBehaviorSanitizer, leak detection on</td></tr>
+<tr><td><code>rl run wasm.build --test</code></td><td>184 of 184 portable test cases under WebAssembly (180 before, four added)</td></tr>
+<tr><td>Caldril.TypeScript.Frontend.Tests</td><td>1,823 of 1,823; the corpus is unchanged at 175 of 180</td></tr>
+<tr><td>Caldril.Compiler.Tests, RMOD fragments, Index</td><td>2,334 of 2,334; 362 of 362; 58 of 58</td></tr>
+<tr><td>native = WASM over the kept modules</td><td>951 of 951 identical</td></tr>
+<tr><td><code>rl run hosting.test</code>, <code>examples.test</code>, <code>wasm.test</code></td><td>14 of 14; 20 of 20; 43 of 43</td></tr>
+<tr><td><code>rl run docs.check</code>, <code>conformance.check</code>, <code>ids.check</code>, <code>rl validate</code></td><td>pass; 0 errors and 0 warnings</td></tr>
+</tbody>
+</table>
+<p>The fuzz tool is portable C++20 and is built by every preset, but it was compiled here only by GCC 13: the Windows build has not seen it.</p>
+</section>
+<section id="8K7BZHA8BR" data-kind="section">
+<h2>Follow-ups</h2>
+<ol>
+<li><strong>The C# verifier does not yet mirror <code>VM-VER-010(4)</code>.</strong>
+<code>ModuleVerifier.cs</code> (the compiler's own check of what it emits) accepts a branch into an instruction; the VM now refuses it.
+No compiler emits one, so nothing diverges today, but the two verifiers should agree.</li>
+<li><strong>A differential check between the two verifiers</strong> (the review's recommendation) is not built: any module one accepts and the other refuses is a finding, and the fuzzer's mutants are the input for it.</li>
+<li><strong>A module size cap</strong> in the Host ABI, and work accounting in the reader, would bound what the review could only spot-check.</li>
+<li><strong>The Caldril frontend embeds absolute source paths</strong> in a module's debug names (<code>bin/std/Std.rmod</code> holds nine paths of the checkout).
+Std's content digest therefore differs between checkouts, and modules compiled in one are refused against another's Std.
+The TypeScript frontend embeds relative names.
+Found while assembling seeds; not a loader defect.</li>
+<li><strong>A long-running campaign.</strong>
+Done (2026-12-02): <code>rl run vm.fuzz-campaign</code>, nightly under <code>linux-gcc-asan</code> with the date as the seed, with the interpreter-directed mutator beside this one (the section above).</li>
+</ol>
+</section>
+</article>

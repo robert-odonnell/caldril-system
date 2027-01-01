@@ -1,0 +1,235 @@
+namespace Std;
+
+// Rights carried by a capability or grant. Attenuation and delegation only
+// clear bits. Mailboxes use send, receive, delegate, and close; receive and
+// close never leave the owning isolate. World-service grants use delegate
+// with invoke (clock, args, spawn) or read and write (console, file system).
+// spec: VM-PORT-001, CONTRACT-DELEGATE-001, VM-CAP-003
+export class Rights {
+  static fn send() -> i32 { return 1; }
+  static fn receive() -> i32 { return 2; }
+  static fn delegate() -> i32 { return 4; }
+  static fn close() -> i32 { return 8; }
+  static fn invoke() -> i32 { return 16; }
+  static fn read() -> i32 { return 32; }
+  static fn write() -> i32 { return 64; }
+}
+
+// A received message: its payload and the capabilities delegated with it.
+export class Message {
+  mut bytes: array<u8>;
+  mut caps: array<Cap<Mailbox>>;
+}
+
+// Capability-addressed mailboxes between isolates. A mailbox is named by a
+// Cap<Mailbox>, never by an integer, so it can only be reached by an isolate
+// that was handed the capability.
+// spec: VM-PORT-001, VM-PORT-004, VM-PORT-005, VM-PORT-006
+export class Port {
+  static fn create(capacity: i32) -> Cap<Mailbox> {
+    return @mailbox_create(capacity);
+  }
+
+  static fn send(mailbox: Cap<Mailbox>, bytes: array<u8>) -> bool {
+    return @mailbox_send(mailbox, bytes);
+  }
+
+  static fn receive(mailbox: Cap<Mailbox>) -> array<u8> {
+    return @mailbox_receive(mailbox);
+  }
+
+  static fn tryReceive(mailbox: Cap<Mailbox>) -> array<u8>? {
+    return @mailbox_try_receive(mailbox);
+  }
+
+  static fn close(mailbox: Cap<Mailbox>) -> void {
+    @mailbox_close(mailbox);
+  }
+
+  static fn attenuate(mailbox: Cap<Mailbox>, rights: i32) -> Cap<Mailbox> {
+    return @mailbox_attenuate(mailbox, rights);
+  }
+
+  // Sends bytes together with mailbox capabilities. The capabilities travel
+  // beside the payload, never inside it, and arrive without receive or close.
+  static fn sendWith(
+    mailbox: Cap<Mailbox>,
+    bytes: array<u8>,
+    caps: array<Cap<Mailbox>>
+  ) -> bool {
+    return @mailbox_send_with(mailbox, bytes, caps);
+  }
+
+  // Receives a message and the capabilities delegated with it.
+  static fn receiveMessage(mailbox: Cap<Mailbox>) -> Message {
+    let message = new Message();
+    message.bytes = @mailbox_receive(mailbox);
+    message.caps = @mailbox_take_caps<Cap<Mailbox> >();
+    return message;
+  }
+
+  // A binding that can send and be passed on, but not receive or close.
+  static fn sender(mailbox: Cap<Mailbox>) -> Cap<Mailbox> {
+    return @mailbox_attenuate(mailbox, Rights.send() | Rights.delegate());
+  }
+
+  // ---- Capture study prototype (Port tooling) ----------------------------
+  // A request/response pair over mailboxes, in the conventions of a world
+  // service request (CONTRACT-SERVICE-002): the result is ok with the response
+  // bytes, or an error carrying a positive service error or a negative VM
+  // outcome (ServiceWire). Nothing here knows what the service is.
+  //
+  // Request message:  [op: i32][request id: i32][request bytes...], sent with
+  //                   one capability beside it: a sender for the caller's reply
+  //                   mailbox (Port.sendWith).
+  // Response message: [request id: i32][outcome: i32][response bytes...], where
+  //                   outcome 0 is success.
+
+  // The i32 framing of a request, as ServiceWire lays it out (little-endian).
+  // Kept here so that this file stands alone.
+  static fn putI32(bytes: array<u8>, offset: i32, value: i32) -> void {
+    bytes[offset] = value as u8;
+    bytes[offset + 1] = (value >> 8) as u8;
+    bytes[offset + 2] = (value >> 16) as u8;
+    bytes[offset + 3] = (value >> 24) as u8;
+  }
+  static fn i32At(bytes: array<u8>, offset: i32) -> i32 {
+    return (bytes[offset] as i32) | ((bytes[offset + 1] as i32) << 8) |
+      ((bytes[offset + 2] as i32) << 16) | ((bytes[offset + 3] as i32) << 24);
+  }
+  static fn copyBytes(bytes: array<u8>, offset: i32, source: array<u8>) -> void {
+    let mut i: i32 = 0;
+    while (i < source.length()) {
+      bytes[offset + i] = source[i];
+      i = i + 1;
+    }
+  }
+
+  // A received message without parking; null when none is queued.
+  static fn tryReceiveMessage(mailbox: Cap<Mailbox>) -> Message? {
+    let bytes = @mailbox_try_receive(mailbox);
+    if (bytes == null) {
+      return null;
+    }
+    let message = new Message();
+    message.bytes = bytes!;
+    message.caps = @mailbox_take_caps<Cap<Mailbox> >();
+    return message;
+  }
+
+  // Messages queued on a mailbox of this isolate and not yet taken by its
+  // owner; -1 when another isolate owns it.
+  static fn pending(mailbox: Cap<Mailbox>) -> i32 {
+    return @mailbox_pending(mailbox);
+  }
+
+  // The calling task's reply mailbox, created by its first request.
+  static fn replyMailbox() -> Cap<Mailbox> {
+    let state = Fib.state();
+    if (state.replyBox.length() == 0) {
+      let box = Port.create(1);
+      state.replyBox = state.replyBox.push(box);
+      state.replySender = state.replySender.push(Port.sender(box));
+    }
+    return state.replyBox[0];
+  }
+
+  // Sends one request to a mailbox served by Port.serve and waits for its
+  // answer. The wait is a rendezvous by polling: the task looks in its reply
+  // mailbox and yields, so the service's task gets its turn; it never parks,
+  // which lets it notice that the service has gone and keep serving its own
+  // mailbox meanwhile (FiberState.waiting).
+  //   busy (-2):        the service's mailbox is closed, full, or its owner
+  //                     has exited; the request never started.
+  //   deadlineExceeded (-5): no answer after `deadline` turns of the scheduler
+  //                     (0 waits indefinitely). The VM timer needs a clock
+  //                     grant, so this prototype counts turns, not
+  //                     milliseconds.
+  //   any outcome the task's waiting hook returns (cancelled when the
+  //   binding owner has stopped).
+  static fn request(service: Cap<Mailbox>, op: i32, request: array<u8>, deadline: i32) -> result {
+    let reply = Port.replyMailbox();
+    let state = Fib.state();
+    state.requests = state.requests + 1;
+    let id = state.requests;
+    let frame = new array<u8>(8 + request.length());
+    Port.putI32(frame, 0, op);
+    Port.putI32(frame, 4, id);
+    Port.copyBytes(frame, 8, request);
+    if (!@mailbox_send_with(service, frame, state.replySender)) {
+      return @fail(-2);
+    }
+    let mut turns: i32 = 0;
+    while (true) {
+      let answer = @mailbox_try_receive(reply);
+      if (answer == null) {
+        turns = turns + 1;
+        if (deadline > 0 && turns > deadline) {
+          return @fail(-5);
+        }
+        if (state.waiting.length() != 0) {
+          let hook = state.waiting[0];
+          let stop = hook(turns);
+          if (stop != 0) {
+            return @fail(stop);
+          }
+        }
+        @fiber_yield();
+        continue;
+      }
+      let bytes = answer!;
+      // An answer to an earlier request that was given up on is dropped.
+      if (bytes.length() < 8 || Port.i32At(bytes, 0) != id) {
+        continue;
+      }
+      let outcome = Port.i32At(bytes, 4);
+      if (outcome != 0) {
+        return @fail(outcome);
+      }
+      return @ok<array<u8> >(bytes.slice(8, bytes.length() - 8));
+    }
+    return @fail(-4);
+  }
+
+  // Answers one received request: runs the handler on (op, request bytes) and
+  // sends its result to the reply capability that came with the message.
+  static fn answer(message: Message, handler: fn(i32, array<u8>) -> result) -> void {
+    let bytes = message.bytes;
+    if (bytes.length() < 8 || message.caps.length() == 0) {
+      return;
+    }
+    let outcome = handler(Port.i32At(bytes, 0), bytes.slice(8, bytes.length() - 8));
+    let mut body = new array<u8>(0);
+    let mut code: i32 = 0;
+    if (@result_ok(outcome)) {
+      body = @result_get<array<u8> >(outcome);
+    } else {
+      code = @result_error(outcome);
+    }
+    let response = new array<u8>(8 + body.length());
+    Port.putI32(response, 0, Port.i32At(bytes, 4));
+    Port.putI32(response, 4, code);
+    Port.copyBytes(response, 8, body);
+    // False when the requester has gone; there is nobody left to tell.
+    @mailbox_send(message.caps[0], response);
+  }
+
+  // Answers every request queued on the mailbox and returns how many.
+  static fn serve(mailbox: Cap<Mailbox>, handler: fn(i32, array<u8>) -> result) -> i32 {
+    let mut served: i32 = 0;
+    while (true) {
+      let message = Port.tryReceiveMessage(mailbox);
+      if (message == null) {
+        break;
+      }
+      Port.answer(message!, handler);
+      served = served + 1;
+    }
+    return served;
+  }
+
+  // Parks until one request arrives, then answers it.
+  static fn serveNext(mailbox: Cap<Mailbox>, handler: fn(i32, array<u8>) -> result) -> void {
+    Port.answer(Port.receiveMessage(mailbox), handler);
+  }
+}

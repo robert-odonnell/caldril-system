@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Conformance test results</title>
+<article id="1QR3DHW0QV" data-kind="log">
+<h1>Conformance test results</h1>
+<p>The original coverage run retained 31 failing cases.
+The follow-up fixes the implementation defects and corrects three conflicting test expectations as described below.
+All enabled suites now pass; no tests are skipped or disabled.</p>
+<section id="RHM3QA2HGH" data-kind="section">
+<h2>Verification</h2>
+<p>The Windows gate builds the native runtime and .NET projects, verifies the generated parser, and runs every suite.</p>
+<table>
+<thead>
+<tr><th>Suite</th><th align="right">Passed</th><th align="right">Failed</th></tr>
+</thead>
+<tbody>
+<tr><td>Native runtime</td><td align="right">394</td><td align="right">0</td></tr>
+<tr><td>RDPG Core</td><td align="right">143</td><td align="right">0</td></tr>
+<tr><td>RDPG Index</td><td align="right">40</td><td align="right">0</td></tr>
+<tr><td>RDPG CLI</td><td align="right">19</td><td align="right">0</td></tr>
+<tr><td>Compiler</td><td align="right">1332</td><td align="right">0</td></tr>
+<tr><td>RMOD fragments</td><td align="right">202</td><td align="right">0</td></tr>
+<tr><td>Caldril Index</td><td align="right">58</td><td align="right">0</td></tr>
+<tr><td>.NET hosting</td><td align="right">6</td><td align="right">0</td></tr>
+</tbody>
+</table>
+<p>The other four CTest entries (runtime smoke, host services, host ABI, and runner usage) also pass.</p>
+<ul>
+<li><code>eng/test-windows.ps1</code>: passed with its ordinary fail-fast behavior.
+Final log: <code>.scratch/conformance-results/fixes-final.log</code>.</li>
+<li><code>eng/generate-conformance.ps1</code>: regenerated the conformance tables and ledger.</li>
+<li><code>eng/generate-conformance.ps1 -Check</code>: passed; tables are current.</li>
+<li><code>eng/check-docs.ps1</code>: passed for all 85 chapters in the current worktree.</li>
+<li>Whitespace validation passed with CRLF handling.</li>
+</ul>
+</section>
+<section id="0PGHYW0BYM" data-kind="section">
+<h2>Implementation fixes</h2>
+<ul>
+<li>Parser recovery resumes at the next grammar block, and undefined lexer token kinds map to parser errors.</li>
+<li>Type checking preserves classified storage, initializes intrinsic types with their final representation, records representations for substituted expression types, rejects null as a token, and coerces inherited direct-call receivers to their declaring type.</li>
+<li>MIR lowering preserves nested-array element metadata and supplies the exact-type/packed-value payload required for explicit promotion.</li>
+<li>Map and set iterators reject negative entry positions before indexing their backing arrays.</li>
+<li>Native loading detects conflicting empty dispatch contributions in either load order, hashes capability fields consistently with the compiler, and verifies local token indices against parsed token definitions while deferring imported token verification until linking.</li>
+<li>Native execution validates generic reference operands, dispatches monotonic clock reads inline, ends pending service calls when a session is destroyed, and avoids reentering a shared finally handler through duplicate protected ranges.</li>
+<li>Debugger previews contain real string bytes and omission counts; clipboard evaluation expands aggregate contents with cycle detection; value-reference identifiers are not reused across stops.</li>
+<li>The fragment runner uses the specified ten-second default timeout.</li>
+</ul>
+</section>
+<section id="1JKGZG6G3Y" data-kind="section">
+<h2>Conflicting expectations corrected</h2>
+<p>The explicit existing rules remain authoritative:</p>
+<ul>
+<li><code>CMP-MIR-VERIFY-007(3)</code> forbids returning from a finally/defer handler.
+The two source-level cleanup-return cases now assert rejection before MIR lowering.
+The divergent-throw execution cases remain enabled.
+<code>CMP-MIR-LOWER-005(3)</code> now describes throwing cleanup bodies without contradicting the verifier rule.</li>
+<li><code>VM-STORE-009(1)</code> requires promotion to reuse root-owned objects.
+The identity-map test now allocates in a child store, verifies that promotion copied the key, leaves that store, then rehashes and queries the promoted map from the root store.
+<code>STD-COLL-011(2)</code> now qualifies its copying claim accordingly.</li>
+</ul>
+</section>
+<section id="WPZF22ABF9" data-kind="section">
+<h2>Coverage audit</h2>
+<p><code>eng/generate-conformance.ps1</code> reports 630 of 639 rules cited and 1729 of 1808 clauses explicitly cited.
+These are linkage counts, not a claim of complete conformance.
+Sixteen existing multi-clause rule citations remain unattributed to individual clauses.</p>
+<p>All 59 generated rows marked <code>no test cites</code> have explanations in the <a href="conformance-review.html">review index</a> and its specialist logs.
+They include editorial ownership, historical release evidence, unadopted proposals, and inaccessible instrumentation or failure-injection boundaries.
+They remain unverified; passing the enabled suites does not close those coverage gaps.</p>
+</section>
+<section id="83Q24GKT8A" data-kind="section">
+<h2>C0 work-based counts, 2026-12-02</h2>
+<p>The native VM passed all 11 CTest targets.
+The focused .NET tests passed 14 of 14. The metering browser suite and the seven-deferred-isolate proof executed against the Emscripten 3.1.56 runtime.
+Before-and-after units, failure prefixes and exhausted boundaries are recorded with the fixtures.
+The merge-time conformance generator needs to refresh the links for renamed tests and the continuation clause.
+<a href="c0-metering-witnesses.html">C0 witnesses</a></p>
+</section>
+</article>

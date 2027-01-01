@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Source, projects, and diagnostics</title>
+<article id="CMP-SOURCE" data-kind="specification">
+<h1>Source, projects, and diagnostics</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Source, projects, and diagnostics</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.4</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter defines the compiler's front door: how a top-level input becomes an identified set of source documents, and how every phase reports problems through one diagnostic model.
+It owns the source-identity scheme, source text and spans, the loading of a single <code>.ts</code> file or <code>.rproj</code> project manifest, reference resolution, and the diagnostic collection, budgeting, and publication contract.</p>
+<p>The input is one top-level path plus optional request references; the output is either a usable source set — documents carrying dense one-based identities, ready for the pipeline — or a published result whose combined diagnostic snapshot explains why no artifact was produced.
+The rules specify the target contract; the conformance table records the supplied evidence.</p>
+<section id="CZJ2FKWQ64" data-kind="section">
+<h2>Model</h2>
+<p>The front end turns one input into a source set and a diagnostic snapshot.
+Path and extension are normalized first; a <code>.rproj</code> manifest additionally supplies the source list and references.
+Successfully read files become source documents with dense identities assigned in load order, while every failure along the way is a diagnostic in the accumulating snapshot.
+Load failures short-circuit the compilation before any dependency load or output write.</p>
+<pre><code data-lang="mermaid">flowchart TD
+  A["Top-level input: .ts or .rproj"] --&gt; B{"Normalize path and extension"}
+  B -- "invalid / missing / unreadable" --&gt; D["Load diagnostic"]
+  B -- "ok" --&gt; C["Read text via file system"]
+  C --&gt; E["Source documents&lt;br/&gt;dense one-based ids in load order"]
+  C --&gt; F["Normalized reference list&lt;br/&gt;de-duplicated"]
+  D --&gt; G["Diagnostic bag(s)"]
+  E --&gt; H["Compilation"]
+  F --&gt; H
+  G --&gt; I["Combined snapshot"]
+  H --&gt; I
+  I --&gt; J["One result: artifact? + snapshot"]</code></pre>
+</section>
+<section id="R8K9KM89RC" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-SOURCE-001" data-kind="rule">
+<h3>CMP-SOURCE-001 — Source identity</h3>
+<ol>
+<li id="CMP-SOURCE-001(1)" data-kind="clause">
+<p>Every source in a compilation carries a dense, one-based identity assigned in the order sources are added.</p>
+</li>
+<li id="CMP-SOURCE-001(2)" data-kind="clause">
+<p>Identity zero is the reserved absent value and is never a valid source.</p>
+</li>
+<li id="CMP-SOURCE-001(3)" data-kind="clause">
+<p>Reference: Identities are stable only within a single compilation and only by insertion order.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-002" data-kind="rule">
+<h3>CMP-SOURCE-002 — Source text, spans, and offsets</h3>
+<ol>
+<li id="CMP-SOURCE-002(1)" data-kind="clause">
+<p>A source retains its full text alongside precomputed line starts, so any character offset maps to a one-based line and column.</p>
+</li>
+<li id="CMP-SOURCE-002(2)" data-kind="clause">
+<p>A source span names a location as a source identity plus a half-open range of UTF-16 code units within that source; a span with no valid source carries no location, and spans from different sources cannot be joined.</p>
+</li>
+<li id="CMP-SOURCE-002(3)" data-kind="clause">
+<p>Converting a UTF-16 offset to a UTF-8 byte offset is an explicit, separate operation over one source's text.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-003" data-kind="rule">
+<h3>CMP-SOURCE-003 — Source set from a single input</h3>
+<ol>
+<li id="CMP-SOURCE-003(1)" data-kind="clause">
+<p>A compilation takes one source file or a <code>.rproj</code> manifest.
+A single source is a <code>.ts</code> file.
+A project lists only TypeScript sources.</p>
+</li>
+<li id="CMP-SOURCE-003(2)" data-kind="clause">
+<p>Each source read successfully becomes exactly one source document carrying the identity assigned in load order.</p>
+</li>
+<li id="CMP-SOURCE-003(3)" data-kind="clause">
+<p>A source whose path is empty, whose extension is not <code>.ts</code>, that is not found, or that cannot be read is reported with a load diagnostic and contributes no document, and a source set that carries any load error is not usable for compilation.</p>
+</li>
+<li id="CMP-SOURCE-003(4)" data-kind="clause">A single <code>.ts</code> source whose import declarations, export declarations or import types name other sources by relative specifier is the program file of an implicit project: caldril-compile reads the import declarations, export declarations and import types of each source it takes, adds the first existing file that each relative specifier names, in the order the project binder resolves it (profile section 8.1), and repeats until no new file is named.
+The project's root is the <code>--source-root</code> directory, or else the program file's own directory; stored source names are relative to it, a specifier that leaves it names no file, and a source outside it, including through a link, is refused, as are two names for one physical file.
+Nothing else is read, so a comment, a string or a dynamic <code>import()</code> never names a file, and the discovery is charged to the compilation's allocation budget.
+A specifier that names no existing file is refused by the project binder, which lists the files found.
+A single source with no relative import is compiled alone.</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-004" data-kind="rule">
+<h3>CMP-SOURCE-004 — Project manifest structure and validation</h3>
+<ol>
+<li id="CMP-SOURCE-004(1)" data-kind="clause">
+<p>A project manifest is a line-based document that declares exactly one module name, one non-empty ordered list of source files, an optional ordered list of references, an optional <code>language:</code> whose only value is <code>typescript</code>, which is also what a manifest without it means, and an optional <code>main:</code> that names the program file, one of the listed files spelled as <code>files:</code> spells it; blank lines and <code>#</code> comments are ignored.
+A project without <code>main:</code> is a library.
+The manifest is the whole description of a project: imports resolve only against what it lists, never by searching a directory, an index file or a package registry.
+The program file is named because every other file's top-level code is module initialization, which runs again in every isolate.</p>
+</li>
+<li id="CMP-SOURCE-004(2)" data-kind="clause">
+<p>A duplicated key or section, an unknown top-level key, a malformed line, an indented path outside any section, an empty <code>module</code> or <code>main</code> value, a <code>language</code> value other than <code>typescript</code>, a <code>main</code> key that names no listed file, or a listed file that is not a <code>.ts</code> source (a <code>.d.ts</code> declaration file included) is rejected with a diagnostic that names the offending line; a missing <code>module</code>, a missing <code>files:</code> section, or an empty file list is rejected with a whole-manifest diagnostic that carries no line.
+The refusal of <code>language: caldril</code> names the Caldril language's own repository.</p>
+</li>
+<li id="CMP-SOURCE-004(3)" data-kind="clause">
+<p>No partial manifest is produced, and structural validation completes before any path is resolved.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-005" data-kind="rule">
+<h3>CMP-SOURCE-005 — Reference resolution</h3>
+<ol>
+<li id="CMP-SOURCE-005(1)" data-kind="clause">
+<p>Manifest references and request references are combined into one list.</p>
+</li>
+<li id="CMP-SOURCE-005(2)" data-kind="clause">
+<p>A manifest-declared reference path resolves against the manifest's own directory unless already absolute; request references are normalized to absolute paths.</p>
+</li>
+<li id="CMP-SOURCE-005(3)" data-kind="clause">No library is an implicit reference except the TypeScript runtime library (clause 7).</li>
+<li id="CMP-SOURCE-005(4)" data-kind="clause">
+<p>References are de-duplicated by normalized absolute path, and an empty or unresolvable reference path is reported as a distinct load diagnostic.</p>
+</li>
+<li id="CMP-SOURCE-005(5)" data-kind="clause">
+<p>A project or single source references TypeScript libraries only (clause 6); a reference to any other module, a TypeScript program included, is refused with a diagnostic that names it.
+A library records its dependency names and object digests.
+A program links those objects into its own image.
+The VM needs no additional TypeScript library files.
+Repeatable <code>-r</code> / <code>--reference</code> options add to the manifest's references.
+A single source can import these modules by identity.
+Relative source imports require a manifest, or caldril-compile's discovery of the sources they name from a single source (CMP-SOURCE-003(4)).</p>
+</li>
+<li id="CMP-SOURCE-005(6)" data-kind="clause">
+<p>A TypeScript library supplies declaration scopes in a checked <code>.rhil</code> object.
+A bare specifier <code>M/&lt;file&gt;</code> names one of its files.
+Look for <code>&lt;file&gt;.ts</code> and then <code>&lt;file&gt;/index.ts</code>.
+Check the project against those declarations.
+The name <code>M</code> alone names no file.
+<code>M</code> is the longest referenced module identity that begins the specifier; in a library's declarations, the longest among the library and the modules it references.
+The reference is refused when it references the project being compiled, when a module it pins by digest differs from the module of that identity the project links, or when its declarations name a module the project does not reference.
+A library publishes declarations and HIL definitions for use by other projects.
+The linker resolves value imports to the defining bindings and schedules initialization in dependency order.</p>
+</li>
+<li id="CMP-SOURCE-005(7)" data-kind="clause">
+<p>The toolchain's TypeScript runtime library, the module <code>Caldril.TypeScript.Runtime</code> kept as <code>std/Caldril.TypeScript.Runtime.rhil</code> in the toolchain, is an implicit reference that no manifest lists.
+A program imports five of its files as the built-in modules <code>caldril:args</code>, <code>caldril:clock</code>, <code>caldril:console</code>, <code>caldril:fs</code> and <code>caldril:utf8</code>, which give it its arguments, the host's clock, console input and output, files, and text as UTF-8 bytes.
+Nothing else can take such a name: a specifier that begins with <code>caldril:</code> and names none of the five is refused, and so is every other specifier with a colon.
+The library's file name, as in <code>Caldril.TypeScript.Runtime/fs.ts</code>, still names the same module as <code>caldril:fs</code> until the programs that use it have changed; one that names any other file of the library is refused.
+The linker includes the runtime files the program reaches and records their origin in the program image.
+Its own project is compiled without it.
+A program that needs one of these exports while none is linked is refused.
+The runtime library references no other module, and one that does is refused.
+A TypeScript library that pins another runtime library than the one linked is refused as clause 6 refuses a stale set.
+A linked program uses one runtime object.
+All its libraries share the same runtime types within that program.</p>
+</li>
+<li id="CMP-SOURCE-005(8)" data-kind="clause">
+<p>Between the files of a TypeScript project, a named type-only re-export retains the target type and adds no value initialization edge.
+A named value re-export, including an alias or a chain of aliases, exposes the declaring file’s live binding.
+An explicit re-export preserves the identity of the defining type across the link.
+Only an explicit re-export forwards a type, so configuring a resolver never changes a module’s public API.</p>
+</li>
+<li id="CMP-SOURCE-005(9)" data-kind="clause">A library reference resolves to a <code>.rhil</code> object (CMP-HIL-007(7)).
+For an older reference ending in <code>.rmod</code>, change the extension to <code>.rhil</code>.
+Never read executable bytes as a library.
+Require the complete dependency graph.
+Refuse a missing object, a cycle, conflicting objects with the same name, a runtime mismatch or a dependency whose digest differs from its pin.
+Repeated paths to the same object contribute one library.</li>
+</ol>
+<p><strong>Why.</strong>
+Pinning only the providers a module names avoids rebuilding it when an unused input changes.</p>
+</section>
+<section id="CMP-SOURCE-006" data-kind="rule">
+<h3>CMP-SOURCE-006 — Diagnostic model</h3>
+<ol>
+<li id="CMP-SOURCE-006(1)" data-kind="clause">
+<p>A diagnostic has an integer code, a severity of note, warning, or error ordered note &lt; warning &lt; error, an optional source span, a human-readable message, an ordered list of notes, and an ordered list of fixes; a note is itself a span-and-message pair.</p>
+</li>
+<li id="CMP-SOURCE-006(2)" data-kind="clause">
+<p>Diagnostic codes are partitioned into fixed ranges by the compilation phase that raises them, and error is the only severity that affects whether compilation succeeds.</p>
+</li>
+<li id="CMP-SOURCE-006(3)" data-kind="clause">A fix has a display description and one or more non-overlapping source edits applied together.
+Each edit replaces one span with text.
+Different fixes are alternatives.
+A TypeScript fix has a name and says whether it preserves meaning.
+Compilation applies no fix.
+<code>caldril-compile fix</code> applies the selected fix when asked (CMP-DRIVER-009).
+Advice without a computable edit can appear in the message or a note.</li>
+<li id="CMP-SOURCE-006(4)" data-kind="clause">A refusal carries one kind.
+Use <code>OutOfProfile</code> for a profile exclusion, <code>NotBuiltYet</code> for an implementation still missing and <code>Limit</code> for a stated limit exceeded.
+Other diagnostics carry no refusal kind.
+Only the TypeScript parser and checker assign TypeScript codes.
+Profile refusals and level exclusions precede executable lowering.
+An unsupported representation can also be found during lowering and is reported as not built yet, at the source use when known (CMP-HIL-006).
+An unexpected failure after acceptance is an internal error.
+No image is published on error.</li>
+<li id="CMP-SOURCE-006(5)" data-kind="clause">TypeScript diagnostics are reported in source file input order, then by increasing start position within each file.
+Diagnostics at the same position retain their emission order.
+Diagnostics without a source follow the located diagnostics.</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-007" data-kind="rule">
+<h3>CMP-SOURCE-007 — Error budget</h3>
+<ol>
+<li id="CMP-SOURCE-007(1)" data-kind="clause">
+<p>Diagnostics are collected into a bag with a positive error budget.</p>
+</li>
+<li id="CMP-SOURCE-007(2)" data-kind="clause">
+<p>Only error-severity diagnostics consume the budget; warnings and notes never do.</p>
+</li>
+<li id="CMP-SOURCE-007(3)" data-kind="clause">
+<p>When the budget is reached the bag records exactly one synthetic 'too many errors' error, marks itself truncated, and suppresses all further errors while still recording warnings and notes.</p>
+</li>
+<li id="CMP-SOURCE-007(4)" data-kind="clause">
+<p>The budget is per collection bag, not a single global count for the whole compilation.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-008" data-kind="rule">
+<h3>CMP-SOURCE-008 — Snapshot combination and publication</h3>
+<ol>
+<li id="CMP-SOURCE-008(1)" data-kind="clause">
+<p>Freezing a bag yields an immutable snapshot that preserves report order and carries the error count and truncation flag; combining snapshots concatenates their items in order, sums the error counts, and propagates truncation.</p>
+</li>
+<li id="CMP-SOURCE-008(2)" data-kind="clause">
+<p>A compilation publishes exactly one result pairing the combined snapshot with an optional artifact, and it succeeds only when an artifact was produced and the snapshot holds no error.</p>
+</li>
+<li id="CMP-SOURCE-008(3)" data-kind="clause">
+<p>Load and input diagnostics halt the compilation before any dependency is loaded and before any output is written, and a failed output write appends its own diagnostic to the already-combined snapshot.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-SOURCE-009" data-kind="rule">
+<h3>CMP-SOURCE-009 — Published diagnostic text</h3>
+<ol>
+<li id="CMP-SOURCE-009(1)" data-kind="clause">
+<p>Published diagnostic text renders, on one line, the lowercased severity, a fixed four-digit <code>CALDRIL####</code> code, an optional <code>source@start+length</code> location, and the message; each note renders as an indented follow-on line with its own optional location, and each fix, after the notes, as an indented line <code>fix: &lt;description&gt;</code>.</p>
+<p>One mistake is one diagnostic.
+Where TypeScript reports it, TypeScript's error stands and the profile's remedy is a note of it.</p>
+</li>
+<li id="CMP-SOURCE-009(2)" data-kind="clause">
+<p>A span with no valid source omits the location entirely.</p>
+</li>
+<li id="CMP-SOURCE-009(3)" data-kind="clause">
+<p>The source renders as its resolved path when a resolver supplies one, and otherwise as the stable placeholder <code>source#&lt;id&gt;</code>.</p>
+</li>
+<li id="CMP-SOURCE-009(4)" data-kind="clause"><code>caldril-compile compile --diagnostics-out &lt;file&gt;</code> writes every compiler diagnostic as a UTF-8 JSON array in text output order, when the compilation succeeds and when it fails.
+Failing to write the file is an output-write error.
+An entry has <code>severity</code>, <code>code</code> and <code>message</code>, and where they are known <code>externalCode</code>, <code>path</code>, <code>line</code>, <code>column</code>, <code>start</code>, <code>length</code>, <code>refusal</code>, <code>rule</code>, <code>notes</code>, fixes and data.
+<code>refusal</code> is <code>out-of-profile</code>, <code>not-built-yet</code> or <code>limit</code> (<code>CMP-SOURCE-006(4)</code>).
+A note has a message and the same location fields.
+<code>rule</code> is the id of the profile rule that refuses the construct.
+A fix has <code>description</code> and <code>edits</code>, where it is named <code>name</code> and <code>preservesMeaning</code>, and where <code>caldril-compile fix</code> wrote it <code>id</code> and <code>state</code> (<code>CMP-DRIVER-009(5)</code>); an edit has <code>path</code>, <code>start</code>, <code>length</code> and <code>replacement</code>, where <code>path</code>, <code>start</code> and <code>length</code> are those of the span it replaces.
+An unknown field is left out, and a diagnostic or note without a valid span has no location fields.
+<code>code</code>, <code>refusal</code>, <code>rule</code>, <code>data</code> and the name and edits of a fix are stable; <code>message</code> and a fix's <code>description</code> are for display.
+<code>start</code>, <code>length</code> and <code>column</code> count UTF-16 code units of the source after a leading byte order mark; <code>start</code> counts from zero, <code>line</code> and <code>column</code> from one.
+<code>--metadata</code> writes the same entries in its rows, and the browser compiler returns the same array as <code>diagnostics</code> on every compile.
+An error in a project file has that file's path, and the place of the line it is about.</li>
+<li id="CMP-SOURCE-009(5)" data-kind="clause">The <code>data</code> of a composition refusal (<code>RILL0350</code>) and of an ineligible-generator warning (<code>RILL0351</code>) has <code>class</code>, <code>declaration</code>, <code>contract</code>, <code>reason</code> and <code>route</code>.
+The declaration is the source path with its line and column, where known.
+The route lists the calls from outermost to innermost and is left out when there are none.
+The message is written from these facts.</li>
+<li id="CMP-SOURCE-009(6)" data-kind="clause">A TypeScript library's export whose declared type another project cannot read is reported as the warning <code>RILL0353</code>, at that member, with the reason (<code>CMP-OWNERSHIP-002(3)</code>).
+A callable the compiler made, which the author did not write, is not reported.</li>
+<li id="CMP-SOURCE-009(7)" data-kind="clause"><code>RILL0354</code> warns about a test of an array position or dictionary entry that can never fail: a missing item traps at the read, before the test, and every item that is there passes it.
+It is not given where the read may supply <code>undefined</code> to the test, or where a present value can fail the test.</li>
+<li id="CMP-SOURCE-009(8)" data-kind="clause">Every warning is given at every level where it is true, once for each use, in source order.
+Where the level refuses the same use, only the refusal is given.
+A warning never fails a compilation, never changes the module and does not count towards the error limit.</li>
+<li id="CMP-SOURCE-009(9)" data-kind="clause">A composing function's eligibility rule holds in the program that defines it as it does for one that imports it.
+A direct call with an ineligible generator is refused.
+Where the call is only reported as <code>RILL0351</code>, the module checks the generator when it runs.</li>
+</ol>
+</section>
+</section>
+<section id="F5EXSF56KF" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="XNH2J25VSQ" data-kind="table-row"><td>CMP-SOURCE-001(1)</td><td><code>ProjectTests.EachFileIsOneSourceNumberedInTheProjectsOrder</code></td><td>structural</td></tr>
+<tr id="VAN34Q66Q2" data-kind="table-row"><td>CMP-SOURCE-001(2)</td><td><code>SourceTextTests.ASpanIsAHalfOpenRangeOfOneSource</code></td><td>structural</td></tr>
+<tr id="PFGQPG76X4" data-kind="table-row"><td>CMP-SOURCE-001(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="BES7RX84Y0" data-kind="table-row"><td>CMP-SOURCE-002(1)</td><td><code>SourceTextTests.EveryOffsetMapsToAOneBasedLineAndColumn</code></td><td>structural</td></tr>
+<tr id="RZQYZD3WRT" data-kind="table-row"><td>CMP-SOURCE-002(2)</td><td><code>SourceTextTests.ASpanIsAHalfOpenRangeOfOneSource</code></td><td>structural</td></tr>
+<tr id="4WKZ1B24SY" data-kind="table-row"><td>CMP-SOURCE-002(3)</td><td><code>SourceLocationTests.Utf8BomCountsInStoredByteOffsets</code></td><td>structural</td></tr>
+<tr id="1JTAE8CZS7" data-kind="table-row"><td>CMP-SOURCE-003(1)</td><td><code>CompileToolCommandLineTests.Stage1CompileContractUsesExplicitRmodOutputAndProjectInput</code>, <code>CompileToolProjectTests.CompileToolCompilesATypeScriptProjectThatTheVmRuns</code></td><td>structural</td></tr>
+<tr id="YCH8P3K4KG" data-kind="table-row"><td>CMP-SOURCE-003(2)</td><td><code>ProjectTests.EachFileIsOneSourceNumberedInTheProjectsOrder</code></td><td>structural</td></tr>
+<tr id="8MJNT1FMW0" data-kind="table-row"><td>CMP-SOURCE-003(3)</td><td><code>CompileToolOptionTests.AnUnreadableSourceStopsMetadataInspection</code></td><td>structural</td></tr>
+<tr id="SPWSQ5G6CR" data-kind="table-row"><td>CMP-SOURCE-003(4)</td><td><code>TypeScriptEntryTests.AnEntryFileBringsInTheSourcesItsImportsName</code>, <code>TypeScriptEntryTests.AnImportThatNamesNoSourceIsRefusedListingTheFound</code>, <code>TypeScriptEntryTests.ImportsStayInsideTheSourceRoot</code></td><td>structural</td></tr>
+<tr id="YEGMY0A9R6" data-kind="table-row"><td>CMP-SOURCE-004(1)</td><td><code>CompileToolProjectTests.CompileToolCompilesATypeScriptProjectThatTheVmRuns</code>, <code>ProjectManifestParserTests.AManifestNamesItsProgramFile</code>, <code>ProjectManifestParserTests.Stage1ManifestContractParsesOnceAndResolvesPathsFromTheProjectDirectory</code></td><td>structural</td></tr>
+<tr id="WY26CFP9ZS" data-kind="table-row"><td>CMP-SOURCE-004(2)</td><td><code>ProjectManifestParserTests.AWrongManifestIsRefusedAtItsLine</code>, <code>ProjectManifestParserTests.Stage1ManifestContractRejectsMalformedStructureBeforePathExpansion</code></td><td>structural</td></tr>
+<tr id="T07QQD6FJD" data-kind="table-row"><td>CMP-SOURCE-004(3)</td><td><code>ProjectManifestParserTests.AWrongManifestIsRefusedAtItsLine</code>, <code>ProjectManifestParserTests.Stage1ManifestContractRejectsMalformedStructureBeforePathExpansion</code></td><td>structural</td></tr>
+<tr id="5AWK7J6K0J" data-kind="table-row"><td>CMP-SOURCE-005(1)</td><td><code>CompileToolCommandLineTests.TypeScriptInspectionCarriesTheCorpusOptions</code></td><td>structural</td></tr>
+<tr id="BE4B9HDDGR" data-kind="table-row"><td>CMP-SOURCE-005(2)</td><td><code>ProjectManifestParserTests.Stage1ManifestContractParsesOnceAndResolvesPathsFromTheProjectDirectory</code></td><td>structural</td></tr>
+<tr id="F21SXK37X3" data-kind="table-row"><td>CMP-SOURCE-005(3)</td><td><code>CompileToolOptionTests.ExplicitReferencesSupplyNamedModules</code></td><td>structural</td></tr>
+<tr id="FYCEKFT8KG" data-kind="table-row"><td>CMP-SOURCE-005(4)</td><td><code>CompileToolOptionTests.ManifestAndRequestReferencesAreOneListWithoutDuplicates</code></td><td>structural</td></tr>
+<tr id="ZTSWYS9TNJ" data-kind="table-row"><td>CMP-SOURCE-005(5)</td><td><code>CompileToolProjectTests.CompileToolRefusesAModuleWrittenInRill</code>, <code>IntrinsicRoleTests.AModuleWrittenInRillIsRefusedByName</code></td><td>structural</td></tr>
+<tr id="CX88VVTAGH" data-kind="table-row"><td>CMP-SOURCE-005(6)</td><td><code>CompileToolOptionTests.ExplicitReferencesSupplyNamedModules</code>, <code>CompileToolProjectTests.CompileToolLinksTheTypeScriptLibrariesAProjectReferences</code>, <code>LibrarySpecifierTests.AFileIsNamedWithoutItsExtension</code>, <code>LibrarySpecifierTests.TheLongestModuleIdentityNamesTheModule</code>, <code>NativeLibraryTests.AProgramImportsCreateBesideTheInterface</code>, <code>NativeLibraryTests.AProgramTellsALibrarysHandleFromItsClass</code>, <code>ProjectExportRefusalTests.ACycleBetweenProjectsIsRefused</code>, <code>ProjectExportRefusalTests.ALibraryBuiltAgainstAnotherVersionOfAModuleIsRefused</code>, <code>ProjectExportRefusalTests.AModuleALibrarysDeclarationsNameMustBeReferenced</code>, <code>ProjectExportRefusalTests.ATypeScriptProjectIsNamedByOneOfItsFiles</code>, <code>ProjectExportTests.AProgramCallsALibrarysFunctionsClassesAndBindings</code>, <code>ProjectExportTests.EnumsAliasesAndConstantsCrossAsTheirDeclarationsSay</code>, <code>ProjectExportTests.ThreeProjectsInitializeInReferenceOrder</code></td><td>structural</td></tr>
+<tr id="1XCVMSRVQG" data-kind="table-row"><td>CMP-SOURCE-005(7)</td><td><code>CompileToolToolchainPathsTests.TheToolchainsLibraryComesBeforeOneAboveTheCurrentDirectory</code>, <code>RuntimeLibraryProjectTests.ALibraryAndItsProgramShareTheRuntimeLibrary</code>, <code>RuntimeLibraryProjectTests.AProgramReferencesTheRuntimeLibraryExactlyWhenItCallsOneOfItsExports</code>, <code>RuntimeLibraryProjectTests.ARuntimeLibraryThatReferencesAModuleIsRefused</code>, <code>RuntimeLibraryProjectTests.ClassTypesAndTheErrorCodeNameTheirRuntimeProvider</code>, <code>RuntimeLibraryProjectTests.CompileToolBuildsAndLinksTheRuntimeLibrary</code>, <code>RuntimeLibraryProjectTests.NoSpecifierNamesTheRestOfTheRuntimeLibrary</code>, <code>RuntimeLibraryProjectTests.TheRuntimeLibraryIsALibraryProjectExportingWhatTheCompilerCalls</code>, <code>TypeScriptEntryTests.AHostCanDoTheFirstCommandsWorkAhead</code></td><td>structural</td></tr>
+<tr id="CKYS0E5A6T" data-kind="table-row"><td>CMP-SOURCE-005(8)</td><td><code>ProgramCorpusTests.ForwardedTypeRetainsItsReadonlySlots</code>, <code>ProgramCorpusTests.RenamedExportReadsTheDeclaringFilesLiveBinding</code>, <code>ProgramCorpusTests.TwoReExportsPreserveClassIdentity</code></td><td>structural</td></tr>
+<tr id="2C1AM2JEP2" data-kind="table-row"><td>CMP-SOURCE-006(1)</td><td><code>DiagnosticBagTests.ANewDiagnosticHasAnEmptyFixList</code>, <code>DiagnosticBagTests.FoundationRuleSeveritiesAreOrderedAndOnlyErrorsAreCounted</code>, <code>DiagnosticWriterTests.Stage1DiagnosticContractRendersStableSeverityCodeLocationAndNotes</code></td><td>structural</td></tr>
+<tr id="7SP6W1KW5Y" data-kind="table-row"><td>CMP-SOURCE-006(2)</td><td><code>CompositionDiagnosticTests.AFixedCalleeIsFollowed</code>, <code>CompositionDiagnosticTests.AKnownConstructionInGuardedCodeIsWarnedAbout</code>, <code>DiagnosticBagTests.FoundationRuleSeveritiesAreOrderedAndOnlyErrorsAreCounted</code></td><td>structural</td></tr>
+<tr id="4JQ6GPP452" data-kind="table-row"><td>CMP-SOURCE-006(3)</td><td><code>CompileToolFixTests.AllAppliesTheFixesAndApplyTheRepairsNamed</code>, <code>DiagnosticBagTests.AFixedDiagnosticRejectsEmptyAndOverlappingEdits</code>, <code>ModuleFixtureTests.UnmodifiedRefusals</code>, <code>ProjectExportRefusalTests.TwoEffectfulLibrariesNeitherImportingTheOtherAreRefused</code>, <code>ProjectRefusalTests.AModuleObjectOfALibraryIsReadThroughItsMembersOnly</code>, <code>ProjectRefusalTests.AnEffectfulFileTheProgramDoesNotReachIsRefused</code>, <code>ProjectRefusalTests.AnImportTypeFixSplitsDefaultAndNamedBindings</code>, <code>ProjectRefusalTests.AnUnusedValueBindingCannotRemoveAUsedInlineTypeBinding</code>, <code>ProjectRefusalTests.AnUnusedValueImportIsRefusedWithThreeFixIts</code>, <code>ProjectRefusalTests.APlainBindingUsedOnlyInTypesBesideAValueUseMustBeMarkedType</code>, <code>ProjectRefusalTests.APlainImportUsedOnlyInTypesMustSayImportType</code>, <code>ProjectRefusalTests.APlainReExportOfATypeMustSayExportType</code>, <code>ProjectRefusalTests.ATopLevelReadOfALaterFileOfTheCycleIsRefused</code>, <code>ProjectRefusalTests.TwoUnorderedEffectfulFilesAreRefusedNamingBothStatements</code></td><td>structural</td></tr>
+<tr id="2XJFKXPS2Z" data-kind="table-row"><td>CMP-SOURCE-006(4)</td><td><code>DiagnosticBagTests.RefusalKindsAreOnlyValidOnErrors</code>, <code>DiagnosticOriginTests.ATypeScriptCodeComesFromTheSyntaxOrTheChecker</code>, <code>DiagnosticOriginTests.TheViewsOwnRelationsAreTheseAndNoMore</code>, <code>JsonStoreDiagnosticsTests.ArrayIntoUnionWithJsonGetsOnlyThePermanentRule</code>, <code>JsonStoreDiagnosticsTests.PlusNamesTheObjectTypeInAPermanentRefusal</code>, <code>JsonStoreDiagnosticsTests.TemplateNamesTheObjectTypeInAPermanentRefusal</code>, <code>LanguageGateBeforeLoweringTests.AndTheseAreBuilt</code>, <code>LanguageGateBeforeLoweringTests.AProgramThatWouldBreakAnInvariantIsRefusedFirst</code>, <code>LanguageGateBeforeLoweringTests.SoIsOneThatUsesALibrary</code>, <code>LanguageGateBeforeLoweringTests.WhatTypeScriptAcceptsAndLoweringCannotBuildHasARefusal</code>, <code>RefusalCatalogueTests.AMessageAgreesWithItsRulesKind</code>, <code>RefusalCatalogueTests.EveryEntryHasAUniqueIdAKindASectionAndAText</code>, <code>RefusalCatalogueTests.NoRuleIsStatedTwice</code>, <code>RefusalCatalogueTests.NoSourceOutsideTheCatalogueWritesARefusalKind</code>, <code>ReportedFaultsTests.AnErrorReportedBeforeDoesNotHideAMissingResult</code>, <code>ReportedFaultsTests.AResultWhoseReasonIsKnownIsNotReportedAgain</code>, <code>ResultDataTests.AReadonlyViewCannotChangeTheElementRepresentation</code>, <code>SameFaultTests.WhatTypeScriptAcceptsIsRefusedAsRills</code>, <code>TypeScriptProgramCompilerTests.RefusalKindComesFromTheProducer</code></td><td>structural and executable</td></tr>
+<tr id="1Y01K2ZBQW" data-kind="table-row"><td>CMP-SOURCE-006(5)</td><td><code>DiagnosticOrderTests.InputOrderPrecedesPositionAndPassOrder</code>, <code>DiagnosticOrderTests.TiesAreStableAndMissingSpansFollowSourceDiagnostics</code></td><td>structural</td></tr>
+<tr id="V3DQ63RFJ7" data-kind="table-row"><td>CMP-SOURCE-007(1)</td><td><code>DiagnosticBagTests.ErrorBudgetsMustBePositive</code></td><td>structural</td></tr>
+<tr id="8V5B659DGD" data-kind="table-row"><td>CMP-SOURCE-007(2)</td><td><code>DiagnosticBagTests.FoundationRuleWarningsDoNotConsumeTheErrorBudget</code></td><td>structural</td></tr>
+<tr id="0B72TSHNPT" data-kind="table-row"><td>CMP-SOURCE-007(3)</td><td><code>DiagnosticBagTests.FoundationRuleTruncationStillRecordsWarningsAndNotes</code>, <code>DiagnosticBagTests.FoundationRuleWarningsDoNotConsumeTheErrorBudget</code></td><td>structural</td></tr>
+<tr id="DXHA6ZMBRE" data-kind="table-row"><td>CMP-SOURCE-007(4)</td><td><code>DiagnosticBagTests.FoundationRuleTheErrorBudgetIsPerBagAndNotGlobal</code></td><td>structural</td></tr>
+<tr id="HDSEBB9305" data-kind="table-row"><td>CMP-SOURCE-008(1)</td><td><code>DiagnosticBagTests.FoundationRuleCombinedDiagnosticsPreserveOrderAndCounts</code></td><td>structural</td></tr>
+<tr id="8ZRPX72C15" data-kind="table-row"><td>CMP-SOURCE-008(2)</td><td><code>CompileToolOptionTests.ACompilationWithAnErrorLeavesTheExistingModuleAlone</code></td><td>structural</td></tr>
+<tr id="0SFPJG1DJS" data-kind="table-row"><td>CMP-SOURCE-008(3)</td><td><code>CompileToolOptionTests.AnUnwritableModuleReportsCompilationFailure</code>, <code>CompileToolOptionTests.ManifestAndRequestReferencesAreOneListWithoutDuplicates</code></td><td>structural</td></tr>
+<tr id="6K722QKMJ5" data-kind="table-row"><td>CMP-SOURCE-009(1)</td><td><code>CompileToolApplicationTests.Stage1InputFailureReturnsCompilationFailureAndPrintsTheDiagnostic</code>, <code>DeclarationDiagnosticTests.CheckBindingDefaultOrMappedKey</code>, <code>DeclarationDiagnosticTests.OneErrorPerSite</code>, <code>DiagnosticWriterTests.FixDescriptionsFollowTheNotesInOrder</code>, <code>DiagnosticWriterTests.Stage1DiagnosticContractOmitsALocationForDriverFailures</code>, <code>DiagnosticWriterTests.Stage1DiagnosticContractRendersStableSeverityCodeLocationAndNotes</code>, <code>RecoveryDiagnosticTests.GetterWithoutReturn</code>, <code>SameFaultTests.ANestedLoopsErrorIsNotTheOuterLoops</code>, <code>SameFaultTests.AnotherMistakeInTheSameStatementIsReported</code>, <code>SameFaultTests.AWrongImportIsNotCalledUnused</code>, <code>SameFaultTests.OneRefusalStandsAlone</code>, <code>SameFaultTests.TypeScriptsErrorStandsAlone</code></td><td>structural and executable</td></tr>
+<tr id="EWT2C52GTD" data-kind="table-row"><td>CMP-SOURCE-009(2)</td><td><code>DiagnosticWriterTests.Stage1DiagnosticContractOmitsALocationForDriverFailures</code></td><td>structural</td></tr>
+<tr id="1YPN0N5CR2" data-kind="table-row"><td>CMP-SOURCE-009(3)</td><td><code>DiagnosticWriterTests.Stage1DiagnosticContractRendersStableSeverityCodeLocationAndNotes</code></td><td>structural</td></tr>
+<tr id="TDH5ZD2VWC" data-kind="table-row"><td>CMP-SOURCE-009(4)</td><td><code>CompileToolApplicationTests.AnUnwritableDiagnosticsFileIsAnOutputError</code>, <code>CompileToolApplicationTests.CompileRoundTripsAnExtensionFixInDiagnosticsAndMetadata</code>, <code>CompileToolApplicationTests.TheSameDiagnosticIsWrittenInTextAndJson</code>, <code>CompileToolApplicationTests.TypeScriptMetadataAndDiagnosticsUseUtf16AfterTheBom</code>, <code>CompileToolFixTests.AProjectFilesErrorsArePlacedInIt</code>, <code>CompileToolFixTests.DiagnosticsAreWrittenAsCompileWritesThemWithEachRepairsIdAndState</code>, <code>TypeScriptProgramCompilerTests.RefusalJsonAndFacadeUseTheSameUtf16Locations</code></td><td>structural</td></tr>
+<tr id="ZZDC85A0QZ" data-kind="table-row"><td>CMP-SOURCE-009(5)</td><td><code>CompositionDiagnosticTests.ARefusalNamesTheRuleAtTheCall</code>, <code>CompositionDiagnosticTests.AWarningCarriesItsClassRouteAndDeclaration</code></td><td>structural</td></tr>
+<tr id="ZHE6HF4TMQ" data-kind="table-row"><td>CMP-SOURCE-009(6)</td><td><code>ProjectPositionTests.AnExportNoOtherProjectCanUseWarnsAtItsDeclarationAndIsRefusedWhereItIsUsed</code>, <code>TypeRulesTests.MembersTheCompilerMakesGiveNoWarning</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

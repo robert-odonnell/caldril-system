@@ -1,0 +1,2 @@
+class A { mut base: i32 = 1; fn m() -> i32 { let base = 2; return base; } }
+fn main() -> i32 { return new A().m(); }

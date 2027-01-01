@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>MIR analysis and refusals</title>
+<article id="CMP-MIR-ANALYSIS" data-kind="log">
+<h1>MIR analysis and refusals</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>MIR analysis and refusals</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>NONE</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<section id="3G2BRTZWGY" data-kind="section">
+<h2>Purpose</h2>
+<p>The MIR analysis phase reports programs that are well-formed but violate an explicitly adopted admissibility rule.
+It runs after MIR verification and before emission.
+It does not transform MIR.</p>
+<p>This chapter is DRAFT.
+Its proposed phase and refusals have no conformance authority and must not be treated as adopted grounds for suppressing emission.</p>
+</section>
+<section id="XA3PGJNMAZ" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    MIR["Verified MIR"]
+    Analysis["Analysis passes"]
+    Accepted["Accepted MIR"]
+    Diagnostics["Refusal or warning diagnostics"]
+
+    MIR --&gt; Analysis
+    Analysis --&gt; Accepted
+    Analysis --&gt; Diagnostics</code></pre>
+</section>
+<section id="S9P4Y9S15D" data-kind="section">
+<h2>Admissibility rule</h2>
+<section id="CMP-ANALYSIS-001" data-kind="rule">
+<h3>CMP-ANALYSIS-001 — runtime enforcement first</h3>
+<ol>
+<li id="CMP-ANALYSIS-001(1)" data-kind="clause">
+<p>A compiler refusal is admissible only when the corresponding behavior is already defined and enforced by the language or VM.</p>
+</li>
+<li id="CMP-ANALYSIS-001(2)" data-kind="clause">
+<p>Analysis is not the sole enforcement point for safety, verification, authority, or resource limits.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-ANALYSIS-002" data-kind="rule">
+<h3>CMP-ANALYSIS-002 — proof-backed refusals</h3>
+<ol>
+<li id="CMP-ANALYSIS-002(1)" data-kind="clause">
+<p>A refusal fires only when its stated condition is provable from MIR.</p>
+</li>
+<li id="CMP-ANALYSIS-002(2)" data-kind="clause">
+<p>Warnings may be conservative only where their rule explicitly permits it.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-ANALYSIS-003" data-kind="rule">
+<h3>CMP-ANALYSIS-003 — refusals are explained in source terms</h3>
+<ol>
+<li id="CMP-ANALYSIS-003(1)" data-kind="clause">
+<p>A refusal or warning explains itself as a chain of source locations, one per step of the witness that establishes its condition.</p>
+</li>
+<li id="CMP-ANALYSIS-003(2)" data-kind="clause">
+<p>The diagnostic carries the primary location where the rule is violated and an ordered note for each fact the proof depends on.</p>
+</li>
+<li id="CMP-ANALYSIS-003(3)" data-kind="clause">
+<p>A bounds refusal, for example, notes where the bound is fixed and where the index is fixed, and reports at the indexing expression.</p>
+</li>
+<li id="CMP-ANALYSIS-003(4)" data-kind="clause">
+<p>The proof is stated in the vocabulary of the program, never that of the representation it was computed from.</p>
+</li>
+<li id="CMP-ANALYSIS-003(5)" data-kind="clause">
+<p>Block identifiers, value numbers, lowering artifacts, and pass names do not appear in a diagnostic.</p>
+</li>
+<li id="CMP-ANALYSIS-003(6)" data-kind="clause">
+<p>A condition that cannot be explained without them is not yet stated as a public rule.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="DJAVEE13DH" data-kind="section">
+<h2>Proposed rules</h2>
+<table>
+<thead>
+<tr><th>Code</th><th>Level</th><th>Condition</th><th>Required runtime counterpart</th></tr>
+</thead>
+<tbody>
+<tr><td>A001</td><td>refuse</td><td>constant arithmetic provably traps</td><td><code>DivByZero</code>, <code>IntegerOverflow</code></td></tr>
+<tr><td>A002</td><td>refuse</td><td>constant array index provably outside a known bound</td><td><code>InvalidArray</code></td></tr>
+<tr><td>A003</td><td>refuse</td><td>cast or witness extraction is provably incompatible</td><td><code>TypeMismatch</code></td></tr>
+<tr><td>A004</td><td>refuse</td><td>a result value is silently discarded</td><td>adopted result-disposal language rule</td></tr>
+<tr><td>A005</td><td>warn</td><td>an isolate handle provably reaches the end of its scope on every path without join or cancellation</td><td><code>VM-ISO-006</code> join, <code>VM-ISO-007</code> cancellation, and the <code>BudgetExhausted</code> spawn budget</td></tr>
+<tr><td>A006</td><td>warn</td><td>a loop has no reachable exit or park-capable operation</td><td><code>VM-FIBERS</code> cooperative scheduling</td></tr>
+<tr><td>A007</td><td>warn</td><td>a store-owned value provably escapes without promotion</td><td><code>CrossStoreRef</code>, and <code>@promote</code> as the legal escape</td></tr>
+<tr><td>A008</td><td>warn</td><td>isolate spawn in a loop has no visible supervision or budget relationship</td><td><code>BudgetExhausted</code> spawn budget</td></tr>
+</tbody>
+</table>
+</section>
+<section id="BE2NYTVD0E" data-kind="section">
+<h2>Open decisions</h2>
+<ol>
+<li>Which rules remain after language and runtime counterparts are promoted?
+A004 depends on a disposal rule the language has not adopted (<code>STD-RESULT-009</code>) and is owned by Language until it does.</li>
+<li>What warning policy governs codes, suppression, and promotion to an error, and which warnings are enabled by default under it?</li>
+</ol>
+</section>
+<section id="CW0AE1P2XY" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="H8R8V5ZVHZ" data-kind="table-row"><td>CMP-ANALYSIS-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7225JD3GSX" data-kind="table-row"><td>CMP-ANALYSIS-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="C3GKJV2VHX" data-kind="table-row"><td>CMP-ANALYSIS-002(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="H5K3CSQJ89" data-kind="table-row"><td>CMP-ANALYSIS-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="ARHHCWS813" data-kind="table-row"><td>CMP-ANALYSIS-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1AVNKCMAKZ" data-kind="table-row"><td>CMP-ANALYSIS-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XX2DEQ4W53" data-kind="table-row"><td>CMP-ANALYSIS-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="65ASHACQ8R" data-kind="table-row"><td>CMP-ANALYSIS-003(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="WMEB3SNVZY" data-kind="table-row"><td>CMP-ANALYSIS-003(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="03EF5V1AN1" data-kind="table-row"><td>CMP-ANALYSIS-003(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+</tbody>
+</table>
+</section>
+</article>

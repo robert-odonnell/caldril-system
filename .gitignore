@@ -1,0 +1,54 @@
+# CMake and native build output
+**/out/
+**/build/
+**/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# Visual Studio and Visual C++ user state
+.vs/
+*.suo
+*.user
+*.VC.db
+*.VC.VC.opendb
+
+# .NET build and test output
+**/bin/
+**/obj/
+**/TestResults/
+.dotnet/
+.nuget/
+
+# Node. The browser bundle's dev server has no dependencies, but installing
+# anything beside it should not be committed.
+node_modules/
+
+# Local compiler and agent scratch space
+.scratch/
+**/.scratch*/
+**/.tmp*/
+*.rmod
+# Programs compiled from Caldril, which caldril-compile does not read, are kept as modules. The fuzzer's checked-in seeds and
+# regressions are modules too (engineering/vm-loader-hardening.html).
+!eng/fixtures/**/*.rmod
+!components/caldril-vm/tests/fuzz/seeds/**/*.rmod
+!components/caldril-vm/tests/fuzz/regressions/**/*.rmod
+# Debug-name sidecars, regenerated beside the module they describe.
+*.rdbg
+**/.tmp-*
+
+# Local editor and operating-system files
+/semver.json
+/examples/semver.json
+*.tmp
+*.bak
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Packages written by wasm.publish, and the bundles they are built from.
+artifacts/

@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: exceptions in the new backend</title>
+<article id="1NAEA5Y1C4" data-kind="log">
+<h1>Phase 3: exceptions in the new backend</h1>
+<p>History: the design note of phase 3 (exceptions, with updates from waves 4 and 5).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p><code>throw</code>, <code>try</code>/<code>catch</code>/<code>finally</code> and the profile's failure rule, <strong>bugs trap, bad input throws</strong> (<a href="03-profile.html">03</a> Q6/P-4 and P-3), in the frontend-agnostic backend (<code>Caldril.Backend</code>).
+Date: 2026-11-26.
+Code: <code>Ir/Exceptions.cs</code>, <code>Emission/FunctionEmitter.Exceptions.cs</code>; tests: <code>Caldril.TypeScript.Frontend.Tests/Backend/ExceptionTests.cs</code>.
+No VM, spec or frontend change.</p>
+<p><strong>Wave 5 (built).</strong>
+An error is now an object thrown under the program's own, module-scoped error code, and a catch catches that code alone: section 11 states what changed, and the sections below are updated where they described the message-only form.
+Section 12 is the Caldril side: Caldril's syntax for codes and Std's move to declared codes.</p>
+<section id="Z4B2BE2KXT" data-kind="section">
+<h2>1. Representation</h2>
+<p>Two kinds of failure, kept apart by trap code:</p>
+<table>
+<thead>
+<tr><th></th><th>An <strong>error</strong> (bad input)</th><th>A <strong>trap</strong> (a bug)</th></tr>
+</thead>
+<tbody>
+<tr><td>Raised by</td><td><code>IrStatement.Throw(message, payload)</code></td><td><code>IrStatement.Trap(code, message)</code>, <code>IrExpression.Trap</code></td></tr>
+<tr><td>VM form</td><td><code>@trap_set_message(m)</code>; <code>@trap_set_payload(x)</code>; <code>THROW</code> of the program's error code (<code>AssertFail</code> until wave 5)</td><td><code>@trap_set_message(m)</code>; <code>@trap_raise(code)</code>, any catalog code except <code>None</code>, <code>AssertFail</code> and <code>ProgramCode</code> (a <code>THROW code</code> until wave 4, <a href="19-runtime-library-start.html">19</a> section 9)</td></tr>
+<tr><td>A <code>catch</code></td><td>catches it</td><td>never catches it</td></tr>
+<tr><td>A <code>finally</code></td><td>runs</td><td>never runs</td></tr>
+<tr><td>Uncaught</td><td>ends the run: <code>trap &lt;project&gt;.Caldril.TypeScript.Runtime.Error: &lt;message&gt;</code> and the raise site's stack, exit 1</td><td>the same, with its own code</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>An error is its message.</strong>
+A VM exception carries a trap code and one optional string and no other value (VM-TRAP-012(1)), so today an error is a message.
+A catch binding is a <code>String</code> local that receives <code>@trap_message</code> at handler entry, or <code>""</code> when the error carries none.</li>
+<li><strong>One code for errors: <code>AssertFail</code></strong> (<code>IrErrors.ErrorCode</code>).
+The catalog is closed (LANG-TRAP-001(3), VM-TRAP-001), so no new code is possible.
+<code>AssertFail</code> is what Std's own catchable source errors already use (<code>@trap_set_message(...)</code> then <code>throw AssertFail</code>, as in <code>std/source_array.caldril</code> and <code>source_string.caldril</code>), and what the frozen legacy TypeScript frontend throws (CMP-TS-010).
+A TypeScript <code>catch</code> therefore also sees those errors, with Std's message.</li>
+<li><strong>Every handler the backend emits is a <code>Catch</code> of <code>AssertFail</code></strong>, the finally's as well.
+The VM's <code>Finally</code> handler kind and <code>ENTER_FINALLY</code>/<code>END_FINALLY</code> are not used.
+This is what makes a trap a bug: an unmatched <code>Finally</code> would run for <em>any</em> throw (VM-TRAP-005(2)), so a finally could observe a bug, and a finally that throws could even replace it with a catchable error.
+With catch-only handlers, a trap, a Std throw of another code (<code>TypeMismatch</code>, <code>InvalidArray</code>, <code>ServiceFailed</code>: 32 sites in <code>std/</code>, for bad indices and arguments) and every VM hard trap pass every TypeScript handler by, as hard traps do (VM-TRAP-002(3), (4)).</li>
+</ul>
+</section>
+<section id="HKWQB7ZVHM" data-kind="section">
+<h2>2. IR</h2>
+<table>
+<thead>
+<tr><th>Node</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>IrStatement.Throw(IrExpression Message, IrExpression? Payload)</code></td><td>Throws an error. The payload, then the message (a <code>String</code>), is evaluated first. The payload is required when the program's error code has a payload class, and refused when it has none (wave 5).</td></tr>
+<tr><td><code>IrStatement.Rethrow(IrLocal Caught)</code></td><td>Throws again, unchanged, the error caught by the enclosing catch whose binding is <code>Caught</code>. Valid lexically inside that catch body only (including in a try or finally nested in it). Keeps the original raise site for the host's report (VM-TRAP-008(1)) and a missing message.</td></tr>
+<tr><td><code>IrStatement.Try(Body, IrCatch? Catch, ImmutableArray&lt;IrStatement&gt;? Finally)</code></td><td>A catch, a finally, or both.</td></tr>
+<tr><td><code>IrCatch(IrLocal? Message, IrLocal? Payload, Body)</code></td><td><code>Message</code> is a <code>String</code> local for the caught message, <code>Payload</code> a local of the payload class (or the object carrier) for the caught object; either may be null (wave 5).</td></tr>
+<tr><td><code>ExecutableProgram.ErrorCode</code></td><td><code>IrErrorCode(Namespace, Name, PayloadClass)</code>: the code every error is thrown and caught as, declared in <code>ERROR_CODES</code> the first time a throw or a handler names it (wave 5).</td></tr>
+<tr><td><code>IrStatement.Trap(TrapCode, string)</code></td><td>A bug: ends the run with that code and message.</td></tr>
+<tr><td><code>IrExpression.Trap(IrType Result, TrapCode, string)</code></td><td>The same in expression position, typed to fit, e.g. <code>Conditional(isNull, Trap, x)</code> for <code>x!</code>.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="6J4VFS7BGD" data-kind="section">
+<h2>3. Code generation</h2>
+<pre><code data-lang="text">[catch and finally regions open]   body
+[catch region closes]              br normal
+catch handler:   binding = @trap_message ?? "";  catch body;  br normal
+[finally region closes]
+finally handler: finally body;     rethrow_handler &lt;finally handler&gt;
+normal:          finally body</code></pre>
+<ul>
+<li>The <strong>catch region</strong> covers the body; the <strong>finally region</strong> covers the body and the catch, so an error in the catch still runs the finally but not the same catch (LANG-TRAP-006(5)).</li>
+<li>The finally's handler catches the error, runs the finally body, then <code>RETHROW_HANDLER</code> to itself: the error it caught continues outward unchanged, even if a catch inside the finally caught another error meanwhile (VM-TRAP-007(2)).
+An error the finally raises replaces the pending one, as in JavaScript.</li>
+<li><strong>Break, continue and return</strong> that leave a try with a finally run an inline copy of each finally they leave, innermost first, then jump.
+Every region of every try the jump leaves is suspended around the copies (a region becomes several ranges with one handler slice), so a copy is protected only by the tries around its own statement.
+A return's value is evaluated before the copies run.
+The finally body is emitted once per exit, as in the old compiler's <code>CleanupPlan</code> lowering.</li>
+<li><strong>Ranking.</strong>
+Equal ranges are ranked by table order (VM-TRAP-004(2)): a try's regions are added after those of the tries nested in it, and its catch region before its finally region.</li>
+<li><strong>Return, break or continue out of a finally body is refused</strong> by the emitter (<code>NotSupportedException</code>).
+The finally never overrides the completion that ran it, so it can neither discard a pending error nor return over one.
+Loops inside the finally may break and continue within it.
+JavaScript allows the override; the profile does not.</li>
+</ul>
+<p>Shared emitter changes (all one-line hooks): the <code>Break</code>, <code>Continue</code> and <code>Return</code> arms wrap their jump in <code>using (Leave(depth))</code>, where <code>depth</code> is the target's index in the <code>loops</code> stack (-1 for a return); <code>Emit()</code> takes its try regions and handlers from <code>ExceptionTables</code>; one arm per new node in <code>EmitStatement</code>, <code>EmitExpression</code> and the two <code>WidestCall</code>s.</p>
+</section>
+<section id="XDM3Y3870J" data-kind="section">
+<h2>4. Spec relied on</h2>
+<p>VM-TRAP-002 (hard traps reach no handler), VM-TRAP-003 (only throws are catchable), VM-TRAP-004(2) (innermost-first ranking, ties by table order), VM-TRAP-005(1) (a catch matches its exact code), VM-TRAP-007(2) (<code>RETHROW_HANDLER</code> rethrows what one handler caught), VM-TRAP-008 (an unhandled exception reports the original raise site), VM-TRAP-009 (unique catch PCs, rethrow targets a catch), VM-TRAP-012 (message set on the next throw, read in the catch, reported when unhandled), LANG-TRAP-001 (closed catalog), LANG-TRAP-006.</p>
+</section>
+<section id="3JWH44H852" data-kind="section">
+<h2>5. How a frontend lowers TypeScript</h2>
+<p>The runtime library declares <code>class Error { readonly message: string; ... }</code> as an ordinary class.
+With <code>useUnknownInCatchVariables</code>, a catch variable is <code>unknown</code>.</p>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throw new Error(m)</code>, <code>throw new Error()</code></td><td><code>Throw(m)</code>, <code>Throw(String(""))</code></td></tr>
+<tr><td><code>throw x</code>, <code>x</code> of exact type <code>Error</code>, not a catch variable</td><td><code>Throw(GetField(x, message))</code>. Sound only because <code>message</code> is readonly (the catch gets the message, not the object).</td></tr>
+<tr><td><code>throw e</code>, <code>e</code> a catch variable, inside its catch body in the same function</td><td><code>Rethrow(eLocal)</code></td></tr>
+<tr><td><code>throw e</code> in a function nested in the catch (a closure capturing <code>e</code>)</td><td><code>Throw(&lt;captured e&gt;)</code></td></tr>
+<tr><td><code>try { B } catch (e) { C } finally { F }</code></td><td><code>Try(B, IrCatch(eLocal: String, C), F)</code>; <code>catch { C }</code> gives <code>IrCatch(null, C)</code></td></tr>
+<tr><td><code>e instanceof Error</code>, <code>e</code> a catch variable</td><td><code>Boolean(true)</code>: every catchable error is an <code>Error</code> today</td></tr>
+<tr><td><code>e.message</code> after that narrowing</td><td><code>Local(eLocal)</code></td></tr>
+<tr><td><code>x!</code> on an absent value, a failed checked <code>as</code>, an exhausted <code>switch</code>, a failed type predicate (Q3)</td><td><code>Trap(NullDeref, ...)</code>, <code>Trap(TypeMismatch, ...)</code> and so on, as a statement or in a <code>Conditional</code>. The message is the frontend's, in source terms (no debug spans yet).</td></tr>
+</tbody>
+</table>
+<p>Refuse, in source terms, until P-3 (section 8):</p>
+<ul>
+<li>throwing anything else: a non-<code>Error</code> value, an <code>Error</code> subclass, an <code>unknown</code>;</li>
+<li>any other use of a catch variable: passing, storing or comparing it, <code>e.name</code>, <code>String(e)</code>, <code>instanceof</code> anything but <code>Error</code>;</li>
+<li><code>return</code>, <code>break</code> or <code>continue</code> leaving a <code>finally</code> (the backend refuses it as a backstop).</li>
+</ul>
+<p>Under these rules a caught error's identity cannot be observed, so lowering it to its message loses nothing.</p>
+</section>
+<section id="80VRA8KTP2" data-kind="section">
+<h2>6. Differences from Node (item 4 changed in wave 5)</h2>
+<p>All are deliberate and tested in <code>ExceptionTests</code>:</p>
+<ol>
+<li>An uncaught error prints the VM's report on stderr (<code>trap AssertFail: &lt;message&gt;</code>, then the stack) where Node prints <code>Error: &lt;message&gt;</code> and its stack.
+Both exit with 1, and stdout is the same, including the finally that ran on the way out.</li>
+<li>A bug traps: no catch and no finally runs.
+JavaScript has no counterpart, because <code>x!</code> and <code>as</code> are unchecked there.</li>
+<li><code>return</code>, <code>break</code> and <code>continue</code> out of a finally are refused.</li>
+<li>~~A Caldril <code>assert</code> failure, or a Std error, is caught as an <code>Error</code>.~~ Since wave 5 a catch catches only the program's own code: a Caldril <code>assert</code> failure (<code>AssertFail</code>), Std's errors and another module's codes pass every TypeScript handler by and end the run (14, item 26).</li>
+<li>A finally does not run on isolate cancellation, which only VM <code>Finally</code> handlers observe (VM-TRAP-010(1)).
+TypeScript code has no cancellation concept, so this is not observable from TypeScript.</li>
+</ol>
+</section>
+<section id="V45KCTKKRK" data-kind="section">
+<h2>7. Rejected alternatives</h2>
+<ul>
+<li><strong>VM <code>Finally</code> handlers with <code>ENTER_FINALLY</code>/<code>END_FINALLY</code>,</strong> as the old compiler uses them.
+They run for every throw, traps included, and a throwing finally would turn a bug into a catchable error.
+They also leave the frame's unwind state active if a finally is exited by a jump.</li>
+<li><strong>A real hard trap for <code>Trap</code>,</strong> such as integer division by zero or <code>@cast</code> of a value that cannot match.
+These have exactly VM-TRAP-002 semantics, but they report a wrong code and a fixed reason (<code>DivByZero</code>, "object is not assignable to ...").
+The host would be misled, and the message the profile wants the host to see would be lost.</li>
+<li><strong>An <code>Error</code> class known to the backend,</strong> which would rebuild an object at each catch.
+That takes an object model into the backend for no semantic gain while identity cannot be carried.
+Under P-3 the object becomes the payload instead.</li>
+<li><strong>A dedicated error code.</strong>
+The catalog is closed (LANG-TRAP-001(3)), and <code>AssertFail</code> is already the platform's catchable source error.</li>
+</ul>
+</section>
+<section id="RABAEWT8TP" data-kind="section">
+<h2>8. Next: Error subclasses and the exception payload (P-3)</h2>
+<p>Goal: <code>throw obj</code> carries the object, and <code>catch (e)</code> receives the same object.
+Then identity, fields, <code>instanceof</code> a subclass and <code>e.name</code> work.
+This needs a VM extension, which will need its own decision record (Consequences).
+Design:</p>
+<ol>
+<li><strong>One field.</strong>
+<ul>
+<li><code>VmException</code> gains <code>VmCell payload</code>, a GC reference: 0 when the throw carried none.</li>
+<li>The existing <code>int32_t payload</code> is written as 0 by every raise path today.
+The catch copies it into r0 (<code>vm_unwind.cpp</code>) and roots it only as an opaque identity (<code>vm_exec.cpp</code> <code>appendFiberIdentities</code>).
+It can be retyped, or replaced by the new field.</li>
+</ul>
+</li>
+<li><strong>Attach and read.</strong>
+<ul>
+<li><code>@trap_set_payload(value)</code> attaches a reference to the next throw, as <code>@trap_set_message</code> does (VM-TRAP-012(2)).
+The throw takes it, so it never outlives that throw.</li>
+<li><code>@trap_payload()</code> returns, in a catch handler, the payload of the trap the handler caught, or null (VM-TRAP-012(3)'s twin).</li>
+<li>These are two new intrinsics, appended to the catalog (164 with arity 1, 165 with arity 0).
+There is no new opcode and no format change.
+A rethrow keeps the payload with the code and the message.</li>
+<li>Reading the payload from r0 at handler entry would avoid the read intrinsic, but every handler's first instruction would then be load-bearing.
+It is not recommended.</li>
+</ul>
+</li>
+<li><strong>GC rooting.</strong>
+<ul>
+<li>A payload is a retained reference wherever a <code>VmException</code> lives: <code>Fiber::pending</code>, <code>fault</code>, <code>joinFault</code>, the new <code>Fiber::pendingThrowPayload</code>; and, per frame, <code>caught</code>, every <code>caughtByHandler</code> value, <code>unwindException</code>, <code>unwindCaughtAtEntry</code>, and each <code>unwindStack</code> entry's two exceptions.</li>
+<li>Today only the first three are rooted, and only as identities.</li>
+</ul>
+</li>
+<li><strong>Stores.</strong>
+<ul>
+<li>A payload must stay valid after the throw leaves the store it was allocated in.</li>
+<li>Under relocating stores (VM-RELOC), the catching resume relocates the payload into the catching frame's current store, as task results are published (VM-RELOC-004(3)).
+The same applies when a faulted fiber's exception reaches its joiner.</li>
+<li>Without relocation, the throw promotes it (VM-STORE-009).
+The rule is: a payload is legal wherever its catch runs.</li>
+</ul>
+</li>
+<li><strong>Isolates.</strong>
+A payload never crosses an isolate (VM-RELOC-008).
+An isolate's fault keeps its code and message only.</li>
+<li><strong>The compilers.</strong>
+<ul>
+<li>The IR grows additively:
+<ul>
+<li><code>Throw(Message, Payload?)</code>;</li>
+<li><code>IrCatch(Message?, Payload?, Body)</code>, with the payload local typed as the runtime library's <code>Error</code> class.</li>
+</ul>
+</li>
+<li>The frontend lowers:
+<ul>
+<li><code>throw x</code> to <code>Throw(x.message, x)</code>;</li>
+<li><code>catch (e)</code> to <code>e = payload ?? new Error(message)</code>, which covers errors from Std and Caldril, which carry no payload.</li>
+</ul>
+</li>
+<li>Then <code>instanceof</code> and field reads are ordinary class operations.</li>
+<li>The refusals in section 5 lift.</li>
+</ul>
+</li>
+</ol>
+</section>
+<section id="AYXB5G0HF1" data-kind="section">
+<h2>9. Gaps found in the VM and spec (gap 2 closed by the async slice and wave 5)</h2>
+<ol>
+<li><strong>No hard trap with a program-chosen code and message.</strong>
+Closed in wave 4: the VM adds <code>@trap_raise</code>, and <code>Trap</code> lowers to it (<a href="19-runtime-library-start.html">19</a>, section 9).
+<ul>
+<li>Every hard trap is raised by the VM itself (VM-TRAP-002), with its own reason.</li>
+<li><code>Trap</code> is therefore a <code>THROW</code> of a non-error code.
+Two differences from a hard trap remain:
+<ul>
+<li>a Caldril <code>catch (NullDeref)</code> in a Caldril caller could catch it (Std has no catch at all);</li>
+<li>in a non-entry fiber it faults that fiber only (VM-TRAP-011(1)), though a joiner then hard-traps (gap 2).</li>
+</ul>
+</li>
+<li>A <code>@trap(code)</code> intrinsic would make <code>Trap</code> exact, with one line of the emitter to change.
+It would raise through the hard-trap path and report the pending <code>@trap_set_message</code>.</li>
+</ul>
+</li>
+<li><strong>An error does not cross <code>await</code>.</strong>
+<ul>
+<li>Joining a faulted fiber hard-traps the joiner: <code>InvalidIntrinsic: join failed: fiber faulted (AssertFail)</code> (<code>vm_interpreter.cpp</code>, the <code>joinFault</code> branch).</li>
+<li>So <code>try { await f() } catch (e)</code> cannot catch an error thrown in <code>f</code>, and the message is lost.
+This was read in the VM, not run here.
+It is for the async slice, with P-3's store rule.</li>
+</ul>
+</li>
+<li><strong>No debug spans yet.</strong>
+The new backend emits no <code>DebugSpans</code>, so the host's report shows <code>pc=</code> positions and <code>&lt;unknown&gt;</code> locations.
+The profile wants a source location for a trap.</li>
+</ol>
+</section>
+<section id="9CQ2FPW3E5" data-kind="section">
+<h2>10. Verified</h2>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code> passes 91/91, against both the built Std and the WASM-packaged Std.
+12 of the tests are new, in <code>ExceptionTests</code>:
+<ul>
+<li>a throw caught locally, and caught without a binding;</li>
+<li>a throw across calls, through a callee's finally;</li>
+<li>a rethrow after a nested catch;</li>
+<li>finally ordering, including a throw in a catch and a throw in a finally;</li>
+<li>break, continue and return through nested finallies;</li>
+<li>a finally on a jump that is not protected by the tries the jump leaves;</li>
+<li>loops inside a finally;</li>
+<li>a message-less error;</li>
+<li>an uncaught error;</li>
+<li>a trap that neither catch nor finally sees, in its own frame or a caller's;</li>
+<li>a trap in expression position;</li>
+<li>the emitter's refusals.</li>
+</ul>
+</li>
+<li>Every expected output was checked against Node 24 where TypeScript has an equivalent.</li>
+<li>On the WASM VM, the 33 kept modules print the same as natively.
+For the three that fail, the exit code (1) and stderr match too.</li>
+</ul>
+</section>
+<section id="Z0ZBY3R9EV" data-kind="section">
+<h2>11. Wave 5: errors are objects (P-3)</h2>
+<p>Built on branch <code>ts-phase3-w5-errors</code>.
+This is the backend's side; the VM's module-scoped error codes and exception payloads were built with it.</p>
+<p><strong>The error code.</strong>
+<code>ExecutableProgram.ErrorCode</code> names the code every error of the program is thrown and caught as: its namespace, its name and its payload class.</p>
+<ul>
+<li>The emitter declares it in <code>ERROR_CODES</code> the first time a <code>THROW</code> or a handler names it, exported, with the payload class as its type (<code>ModuleEmitter.Errors.cs</code>).
+A program that throws and catches nothing writes no <code>ERROR_CODES</code>.</li>
+<li>The new compiler gives <code>Caldril.TypeScript.Runtime.Error</code>, payload class <code>Error</code>: each project module declares it until Caldril.TypeScript.Runtime is a module of its own (14, item 26).
+Its display name is <code>&lt;project&gt;.Caldril.TypeScript.Runtime.Error</code>.</li>
+<li>A program with no error class, as in the backend's own tests, gets <code>Error</code> in its own namespace with no payload: its errors are their messages, and the report reads <code>trap &lt;project&gt;.Error: &lt;message&gt;</code>.</li>
+</ul>
+<p><strong>Throw and catch.</strong></p>
+<pre><code data-lang="text">throw:   payload → r1 after the message: @trap_set_message(m); @trap_set_payload(x); THROW &lt;code&gt;
+catch:   message local = @trap_message ?? "";  payload local = @trap_payload</code></pre>
+<ul>
+<li>Every handler is a <code>Catch</code> of the program's code.
+A Caldril <code>assert</code>, Std's errors (its declared codes, section 12, and its <code>TypeMismatch</code>, <code>InvalidArray</code> and <code>ServiceFailed</code> throws), another module's code and every trap pass every TypeScript handler by, the finally's included.</li>
+<li>The payload's type is fixed by the code (VM-TRAP-015): the VM checks every <code>THROW</code>, so a catch binds the payload as the payload class with no check of its own.</li>
+<li><code>@trap_set_payload</code> takes its value in r1, a Handle-typed call register, which the VM verifier accepts as a reference.</li>
+<li>The payload is root-owned once attached (VM-TRAP-015(2)): under relocating stores, which every program with cells or tasks has, it is relocated into root.
+A TypeScript program without them allocates in root, so its payloads are root-owned already.
+Nothing is relocated at the catch.</li>
+</ul>
+<p><strong>Tasks.</strong>
+A task's class gains a <code>payload</code> field when the program's errors carry objects.
+The worker's catch records it beside the message, and the awaiter throws the same object again, so <code>catch (e)</code> around <code>await</code> receives the object the task threw.</p>
+<p><strong>What changed from section 8's plan.</strong></p>
+<ul>
+<li>No relocation at the catch, and none at a join: the payload is root-owned when attached (the plan's relocation in mid-unwind had nowhere to trap).</li>
+<li>No <code>payload ?? new Error(message)</code> at the catch: the catch catches only the program's own code, whose every throw carries a payload, so Std's and Caldril's payload-less errors never reach it.</li>
+<li>The intrinsics are 168 and 169, and <code>@trap_set_payload</code> is the <code>Object</code> method <code>attach_trap_payload</code> (14, item 35).</li>
+</ul>
+<p><strong>Verified.</strong>
+<code>Caldril.TypeScript.Frontend.Tests</code> 749/749 natively, against the built Std and the WASM build's Std.
+The WASM parity run of every kept module is in 15 section 9.</p>
+</section>
+<section id="TPEE4XRTZV" data-kind="section">
+<h2>12. Wave 5, stage 2: Caldril's error codes</h2>
+<p>The old compiler's Caldril frontend can now declare, name, throw and catch module-scoped codes, so Std's "bad input" errors leave <code>AssertFail</code> (14, items 26 and 29).</p>
+<p><strong>The syntax.</strong></p>
+<pre><code data-lang="caldril">export class ParseError { mut line: i32; }
+export error ParseFailed(ParseError);   // a code whose throws carry a ParseError
+error Retry;                             // no payload; this module only
+
+fn parse(text: string) -&gt; void {
+  @trap_set_message("unexpected end of input");
+  throw ParseFailed(new ParseError() { line = 3 });
+}
+
+fn main() -&gt; i32 {
+  try { parse(""); }
+  catch (ParseFailed(e)) { return e.line; }   // e is the thrown ParseError
+  catch (Std.SourceArray.EmptyArray) { return -1; }
+  return 0;
+}</code></pre>
+<ul>
+<li><code>error</code> is contextual, like <code>token</code>.
+A code is its module, namespace and name; codes are a name space of their own, and no code may take a catalogue name (LANG-TRAP-009).</li>
+<li>A code name is unqualified or qualified (<code>Std.SourceArray.EmptyArray</code>), and resolves to exactly one code: this module's, an exported one of a referenced module, or one a <code>using</code> imports (LANG-TRAP-010).
+An unqualified catalogue name is always the catalogue code.</li>
+<li><code>throw Code(value)</code> attaches a payload, which a code with a payload class requires; <code>catch (Code(e))</code> binds it, typed as that class (LANG-TRAP-011).
+The VM checks the payload at every <code>THROW</code> too (VM-TRAP-015(1)).</li>
+</ul>
+<p><strong>The same VM mechanism as TypeScript.</strong>
+Caldril lowers exactly as section 11 does: <code>ERROR_CODES</code> definitions and imports, <code>@trap_set_payload</code> then <code>THROW 0x8000 + i</code>, and <code>@trap_payload</code> in the handler.
+Caldril adds a checked <code>@cast</code> of the payload to its class at the catch, so the catch's local is typed without relying on an unchecked register move.</p>
+<p><strong>Std's codes</strong> (STD-CORE-013): <code>Std.SourceArray.InvalidLength</code> and <code>.EmptyArray</code>; <code>Std.SourceString.InvalidPosition</code>, <code>.UnsupportedCase</code>, <code>.InvalidLength</code> and <code>.InvalidCount</code>; <code>Std.DependencyCycle</code> and <code>Std.DependencyFailed</code>.
+Each keeps its message and carries no payload.
+Std's <code>@assert</code> checks stay <code>AssertFail</code>, and its 32 throws of catalogue codes keep them.</p>
+<p><strong>What a catch sees now.</strong></p>
+<table>
+<thead>
+<tr><th>Raised</th><th>Caldril <code>catch (AssertFail)</code></th><th>Caldril <code>catch</code> of the code</th><th>TypeScript <code>catch</code></th><th>Legacy frontend <code>catch</code></th></tr>
+</thead>
+<tbody>
+<tr><td>a Caldril <code>assert</code> failure</td><td>yes</td><td>(it is <code>AssertFail</code>)</td><td>no</td><td>yes</td></tr>
+<tr><td>Std's <code>Std.SourceArray</code> and <code>Std.SourceString</code> codes</td><td>no (yes before)</td><td>yes</td><td>no</td><td>yes (it catches them by name)</td></tr>
+<tr><td><code>Std.DependencyCycle</code>, <code>Std.DependencyFailed</code></td><td>no (yes before)</td><td>yes</td><td>no</td><td>no (yes before; deferred, below)</td></tr>
+<tr><td>a TypeScript <code>throw</code> (<code>&lt;project&gt;.Caldril.TypeScript.Runtime.Error</code>)</td><td>no</td><td>not exercised: no Caldril module references a TypeScript project module yet</td><td>yes</td><td>no</td></tr>
+</tbody>
+</table>
+<p><strong>The frozen legacy TypeScript frontend</strong> keeps CMP-TS-010: its throws are <code>AssertFail</code>, and its catch also catches the six codes of <code>Std.SourceArray</code> and <code>Std.SourceString</code>, its runtime, with one handler per code entering a shared body.
+A rethrow in that body rethrows what its handler caught.
+</p>
+<p><strong>Verified.</strong>
+<code>rl run compiler.test</code>: Caldril.Compiler.Tests keeps exactly the base's 16 failures, by name; the new <code>ErrorCodeLanguageTests</code> and <code>ErrorCodeSyntaxTests</code> pass, and the legacy TypeScript tests that catch Std's errors pass unchanged.
+The numbers are in the branch's commit messages.</p>
+</section>
+</article>

@@ -1,0 +1,4 @@
+# STD-STR ids: see README.html. Pending lines are numbered at merge, in file order.
+# width 3
+018 01M8FJBVHHK3AFD6PMC46GSV7G string-cut
+019 01M8GCNJFF7MAY72R440RZXCSM string-parse-f64-or-nan

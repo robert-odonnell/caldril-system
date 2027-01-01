@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Class views, union reads and runtime library members</title>
+<article id="3A5Q3B1S8C" data-kind="log">
+<h1>Class views, union reads and runtime library members</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="Y9Q50PFF79" data-kind="section">
+<h2>Class method dispatch</h2>
+<p>A call through an interface evaluates all arguments in source order.
+Its slot forwards the prefix the implementation takes, dispatches on the original receiver and returns the result in the interface's carrier.
+Function-type variance determines whether each argument and the result can enter its destination unchanged.
+For example, returning a derived class as its base or a reference in its nullable form preserves the value.
+Returning a number as a mixed union would require boxing.
+The diagnostic identifies the method and the incompatible position.</p>
+<p>A generic instance supplies an interface wherever its members at those type arguments meet the member rules, including the readonly and writable-field checks.
+The class conformance closure installs slots on its template.
+A template can also be instantiated at arguments that never supply that view.
+Its slot bodies therefore use checked conversions at the boundary between a type parameter and a fixed scalar.
+An unchecked move from a type parameter to a number would fail verification when the program also creates the class at string.
+All calls and field writes through a view address the same instance.
+<a href="14-owner-decisions-2026-11-26.html">Owner item 78</a></p>
+</section>
+<section id="6D11P493W9" data-kind="section">
+<h2>Reading unions</h2>
+<p>Object destructuring keeps the source in a local and reads the named properties in order.
+Each read uses the same field, getter or interface slot as a property access, with the checker's type of that property across the union.
+If a declaration is refused, its binding elements are marked too, so later reads and captures do not produce storage errors.</p>
+<p>Several object types can share a runtime interface even when their static field types differ.
+For a column containing a string array or a number array, the getter returns the array reference in an object slot.
+The union read takes that slot directly into the joined type.
+Testing the runtime interface and then narrowing to the first arm's array type would trap for a column holding the other array.
+Indexing and length test the array's own element stamp.
+Only the selected branch reads the array and evaluates the index.</p>
+<p>Two error subclasses can each declare a field that their common runtime base omits.
+A union read selects the subclass that owns the field.
+Reading a union of narrowed cause types also selects the subclass so its readonly override checks the stored value.</p>
+</section>
+<section id="593CJN3TRA" data-kind="section">
+<h2>Runtime library</h2>
+<p>The three overloads of <code>reduceRight</code> mirror <code>reduce</code> on both array interfaces.
+Both use the same accumulator loop.
+A right fold starts at the original last index, taking that element as its seed when no seed was supplied.
+A callback can truncate the array.
+Indices removed before their turn are skipped.</p>
+<p>The shared runtime error classes accept an optional options object.
+The base constructor copies its cause into the ordinary nullable object cell for <code>unknown</code>.
+The private thrown object carrier puts its payload after the three inherited fields.
+A readonly cause override uses the same storage.
+A read checks its declared type because a base-typed alias can write the cell.
+Section 11's exact test for an unknown value applies to the present type.
+A writable override keeps the unknown type.
+The compiler reconstructs the optional constructor parameter of an imported error subclass from its published declaration and ABI.
+<a href="14-owner-decisions-2026-11-26.html">Owner item 79</a></p>
+</section>
+<section id="NKYD7RQBVB" data-kind="section">
+<h2>Diagnostics</h2>
+<p>Wave 18 already constructs fresh literals in conditional and async return contexts.
+Both <code>shift-roster</code> and <code>cart-promotions</code> exercise that path in the corpus.
+A conversion from an existing variable or property identifies the source expression and the conflicting member.
+An object that TypeScript accepts only by decomposing a discriminant gets R5 at the conversion site.
+The representation check records it for the shape check so a generic implementation-gap diagnostic cannot take precedence.</p>
+</section>
+<section id="GAHPFAX2AM" data-kind="section">
+<h2>Corpus measurement</h2>
+<p>At <code>3ea082c9</code>, 165 of 180 programs passed.
+On this stream, 172 of 180 pass.
+All seven assigned programs compile, exit successfully and print their expected output.
+The source and expected output of each program are unchanged.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>First remaining cause</th></tr>
+</thead>
+<tbody>
+<tr><td>approval-workflow</td><td><code>machine.ts:85:35</code> cannot convert the parameter <code>S</code> to its string constraint.</td></tr>
+<tr><td>async-circuit-breaker</td><td><code>main.ts:45:7</code> needs a different carrier for the generic fallback callback's first parameter.</td></tr>
+<tr><td>codec-combinators</td><td><code>orders.ts:85:25</code> needs <code>Codec&lt;string | null&gt;</code> where the body carries <code>Codec&lt;Object | null&gt;</code>.</td></tr>
+<tr><td>collection-kit</td><td><code>maps.ts:113:33</code> cannot compare narrowed <code>K &amp; ({} | null)</code> with <code>K</code>.</td></tr>
+<tr><td>fp-toolkit</td><td><code>ordering.ts:47:48</code> cannot convert <code>K</code> to its <code>string | number</code> constraint.</td></tr>
+<tr><td>interval-tree</td><td><code>tree.ts:226:19</code> cannot capture the recursive local <code>visit</code> whose type names a type parameter.</td></tr>
+<tr><td>parser-combinators</td><td><code>config.ts:87:15</code> needs <code>Parser&lt;string | null&gt;</code> where the body carries <code>Parser&lt;Object | null&gt;</code>.</td></tr>
+<tr><td>poker-hands</td><td><code>combinatorics.ts:22:3</code> declares a block-local function inside a generic function.</td></tr>
+</tbody>
+</table>
+<p>Two earlier refusal tests now have executable expectations.
+An undeclared generic class view supports a write through the interface, observed through the original object.
+A generic class's <code>toString</code> supplies the structural constraint used by a generic function.
+Both changes follow owner item 78.</p>
+</section>
+<section id="HETK932EAY" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td>0 warnings and 0 errors</td></tr>
+<tr><td>TypeScript frontend</td><td>1,801/1,801</td></tr>
+<tr><td>Corpus recording</td><td>181/181 checks, 172/180 programs pass</td></tr>
+<tr><td>Executable reference cases compared with Node 24.22.3</td><td>10/10</td></tr>
+<tr><td>Caldril compiler</td><td>2,334/2,334</td></tr>
+<tr><td>RMOD fragments</td><td>362/362</td></tr>
+<tr><td>Index</td><td>58/58</td></tr>
+<tr><td>Native VM</td><td>8/8</td></tr>
+<tr><td>Portable WASM tests</td><td>180/180</td></tr>
+<tr><td>Native and WASM output bytes and exit status</td><td>915/915 modules match</td></tr>
+</tbody>
+</table>
+</section>
+</article>

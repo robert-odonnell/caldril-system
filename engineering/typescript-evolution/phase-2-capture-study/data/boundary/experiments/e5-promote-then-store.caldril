@@ -1,0 +1,11 @@
+// E5: the child promotes the value it built and THEN stores it into the parent-owned object:
+// the manual form of a "promote + write-back". (Parent object is in the root store here.)
+using Std;
+class Box { mut n: i32; mut other: Box?; }
+async fn fill(b: Box) -> i32 { let c = new Box(); c.n = 9; b.other = @promote<Box>(c); return 0; }
+fn main() -> i32 {
+  let b = new Box();
+  fill(b).get();
+  @print_i32(b.other!.n);
+  return 0;
+}

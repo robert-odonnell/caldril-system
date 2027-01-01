@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Bytecode verification</title>
+<article id="VM-VERIFY" data-kind="specification">
+<h1>Bytecode verification</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Bytecode verification</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-OPCODES</li></ul></td></tr>
+</table>
+<p>This chapter specifies the pre-execution checks for a function's bytecode and metadata in the context of its owning module.
+Verification must accept the function or report the first failing check.</p>
+<p>The checks cover metadata shape, exception tables, decoding, operand bounds, target validity, and the type and role checks enabled by available metadata, including the kinds and, once types are linked, the exact types of register moves and of the other instructions that write or read a typed register: constants, integer results, field access, returns, call results and closure-call sites.
+The run-time handle checks keep memory safe but cannot stop type confusion: they cannot tell integer bits that happen to name a live object from a reference, nor stop one class's reference field from being read as another class's integer, so these are checked against declared types before anything runs.
+Loading and generic instantiation determine when re-verification is required.
+Passing these checks establishes the properties specified here; runtime execution and trap behavior are governed separately.</p>
+<section id="XDV48B5WHR" data-kind="section">
+<h2>Model</h2>
+<p>The verifier runs a fixed sequence of checks per function: metadata-table shape, then handler/try-region bounds, then a single linear decode loop that applies per-opcode structural and (where metadata is present) type/role checks.
+Any failure at any stage aborts immediately with one diagnostic.</p>
+<pre><code data-lang="mermaid">flowchart TD
+    A[VmFunction] --&gt; B{regTypes/localTypes/regRoles/\nlocalRoles:\nempty or exactly sized?}
+    B -- no --&gt; X1[fail: invalid type or role table]
+    B -- yes --&gt; C{handler PCs in range,\ncatch PCs unique;\ntry regions in range?}
+    C -- no --&gt; X2[fail: invalid handler pc /\nduplicate catch handler pc /\ninvalid try region]
+    C -- yes --&gt; E[decode loop: pc = 0 .. code.size()]
+    E --&gt; F{decode ok?}
+    F -- no --&gt; X4[fail: invalid opcode /\ntruncated opcode]
+    F -- yes --&gt; G{per-opcode structural +\ntype/role checks}
+    G -- violated --&gt; X5[fail: opcode-specific message]
+    G -- ok --&gt; E
+    E -- pc reached code.size --&gt; H[verified]</code></pre>
+</section>
+<section id="FKNKKZ8YTF" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-VER-001" data-kind="rule">
+<h3>VM-VER-001 — fail-fast, single diagnostic</h3>
+<ol>
+<li id="VM-VER-001(1)" data-kind="clause">
+<p><code>verify()</code> walks a module's functions in order and stops at the first function that fails; <code>verifyFunction()</code> checks one function against its owning module image, and both share the same fail-fast discipline within a function — the first violated check aborts verification immediately, with no error budget and no accumulation of multiple diagnostics.</p>
+</li>
+<li id="VM-VER-001(2)" data-kind="clause">
+<p>An invalid opcode byte or a truncated operand read during decoding is reported through the same path as a semantic violation.</p>
+</li>
+<li id="VM-VER-001(3)" data-kind="clause">
+<p>Every diagnostic states the owning function's name (or <code>&lt;anon&gt;</code>) and the failing instruction's program counter as a 4-digit hex offset.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-002" data-kind="rule">
+<h3>VM-VER-002 — optional metadata tables are all-or-nothing</h3>
+<ol>
+<li id="VM-VER-002(1)" data-kind="clause">
+<p>A function's register/local type tables (<code>regTypes</code>, <code>localTypes</code>), and role tables (<code>regRoles</code>, <code>localRoles</code>) must each be entirely empty or exactly sized to the function's register or local count; a partially populated table is rejected before any instruction is decoded.</p>
+</li>
+<li id="VM-VER-002(2)" data-kind="clause">
+<p>An empty optional table skips the checks that use that table when present.
+Instruction structure, register and local indices, branch targets, constant and call operands, exception boundaries and intrinsic call windows remain subject to verification.
+An opcode that explicitly requires type evidence, such as a typed array access, is rejected when that evidence is absent.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+An empty optional table states that a category of evidence is absent for the whole function.
+A partial table would leave the checker unable to tell an intentionally omitted category from a missing entry.
+Each instruction's own rule decides whether absent type evidence is fatal.
+For example, a typed array access needs proof of its operand kinds.</p>
+</section>
+<section id="VM-VER-003" data-kind="rule">
+<h3>VM-VER-003 — handler and try-region bounds</h3>
+<ol>
+<li id="VM-VER-003(1)" data-kind="clause">
+<p>Every exception handler's <code>handlerPc</code> must address an in-bounds instruction offset, and no two <code>catch</code> handlers may share a handler PC; <code>finally</code> handlers are not checked against each other or against <code>catch</code> handlers for duplication.</p>
+</li>
+<li id="VM-VER-003(2)" data-kind="clause">
+<p>Every try region is a non-empty, in-bounds half-open PC range whose handler slice lies within the function's handler table; the verifier rejects any other region with <code>invalid try region</code> or <code>invalid try handlers</code> and checks nothing more about it.
+Alignment is the module reader's: a function or template body read from RMOD is refused unless each region's start is an instruction boundary and its exclusive end is an instruction boundary or the end of the code.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A region only selects the instructions whose start lies inside it: the unwinder compares an instruction's PC against it and never runs from its bounds, so a bound inside an instruction cannot run unchecked bytes, as a handler PC could (<code>VM-VER-010(4)</code>).</p>
+</section>
+<section id="VM-VER-004" data-kind="rule">
+<h3>VM-VER-004 — a frame holds no struct and no address</h3>
+<ol>
+<li id="VM-VER-004(1)" data-kind="clause">
+<p>The loader refuses a function or template body whose frame has local memory, a return memory size or a local kept in memory: <code>function 'run' has a struct or an address in its frame, which modules no longer use: build the module again with a current compiler</code>.
+The assembler's verifier refuses the same frames.</p>
+</li>
+<li id="VM-VER-004(2)" data-kind="clause">
+<p>Both refuse a frame with a register or local of the value kind <code>Address</code> in the same words.</p>
+</li>
+<li id="VM-VER-004(3)" data-kind="clause">
+<p>So every local is one cell, which <code>ld_local</code> and <code>st_local</code> reach by its index.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-005" data-kind="rule">
+<h3>VM-VER-005 — a Transport slot is an untyped staging cell</h3>
+<ol>
+<li id="VM-VER-005(1)" data-kind="clause">
+<p>A register or local with the Transport role holds a value of any kind on its way to where it is used, so the kind rule of <code>VM-VER-013</code> and the exact-type rule of <code>VM-VER-014</code> do not apply to a move into or out of it.
+Every other <code>mov</code>, <code>ld_local</code> and <code>st_local</code> is held first to the capability check of <code>VM-VER-011(2)</code>, then to <code>VM-VER-013</code>, and after linking to <code>VM-VER-014</code>.</p>
+</li>
+<li id="VM-VER-005(2)" data-kind="clause">
+<p>No instruction makes or takes an address: those that did are removed (<code>OPCODE-003(1)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-006" data-kind="rule">
+<h3>VM-VER-006 — typeid is excluded from ordinary operations</h3>
+<ol>
+<li id="VM-VER-006(1)" data-kind="clause">
+<p>Ordinary constants, unary operations, binary arithmetic, bitwise operations and comparisons exclude type witnesses.
+Integer equality and inequality allow two type witnesses together.</p>
+</li>
+<li id="VM-VER-006(2)" data-kind="clause">
+<p>A declaration has no value representation.
+Reject frame value kind 4, VM register kind 8 and instruction byte 39. A provision operand identifies a declaration through RMOD-SECTIONS-011.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-007" data-kind="rule">
+<h3>VM-VER-007 — exact-type witnesses for boxing, interfaces, construction and type operations</h3>
+<ol>
+<li id="VM-VER-007(1)" data-kind="clause">
+<p><code>make_iface</code> carries a designated witness operand that must be tagged <code>typeid</code>, alongside a destination and a source fixed to <code>object</code>.</p>
+</li>
+<li id="VM-VER-007(2)" data-kind="clause">
+<p>A witness register carrying any other tag is rejected before the operation is trusted.</p>
+</li>
+<li id="VM-VER-007(3)" data-kind="clause">
+<p><code>TYPE_TEST</code>, <code>CAST</code> and <code>CAST_NONNULL</code> require a typed source register with reference representation.
+Each instruction has one <code>ConstTid</code> patch with purpose <code>ExactType</code> on operand 2, encoded as <code>0xffffffff</code> until linked.
+The loader resolves the type in the enclosing ordinary function or template instantiation.
+<code>NEW_OBJ</code> has the same patch on operand 1, and its register holds the patched type.
+<code>CAST_NONNULL</code> also requires a valid module string-pool index for its null diagnostic.</p>
+</li>
+<li id="VM-VER-007(4)" data-kind="clause">
+<p><code>TYPE_TEST</code> writes an ordinary Boolean register.
+The cast destination holds the resolved target's value and representation.
+A scalar unboxes into its matching scalar slot or generic ABI cell, an aggregate stays boxed, and a structural shape uses an ordinary object slot as specified by <code>VM-LOAD-016(4)</code>.
+Transport, capability and type-witness destinations are excluded.</p>
+</li>
+<li id="VM-VER-007(5)" data-kind="clause">
+<p><code>IS_ABSENT</code> reads a typed reference register, or a generic ABI cell of reference representation, and writes an ordinary Boolean register.
+Scalar, capability, type-witness and transport sources are excluded.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-008" data-kind="rule">
+<h3>VM-VER-008 — call register windows and fixed receivers</h3>
+<ol>
+<li id="VM-VER-008(1)" data-kind="clause">
+<p><code>call</code> requires the caller to reserve more registers than the callee's declared argument count, and the callee to declare no more arguments than locals.</p>
+</li>
+<li id="VM-VER-008(2)" data-kind="clause">
+<p><code>call_closure_window</code> or <code>call_adapted</code> takes its argument count, the closure included, from its site's signature, and the window from its base must fit within the caller's register count; because no closure target is resolved at verify time, that count is never checked against any callee's actual arity.
+Its function's closure site table must hold an entry at that instruction: every <code>call_closure_window</code> or <code>call_adapted</code> names its site signature in Closure evidence (<code>VM-LOAD-015(1)</code>), from which the reader records the site; otherwise verification fails with <code>closure window has no resolved site</code>.
+The site is held to its signature at load (<code>VM-VER-019</code>) and its closure at run time (<code>VM-EXEC-017</code>).</p>
+</li>
+<li id="VM-VER-008(3)" data-kind="clause">
+<p><code>call_iface_window</code> and <code>call_virt_window</code> take their argument count from their site's signature under the same frame check, with one more requirement: a flags operand that is <code>0</code> or <code>1</code> for <code>call_virt_window</code> and for <code>call_iface_window</code> (flag bits 1 to 15 are reserved and rejected).
+A <code>call_iface_window</code> with flags <code>1</code> (a raw receiver, <code>VM-EXEC-015</code>) also requires its function's interface site table to hold an entry at that instruction (<code>VM-LOAD-015(2)</code>); a <code>call_virt_window</code> with flags <code>1</code> (a virtual generic call, <code>VM-GEN-011(3)</code>) requires a resolved generic virtual site at that instruction, the one its slot operand names.
+The interface-method-slot and vtable-slot indices themselves are accepted without existence checks here; the loader checks each <code>call_iface_window</code> slot against its interface's contract (<code>VM-LOAD-015(3)</code>).</p>
+</li>
+<li id="VM-VER-008(4)" data-kind="clause">
+<p>The fixed-window instructions above use transport registers for staged arguments.
+For <code>call_window</code> and <code>call_import_window</code>, the resolved signature determines the argument count.
+The complete window must fit in the caller frame.
+An empty window may start at the end of the frame.
+Each argument must agree with the corresponding parameter.
+A void or never result requires destination <code>0xffff</code>.
+A value result requires an in-frame register that accepts the declared result.
+A destination may overlap the input window.
+An explicit closure, interface or virtual call requires signature evidence at its instruction offset.
+The verifier checks the complete window and result against that signature, including the closure or receiver at the base, and links the method signature to its dispatch slot.
+A checked closure may consume fewer arguments than its caller supplies (VM-EXEC-017).</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A fixed-window call stages its operands in transport registers.
+An explicit window lets the producer name a contiguous input range and the actual result register; its verified signature lets the loader check the typed arguments and destination, and avoids moving values into and out of a staging area.
+Fixed windows serve the existing calling convention, and a call needs both forms only for a concrete compatibility or producer requirement.</p>
+</section>
+<section id="VM-VER-009" data-kind="rule">
+<h3>VM-VER-009 — intrinsic arity and the isolate-spawn window</h3>
+<ol>
+<li id="VM-VER-009(1)" data-kind="clause">
+<p><code>call_intrinsic</code> requires its declared argument-count operand to equal the intrinsic id's fixed machine arity and requires the function to reserve one register beyond that argument window for the result.
+An intrinsic whose operation is an instruction is rejected, naming that instruction: <code>CAST</code>, <code>TYPE_TEST</code>, <code>F64_REM</code>, <code>PROVIDER_CREATE</code> or <code>ISOLATE_SPAWN</code>.
+A retired one is rejected by name, whatever its arguments are (<code>INTRINSIC-002(5)</code>).</p>
+</li>
+<li id="VM-VER-009(2)" data-kind="clause">
+<p><code>isolate_spawn</code> itself requires the function to reserve at least four registers and, when register types are known, tags all four of <code>r0</code> (destination), <code>r1</code> (closure), <code>r2</code> (arguments), and <code>r3</code> (grant manifest) <code>handle</code> — its register window is fixed by opcode identity, not derived from an encoded argument count, and execution re-checks the same <code>r0..r3</code> minimum before it reads any operand (<code>INTRINSIC-006(2)</code>).</p>
+</li>
+<li id="VM-VER-009(3)" data-kind="clause">Every public intrinsic that <code>call_intrinsic</code> may name declares a kind for <code>r0</code> and for each argument register: its result, its type witnesses and its parameters, in that order.
+The kinds come from the types in its table entry.
+Both verifiers hold each register of the call to its declared kind, and the loader types every register of a module's functions.
+A result or parameter whose type is a type parameter puts no condition on its register, because the call's witness decides its kind.
+An Ordinary register has that kind, where a reference may also be declared <code>handle</code>.
+A Transport register is a staging cell (<code>VM-VER-015(1)</code>), and the intrinsic checks what it holds when the call runs.
+A GenericAbi register is refused.
+A void result puts no condition on <code>r0</code>.</li>
+</ol>
+</section>
+<section id="VM-VER-010" data-kind="rule">
+<h3>VM-VER-010 — branch, resume, and rethrow targets stay in bounds</h3>
+<ol>
+<li id="VM-VER-010(1)" data-kind="clause">
+<p><code>br</code>, <code>br_true</code>, <code>br_false</code>, <code>try_elem</code>, <code>try_unit</code>, <code>enter_finally</code>, and <code>rethrow_handler</code> each compute an absolute target as the next instruction's PC plus a signed offset and reject the instruction if that target falls outside the function's code; <code>br_true</code>/<code>br_false</code> also reject a <code>typeid</code>- or capability-tagged condition register.</p>
+</li>
+<li id="VM-VER-010(2)" data-kind="clause">
+<p><code>rethrow_handler</code>'s target must additionally name the <code>handlerPc</code> of a registered <code>catch</code> handler, but <code>enter_finally</code>'s resume target is not checked against the registered <code>finally</code> handlers.</p>
+</li>
+<li id="VM-VER-010(3)" data-kind="clause">
+<p><code>end_finally</code> receives no verifier check beyond successful decode; <code>throw</code> receives only the check that its code operand names a code (<code>VM-TRAP-016(1)</code>).</p>
+</li>
+<li id="VM-VER-010(4)" data-kind="clause">
+<p>Every one of those targets, and every handler's <code>handlerPc</code>, is the first byte of an instruction of the function.
+A branch into the middle of an instruction is rejected with "branch target is inside an instruction", <code>enter_finally</code>'s resume target with "resume target is inside an instruction", and a handler with "handler pc is inside an instruction". With the entry at offset 0 and each call returning to the instruction after it, the instructions a verified function executes are therefore exactly the ones this chapter's rules checked: no operand's bytes are ever run as code.</p>
+</li>
+<li id="VM-VER-010(5)" data-kind="clause">Every entry including the default of <code>BR_TABLE</code> must be a complete <code>BR</code> in this function.
+Each is subject to clauses 1 and 4. Neither an empty table nor one with more than 65,535 non-default entries is valid.</li>
+<li id="VM-VER-010(6)" data-kind="clause">A miss of <code>TRY_ELEM</code> or <code>TRY_UNIT</code> kills the destination.
+Before a read, all paths from that edge must define the register again.
+This includes implicit inputs, back edges and handler paths, those of <code>AWAIT</code> and <code>PROVIDER_CREATE</code> too.
+An instruction that may throw reaches its handlers before it defines its destination.
+The hit must fall through to an instruction and defines the destination.
+Neither input may alias it.</li>
+<li id="VM-VER-010(7)" data-kind="clause">Start the proof at every miss and follow instruction edges until a fresh definition.
+Refuse more than 1,000,000 proposed (PC, register) visits per function, counting duplicates.
+Count each handler as reachable at a possible throw.
+Refuse a still-undefined register at an unresolved dynamic resume or an implicit argument window that may include it.</li>
+</ol>
+</section>
+<section id="VM-VER-011" data-kind="rule">
+<h3>VM-VER-011 — capabilities are never reinterpreted integers</h3>
+<ol>
+<li id="VM-VER-011(1)" data-kind="clause">
+<p><code>cap</code>-tagged registers are excluded everywhere <code>typeid</code> registers are — constants, unary, binary arithmetic/bitwise/comparison, and branch conditions — and additionally from <code>i32_eq</code>/<code>i32_ne</code>: capabilities have no equality.</p>
+</li>
+<li id="VM-VER-011(2)" data-kind="clause">
+<p><code>mov</code>, <code>ld_local</code>, and <code>st_local</code> reject moving a value between a <code>cap</code> slot and a slot of any other kind, unless the other slot has <code>GenericAbi</code> or <code>Transport</code> role, so a capability register is only ever filled by an intrinsic that minted it or by another capability slot.
+It is applied before every other rule about the move (<code>VM-VER-005(1)</code>).</p>
+</li>
+<li id="VM-VER-011(3)" data-kind="clause">
+<p>Calls to retired intrinsic identities (<code>CONTRACT-INTRINSICS</code>) are rejected.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-012" data-kind="rule">
+<h3>VM-VER-012 — numeric operands carry their kinds</h3>
+<ol>
+<li id="VM-VER-012(1)" data-kind="clause">
+<p>When register types are known, <code>f64_add</code>, <code>f64_sub</code>, <code>f64_mul</code>, <code>f64_div</code>, <code>f64_rem</code> and <code>f64_neg</code> require <code>f64</code> destination and operands, and the <code>f64</code> comparisons <code>f64</code> operands and a <code>bool</code> destination.</p>
+</li>
+<li id="VM-VER-012(2)" data-kind="clause">
+<p><code>u8_wrap</code> writes <code>u8</code> from an <code>i32</code>, <code>u8</code> or <code>i64</code> source.</p>
+</li>
+<li id="VM-VER-012(3)" data-kind="clause">
+<p>The conversions <code>i32_to_f64</code>, <code>i64_to_f64</code> and <code>f64_to_i32</code> require their source and destination kinds (an <code>i32</code> source also accepting <code>u8</code>), <code>f64_const</code> requires an <code>f64</code> destination, and <code>ld_field64</code> and <code>st_field64</code> require an <code>i64</code> or <code>f64</code> value register.</p>
+</li>
+<li id="VM-VER-012(4)" data-kind="clause">
+<p>No instruction computes on an <code>f32</code> or an <code>i64</code>: a value of either is moved, stored, loaded and passed, and an <code>i64</code> is also converted (clauses 2 and 3).</p>
+</li>
+<li id="VM-VER-012(5)" data-kind="clause">
+<p>At execution, <code>ld_field64</code> and <code>st_field64</code> trap <code>TypeMismatch</code> unless both of the field's slots are scalar, or the field is a type-parameter field whose exact instantiated type is <code>i64</code> or <code>f64</code> (its low slot a generic reference slot read by that scalar type), so 64-bit bits never land in a reference or capability slot.</p>
+</li>
+<li id="VM-VER-012(6)" data-kind="clause">
+<p>The <code>i32_*</code> opcodes accept <code>u8</code> registers, which is how <code>u8</code> arithmetic runs; they do not check <code>f32</code> registers, because an <code>f32</code> bit pattern read as an integer is a wrong value but not an unsafe one.
+<code>i32_shr_u</code> requires <code>i32</code> operands and destination, <code>u32_to_f64</code> an <code>i32</code> source and an <code>f64</code> destination, and <code>f64_to_i32_wrap</code> an <code>f64</code> source and an <code>i32</code> destination (an <code>i32</code> operand also accepts <code>u8</code>).</p>
+</li>
+<li id="VM-VER-012(7)" data-kind="clause">
+<p><code>ld_field_wide</code> and <code>st_field_wide</code> trap <code>TypeMismatch</code> unless the field's high slot is scalar and neither slot is a capability; <code>st_field_wide</code> writes both halves when the field's exact type is <code>i64</code> or <code>f64</code>, and otherwise writes the low half under the ordinary reference write barrier and clears the high slot.</p>
+</li>
+<li id="VM-VER-012(8)" data-kind="clause">Indexed checked operations accept ordinary i32 or f64 keys.
+<code>UNIT_CODE</code> requires f64 for both key and result.
+<code>GUARD</code> requires an ordinary Boolean.
+<code>BR_TABLE</code> requires an ordinary i32.
+These instructions require positive evidence even where a register table would otherwise be optional.</li>
+</ol>
+</section>
+<section id="VM-VER-013" data-kind="rule">
+<h3>VM-VER-013 — register moves keep their value's kind</h3>
+<ol>
+<li id="VM-VER-013(1)" data-kind="clause">
+<p>When register types are known (and, for <code>ld_local</code> and <code>st_local</code>, local types too), a <code>mov</code>, <code>ld_local</code>, or <code>st_local</code> whose two sides both carry the Ordinary role must move between kinds that agree under clause 2; one that does not is rejected after the capability check of <code>VM-VER-011(2)</code>, naming both kinds.</p>
+</li>
+<li id="VM-VER-013(2)" data-kind="clause">
+<p>Two kinds agree when they are the same kind; when both are reference kinds (<code>string</code>, <code>array</code>, <code>object</code>, <code>handle</code>), whose heaps the run-time handle tag keeps apart (<code>VM-VAL-003(2)</code>) and whose exact types <code>VM-VER-014</code> checks; or when an <code>i32</code> destination receives a <code>u8</code> (zero-extended) or an <code>i64</code> (its low half, <code>VM-VAL-001(3)</code>, the wrap both compilers emit as a move).
+Every other pair is rejected: a scalar into a reference slot, a reference into a scalar slot, an <code>f64</code> into an <code>i64</code> slot or the reverse, an <code>f32</code> into an <code>i32</code> slot, and a type id into any other kind.</p>
+</li>
+<li id="VM-VER-013(3)" data-kind="clause">
+<p>A Transport slot remains an untyped staging cell, and a GenericAbi cell holds whatever its exact type is: moves to or from either are left to <code>VM-VER-005(1)</code>, <code>VM-VER-011(2)</code> and, at load, <code>VM-VER-014</code>.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-014" data-kind="rule">
+<h3>VM-VER-014 — at load, register moves keep their exact types</h3>
+<ol>
+<li id="VM-VER-014(1)" data-kind="clause">
+<p>Once the program's runtime types and class chains are linked, the loader holds every <code>mov</code>, <code>ld_local</code>, and <code>st_local</code> of every closed function and stamped template body, neither side a Transport slot, to the exact types its two slots declare: a closed function's through its RMOD frame and its module's type mapping, a stamped body's from its instantiation.
+A function that declares no exact types (an in-memory image) is not checked.
+A move that does not agree fails the load with <code>vm.load: fn &lt;name&gt; &lt;op&gt; cannot move &lt;source&gt; into &lt;destination&gt; storage at pc=0x&lt;pc&gt;</code>.</p>
+</li>
+<li id="VM-VER-014(2)" data-kind="clause">
+<p>A GenericAbi cell carries its exact type's representation: a non-nullable scalar's bits, or a reference for a reference type, a nullable type, or an aggregate, which travels as its box.
+A move to or from a GenericAbi slot must agree with the other side's representation (an ordinary slot's is its kind's), two scalars must be the same exact type, and two references must agree under clauses 3 to 5.</p>
+</li>
+<li id="VM-VER-014(3)" data-kind="clause">
+<p>Two class types agree when they are the same class or one is an ancestor of the other: an upcast, or a narrowing the compiler proved by a run-time test the loader does not see.
+Two classes neither of which derives from the other share no object, and a move between them is rejected.</p>
+</li>
+<li id="VM-VER-014(4)" data-kind="clause">
+<p>Two array types agree when their element types are the same, or are reference types that agree under this rule; arrays of different scalar element types are rejected.</p>
+</li>
+<li id="VM-VER-014(5)" data-kind="clause">
+<p>Function types and classes that are closures agree under <code>VM-VER-017(3)</code>.
+Every other pair of reference types agrees: an erased <code>object</code> or <code>handle</code>, an interface, a union and its members, a string and an object, which the run-time handle checks tell apart (<code>VM-VAL-003(2)</code>).
+Nullability is not checked: a narrowing from a nullable type is the compiler's, and a null traps at its use.</p>
+</li>
+<li id="VM-VER-014(6)" data-kind="clause">
+<p>The RMOD assembler's verifier applies <code>VM-VER-013</code> identically and <code>VM-VER-014</code> as far as one module shows it: a GenericAbi slot whose exact type is closed, and two classes, or two arrays of classes, that the module itself defines, whose chains it knows whole because an imported class never derives from a class of the module importing it.
+Imported chains and stamped bodies are left to the loader.</p>
+</li>
+<li id="VM-VER-014(7)" data-kind="clause">
+<p>At execution, an array allocated with a class element type accepts an absent reference, an instance of that class, or an instance of a subclass.
+Storing another live reference traps with <code>TypeMismatch</code> before the element changes.
+A virtual call checks the receiver against the dispatch class resolved from that site's evidence before selecting its method.
+An unrelated class traps with <code>TypeMismatch</code>, even if it implements the same slot.
+A generic virtual site selects only implementations of its resolved dispatch class and subclasses (<code>VM-GEN-011</code>).
+The existing handle, field storage and capability checks (<code>VM-VAL-003</code>, <code>VM-VAL-009</code> and <code>VM-CAP-002</code>) also apply.</p>
+</li>
+<li id="VM-VER-014(8)" data-kind="clause">
+<p>A typed array get or set requires an array register, an Ordinary index register of the opcode's type (i32 or f64), and an element register whose exact type and representation agree with the array's element under clauses 2 to 6. A byte array may use an Ordinary i32 register for its element (VM-LAYOUT-003(3)).
+A typed array length requires an array register and an Ordinary f64 result.</p>
+</li>
+<li id="VM-VER-014(9)" data-kind="clause"><code>TRY_ELEM</code>, <code>ELEM_AT</code> and <code>SET_OR_APPEND</code> require an ordinary non-null array and an ordinary element of exactly its declared type and nullability.
+Check this before execution and compare the actual array element id before accessing its storage or reporting a miss.
+<code>TRY_UNIT</code> and <code>UNIT_CODE</code> require a non-null string, and <code>TRY_UNIT</code> produces a non-null string.
+<code>I32_TEST</code> requires an ordinary non-null Boolean result with Bool storage and an ordinary non-null Int32 source with I32 storage.
+Templates meet this before they are specialized.</li>
+<li id="VM-VER-014(10)" data-kind="clause">ARRAY_VIEW (177) encodes a u16 destination and source followed by an exact u32 type operand, all little-endian.
+Require the same patch, typed reference input and exact destination checks as CAST.
+An ordinary destination requires an array type.
+A generic destination takes its closed argument.
+A non-array argument follows CAST, including its refusal of capabilities and unresolved evidence.
+Neither a view nor a type test proves that a different element type can be written.</li>
+</ol>
+</section>
+<section id="VM-VER-015" data-kind="rule">
+<h3>VM-VER-015 — constants, integer results and field values keep their registers' kinds</h3>
+<ol>
+<li id="VM-VER-015(1)" data-kind="clause">
+<p>When register types are known, the instructions of clauses 2 to 7 are held to the kinds of the Ordinary registers they write or read, after their own checks of <code>VM-VER-005</code> to <code>VM-VER-012</code>; one that disagrees is rejected, naming the opcode and the kind (<code>&lt;op&gt; cannot write &lt;kind&gt; storage</code>, <code>&lt;op&gt; cannot read &lt;kind&gt; storage</code>).
+A Transport register remains an untyped staging cell (<code>VM-CAP-002(4)</code>) and a GenericAbi cell holds its exact type's representation, which clause 8 checks at load; neither is checked here.
+Register kinds are fixed for the whole function, so each instruction is checked on its own: no flow facts are needed, and none are kept for Transport registers.</p>
+</li>
+<li id="VM-VER-015(2)" data-kind="clause">
+<p><code>i32_const</code> and <code>bool_const</code> write 32-bit scalar bits, so their destination is an <code>i32</code>, <code>bool</code>, <code>u8</code> or <code>f32</code> register (an <code>f32</code> constant is its bit pattern).
+A reference register (<code>string</code>, <code>array</code>, <code>object</code>, <code>handle</code>) is written by <code>i32_const</code> only with the immediate 0 or 4, the absent references (<code>VM-VAL-003(1)</code>), and never by <code>bool_const</code>; <code>f64_const</code> writes an <code>f64</code> register (<code>VM-VER-012(3)</code>).</p>
+</li>
+<li id="VM-VER-015(3)" data-kind="clause">
+<p>The i32 and bool arithmetic, bitwise, comparison and unary opcodes (<code>i32_add</code>, <code>i32_and</code>, <code>i32_or</code>, <code>i32_xor</code>, <code>i32_shl</code>, <code>i32_shr</code>, <code>i32_lt</code>, <code>i32_eq</code>, <code>i32_ne</code>, <code>str_eq</code>, <code>bool_not</code>, <code>bool_and</code> and <code>bool_or</code>) write a 32-bit scalar register and read 32-bit scalar operands.
+<code>i32_eq</code> and <code>i32_ne</code> also compare references, by identity and against an absent reference, and two type ids (<code>VM-VER-006(2)</code>); <code>str_eq</code> reads its strings through any reference register.
+No other opcode of the family reads a reference as an integer, and none writes an integer result into a reference register.</p>
+</li>
+<li id="VM-VER-015(4)" data-kind="clause">
+<p><code>string_const</code> writes a reference register, and <code>new_obj</code> an object register.</p>
+</li>
+<li id="VM-VER-015(5)" data-kind="clause">
+<p>No instruction moves a value through an address (<code>VM-VER-005(2)</code>), so clauses 2 to 4 and 6 cover every instruction that writes or reads a typed register but a move, a call and an array access.</p>
+</li>
+<li id="VM-VER-015(6)" data-kind="clause">
+<p><code>ld_field</code> writes and <code>st_field</code> reads one 32-bit slot, so its value register is not an <code>i64</code> or <code>f64</code> register; <code>ld_field64</code> and <code>st_field64</code> move two (<code>VM-VER-012(3)</code>).</p>
+</li>
+<li id="VM-VER-015(7)" data-kind="clause">
+<p>A <code>call_closure_window</code> may write a typed result register: every site names its signature in Closure evidence (<code>VM-VER-008(2)</code>, <code>VM-LOAD-015(1)</code>), and the loader holds that register to the signature's result (<code>VM-VER-019(3)</code>).</p>
+</li>
+<li id="VM-VER-015(8)" data-kind="clause">
+<p>At load, once exact types are linked (<code>VM-VER-014(1)</code>), a GenericAbi cell of reference representation (<code>VM-VER-014(2)</code>) is written by <code>i32_const</code> only with the immediate 0 or 4 and by no other opcode of clauses 2 and 3, and a GenericAbi cell of scalar representation is not written by <code>string_const</code> or <code>new_obj</code>.
+A failure is reported as <code>VM-VER-014(1)</code>'s are.</p>
+</li>
+<li id="VM-VER-015(9)" data-kind="clause">
+<p>The RMOD assembler's verifier applies clauses 1 to 7 identically, and clause 8 where the cell's exact type is closed and the module shows its representation (<code>VM-VER-014(6)</code>).</p>
+</li>
+<li id="VM-VER-015(10)" data-kind="clause">
+<p>The VM and the RMOD assembler verify every operand of <code>FIBER_PENDING</code>, <code>FIBER_CLAIM</code>, <code>FIBER_FULFILL</code> and <code>FIBER_REJECT</code>.
+The numeric task ID occupies an ordinary <code>Int32</code> register.
+A typed operation instead reads a task register under VM-VER-017(6), including the fresh object in FIBER_PENDING.
+The settlement operand occupies an ordinary, non-null <code>Capability</code> register with exact built-in identity <code>Settlement</code>.
+The claim result occupies an ordinary <code>Boolean</code> register.
+Readers refuse missing register evidence, out-of-range operands, and mismatched physical or semantic descriptors.
+The same checks apply after template instantiation.</p>
+</li>
+<li id="VM-VER-015(11)" data-kind="clause">
+<p>The VM and the RMOD assembler verify the three register operands of <code>FIBER_FORWARD_FAULT</code> as the <code>Boolean</code> result, numeric ID or typed task and exact non-null <code>Settlement</code> capability of clause 10. The fourth operand is an unsigned 32-bit immediate.
+Its low 16 bits must name a valid THROW code in the defining module, bit 16 selects the settlement mode and bits 17 through 31 must be zero.
+Readers refuse missing evidence, wrong descriptors, out-of-range registers, reserved bits and unresolved code operands.
+These requirements also apply after template instantiation.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-016" data-kind="rule">
+<h3>VM-VER-016 — at load, field access keeps its field's storage and type</h3>
+<ol>
+<li id="VM-VER-016(1)" data-kind="clause">
+<p>Once runtime types and class layouts are linked, the loader holds every <code>ld_field</code> and <code>st_field</code> of every closed function and stamped template body whose base register is an Ordinary or GenericAbi slot of a class type to that class's layout: the field index must name a payload slot of the class, and the value register, unless it is a Transport slot, must agree with that slot under clauses 2 and 3. A disagreement fails the load with <code>vm.load: fn &lt;name&gt; &lt;op&gt; cannot move &lt;source&gt; into &lt;destination&gt; at pc=0x&lt;pc&gt;</code>, the field named by its class and slot, or <code>&lt;op&gt; names field slot &lt;n&gt;, which &lt;class&gt; does not have</code>.</p>
+</li>
+<li id="VM-VER-016(2)" data-kind="clause">
+<p>A reference slot moves to or from a reference register or a GenericAbi cell of reference representation, a capability slot to or from a <code>cap</code> register, and any other slot to or from a scalar register or a GenericAbi cell of scalar representation.
+A type-parameter field keeps its exact type's representation in its reference-flagged slot, as a GenericAbi cell does (<code>VM-VER-012(5)</code>), so a class instantiated at a scalar type holds that scalar's bits there.</p>
+</li>
+<li id="VM-VER-016(3)" data-kind="clause">
+<p>Where the module records the field's exact type, a reference field and its register agree as a move would (<code>VM-VER-014(3)</code> to <code>(5)</code>), and a scalar field and its register as a move of the field's kind would (<code>VM-VER-013(2)</code>): a load as a move from the field into the register, a store as a move from the register into the field.</p>
+</li>
+<li id="VM-VER-016(4)" data-kind="clause">
+<p>A base whose exact type is not a class (an erased <code>object</code> or <code>handle</code>, an interface, a shape or a union), and a Transport base, are not checked here: the access resolves against the object's own class at run time, where the handle checks and the write barrier apply (<code>VM-VAL-003(2)</code>, <code>VM-VAL-007(2)</code>), and where the value register's storage is held to the object's slot, as it is for every base (<code>VM-VAL-009(1)</code>).
+<code>ld_field64</code>, <code>st_field64</code>, <code>ld_field_wide</code> and <code>st_field_wide</code> keep the run-time checks of <code>VM-VER-012(5)</code> and <code>(7)</code>.</p>
+</li>
+<li id="VM-VER-016(5)" data-kind="clause">
+<p>The RMOD assembler's verifier applies this rule to the classes the module defines, whose layouts it holds.
+An imported class's fields, and a stamped class's, are left to the loader.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-017" data-kind="rule">
+<h3>VM-VER-017 — at load, results keep their declared types</h3>
+<ol>
+<li id="VM-VER-017(1)" data-kind="clause">
+<p>A function returns its declared type: every <code>ret</code> of a closed function or stamped template body whose register is not a Transport slot agrees with the declared result as a move into a GenericAbi cell of that type would (<code>VM-VER-014(2)</code>).
+A <code>void</code> or <code>never</code> result is not checked.
+So a call's result, which arrives in its caller destination, is its callee's declared type; a closure's body has the function type the closure exposes (<code>VM-LAYOUT-010(3)</code>), so a closure's result is its function type's.</p>
+</li>
+<li id="VM-VER-017(2)" data-kind="clause">
+<p>A <code>call</code> whose <code>r0</code> is an Ordinary or GenericAbi slot writes its callee's declared result straight into it, and the two must agree as in clause 1. Where <code>r0</code> is a Transport slot, as in both compilers' call windows, the result is staged and the move out of it is not checked (<code>VM-CAP-002(4)</code>).</p>
+</li>
+<li id="VM-VER-017(3)" data-kind="clause">
+<p>A closure whose exposed function type is E is callable through a function type F when each trailing parameter of E absent from F is a nullable value parameter, each parameter they share agrees with F's at its position as two GenericAbi cells would (the same scalar type, or references that agree under <code>VM-VER-014(3)</code> to <code>(5)</code> and this clause), and E's result agrees with F's likewise, unless F's result is <code>void</code> or <code>never</code>, which takes any: a call through F drops the arguments E does not take and discards the result F does not want (<code>VM-EXEC-017(4)</code>, <code>(5)</code>).
+A value parameter can additionally take the boxed form of a non-nullable f64 or Boolean where F supplies that scalar and E takes Object.
+For the result the direction reverses.
+An Object entering an f64, Boolean, string, class or function position requires a checked extraction.
+A failed check traps TypeMismatch.
+Absent input requires a nullable destination.
+A function signature never proves a specific closure environment class.
+A plan lists each such position once and carries the exact runtime scalar type.
+Passing modes must agree.
+Parameters passed by reference require identical types.
+A capability cannot be boxed.
+An E whose result is <code>void</code> or <code>never</code> gives no value, and is callable only through an F whose result is <code>void</code> or <code>never</code> too.
+Two function types agree under <code>VM-VER-014</code> when a closure of one is callable through the other, in either direction: a widening, or a narrowing the compiler proved, as for two classes (<code>VM-VER-014(3)</code>).
+A class agrees with a function type only as a closure whose exposed function type is callable through it, and a class that is not a closure holds no function value.
+Every function type has a shape the loader relates, a function type no module's types spell included: the loader records the shape of each it stamps, an instantiation's function type and a stamped closure's exposed type.
+One whose shape is not recorded agrees with every function type here, and at run time is callable only by a closure of exactly that type (<code>VM-EXEC-017(2)</code>).</p>
+</li>
+<li id="VM-VER-017(4)" data-kind="clause">
+<p>A <code>call_closure_window</code> or <code>call_adapted</code> holds its closure in a typed reference register at the window's base, never a Transport one (<code>VM-VER-019(3)</code>).
+What clauses 1 and 3 establish is that a closure held in a typed slot returns the result that slot's function type declares.
+Every site names its signature (<code>VM-LOAD-015(1)</code>) and is held to it at load (<code>VM-VER-019</code>), and the call checks the closure it receives against it (<code>VM-EXEC-017</code>), so its result is the signature's whatever path staged the closure.</p>
+</li>
+<li id="VM-VER-017(5)" data-kind="clause">
+<p>The RMOD assembler's verifier applies clauses 1 to 3 where the types are closed, to classes and closures the module defines, whose chains and bodies it knows whole (<code>VM-VER-014(6)</code>).
+Imported classes and closures, and stamped bodies, are left to the loader.</p>
+</li>
+<li id="VM-VER-017(6)" data-kind="clause">TASK_START, TASK_VIEW, TASK_ID, AWAIT and typed forms of VM-FIBER-006(7) require in-range operands.
+A task register is an ordinary non-null reference to a closed nominal class of arity zero.
+Require the Task role in the local declaration and on the resolved class after linking.
+Check the actual receiver against this base at execution.
+The typed result read and store must match the actual closed field type after specialization.
+A result field can be written once per bound view.
+Reading an unwritten result traps.
+TASK_START and FIBER_REACT require a non-null ordinary worker of type () =&gt; void.
+FIBER_REACT requires two numeric ids or two distinct task registers.
+TASK_VIEW requires distinct task registers.
+TASK_ID writes an ordinary i32.
+Refuse an AWAIT mode other than 0 or 1. Check all operands after specialization and retain VM-VER-015(10) and (11) for settlement authority and error codes.</li>
+</ol>
+</section>
+<section id="VM-VER-018" data-kind="rule">
+<h3>VM-VER-018 — Module state and initializers</h3>
+<ol>
+<li id="VM-VER-018(1)" data-kind="clause">
+<p>A <code>call_intrinsic</code> of <code>IntrinsicId::ModuleState</code> or <code>IntrinsicId::ModuleStatePublish</code> is rejected in a module that carries no <code>MODULE_INIT</code> (<code>RMOD-SECTIONS-008</code>): such a module has no module state.</p>
+</li>
+<li id="VM-VER-018(2)" data-kind="clause">
+<p>A <code>call</code> whose target is the module's initializer is rejected: only the VM runs an initializer, once per isolate (<code>VM-EXEC-016</code>).
+The loader also refuses an initializer that an export or a closure names (<code>VM-LOAD-018(1)</code>).
+The RMOD assembler's verifier applies both clauses to the closed functions of the module it checks.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-019" data-kind="rule">
+<h3>VM-VER-019 — at load, a closure call is held to its site signature</h3>
+<ol>
+<li id="VM-VER-019(1)" data-kind="clause">
+<p>Every <code>call_closure_window</code> or <code>call_adapted</code> names its site signature in its body's indirect-call evidence, one Closure record (<code>VM-LOAD-015(1)</code>): the record's dispatch type is the function type the site calls through, and its signature is that function type's. The loader resolves both for every closed function, through its module's type mapping, and for every stamped template body, under its type arguments, as interface call sites are resolved (<code>VM-LOAD-015(2)</code>).</p>
+</li>
+<li id="VM-VER-019(2)" data-kind="clause">
+<p>The dispatch type must be a function type, and where a module's types spell it, the signature must be that function type's: as many parameters, each and the result of the same runtime type and nullability.
+A shape counts as <code>object</code> here, in the function type and in the signature, as it does inside any other identity (<code>VM-LOAD-016(1)</code>), so the check does not depend on which shape a module spells or which module loads first.
+Otherwise the load fails with <code>vm.load: fn &lt;name&gt; call_closure names &lt;type&gt;, which is not a function type, as its site signature</code> or <code>call_closure's site signature is not its function type &lt;type&gt;</code>.</p>
+</li>
+<li id="VM-VER-019(3)" data-kind="clause">
+<p>The closure register, the window's base, is a typed reference register that agrees with the function type (<code>VM-VER-014(2)</code>, <code>VM-VER-017(3)</code>): <code>indirect call receiver disagrees with its dispatch type</code>.
+Each argument register agrees with its parameter, which is passed by value.
+A Transport register is refused in every place of the window.
+The result register is typed and agrees with the signature's result: <code>indirect call destination disagrees with its site's result (&lt;result&gt;)</code>.
+A site whose result is <code>void</code> or <code>never</code> names no result register (<code>VM-EXEC-017(5)</code>): <code>void indirect call requires the no-result sentinel</code>.</p>
+</li>
+<li id="VM-VER-019(4)" data-kind="clause">
+<p>The call checks at run time that the closure it receives is callable through the site's function type (<code>VM-EXEC-017</code>).
+A <code>call_closure_window</code> or <code>call_adapted</code> without a Closure record does not load (<code>VM-LOAD-015(1)</code>, <code>VM-VER-008(2)</code>).</p>
+</li>
+<li id="VM-VER-019(5)" data-kind="clause">
+<p>The RMOD assembler's verifier applies clause 2 where the dispatch type is closed or a function reference, comparing runtime forms, and clause 3 as far as the module shows the types (<code>VM-VER-014(6)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-020" data-kind="rule">
+<h3>VM-VER-020 — at load, a struct is returned as its box</h3>
+<ol>
+<li id="VM-VER-020(1)" data-kind="clause">
+<p>A <code>ret</code> of a function whose result is a struct type is held to that type as any other result is (<code>VM-VER-017(1)</code>), as a reference to the struct's box (<code>VM-VER-014(2)</code>).</p>
+</li>
+<li id="VM-VER-020(2)" data-kind="clause">
+<p>No <code>ret</code> names an address, since no frame holds one (<code>VM-VER-004(2)</code>).</p>
+</li>
+<li id="VM-VER-020(3)" data-kind="clause">
+<p>A Transport register is not checked (<code>VM-CAP-002(4)</code>), nor a function that declares no exact types (an in-memory image).</p>
+</li>
+<li id="VM-VER-020(4)" data-kind="clause">
+<p>The assembler's verifier holds the result the same way when the module defines the struct.
+An imported or constructed result is left to the loader.</p>
+</li>
+</ol>
+</section>
+<section id="VM-VER-021" data-kind="rule">
+<h3>VM-VER-021 — Provider operations at load</h3>
+<ol>
+<li id="VM-VER-021(1)" data-kind="clause">
+<p>Readers refuse a provider operand outside the local token table, a token relocation outside its instruction boundary or operand, and any provider operand naming a token that is not a provision token, a relocated import included.
+The shared linker charges one loader-work unit per decoded byte in the operand scan and refuses malformed instructions, including in templates that are never instantiated.</p>
+</li>
+<li id="VM-VER-021(2)" data-kind="clause">
+<p>Readers verify the provider instruction's backing-array destination and creation's object destination, backing array and integer index.
+Runtime selection requires a sealed collection and checks the index against its linked declaration.
+Encoded bytes and ordinary arrays cannot supply a witness or constructor directly.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="B5NCFM3JS7" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="92GPF5WQDQ" data-kind="table-row"><td>VM-VER-001(1)</td><td><code>vm_verifier_tests::numeric conversions report the destination before the source</code>, <code>vm_verifier_tests::verification stops at the first function and rejects partial metadata before decoding</code></td><td>structural</td></tr>
+<tr id="VD6AJT9ZX3" data-kind="table-row"><td>VM-VER-001(2)</td><td><code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>vm_verifier_tests::verification stops at the first function and rejects partial metadata before decoding</code></td><td>structural</td></tr>
+<tr id="FJJA3M0AJ9" data-kind="table-row"><td>VM-VER-001(3)</td><td><code>vm_verifier_tests::verification stops at the first function and rejects partial metadata before decoding</code></td><td>structural</td></tr>
+<tr id="BPRAHK4Q4Y" data-kind="table-row"><td>VM-VER-002(1)</td><td><code>vm_verifier_tests::verification stops at the first function and rejects partial metadata before decoding</code></td><td>structural</td></tr>
+<tr id="GRH2NRZM0G" data-kind="table-row"><td>VM-VER-002(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::absent register types skip kind checks and integer operations accept u8 and f32 bits</code></td><td>structural</td></tr>
+<tr id="JAK26ZW2X7" data-kind="table-row"><td>VM-VER-003(1)</td><td><code>ModuleVerifierTests.EveryHandlerStartsAtAnInstructionOfItsOwn</code>, <code>ModuleVerifierTests.RmodV6RuleCatchHandlerPcsMustBeUnique</code></td><td>structural</td></tr>
+<tr id="BQJQZ44QRF" data-kind="table-row"><td>VM-VER-003(2)</td><td><code>module_format_tests::Module format - a function's try region starts and ends on instruction boundaries</code>, <code>module_loader_tests::Module loader - rmod template PCs must be instruction boundaries</code>, <code>ModuleVerifierTests.EveryHandlerStartsAtAnInstructionOfItsOwn</code>, <code>vm_verifier_tests::try regions validate numeric ranges and handler slices without instruction alignment</code></td><td>structural</td></tr>
+<tr id="BNKZ0XK5PA" data-kind="table-row"><td>VM-VER-004(1)</td><td><code>module_format_tests::a function whose frame holds a struct or an address is refused at load</code></td><td>structural</td></tr>
+<tr id="9KH0QKPSJ9" data-kind="table-row"><td>VM-VER-004(2)</td><td><code>module_format_tests::a function whose frame holds a struct or an address is refused at load</code></td><td>structural</td></tr>
+<tr id="2B8BF2ADAV" data-kind="table-row"><td>VM-VER-004(3)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/verifier.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="TYJX0Q8B31" data-kind="table-row"><td>VM-VER-005(1)</td><td><code>ModuleVerifierTests.RmodV6RuleATransportRegisterStaysAnUntypedStagingCell</code>, <code>register_move_tests::a Transport register stays an untyped staging cell</code></td><td>structural</td></tr>
+<tr id="PTY0Y0N0SG" data-kind="table-row"><td>VM-VER-005(2)</td><td><code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code></td><td>structural</td></tr>
+<tr id="A4WFJRNVMN" data-kind="table-row"><td>VM-VER-006(1)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleNativeRegisterTypeRestrictionsAreCheckedBeforeSerialization</code>, <code>vm_verifier_tests::VM verifier rejects token used in i32 op</code>, <code>vm_verifier_tests::VM verifier rejects typeid reg used in i32 op</code></td><td>structural</td></tr>
+<tr id="NP3V81YZS5" data-kind="table-row"><td>VM-VER-006(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::VM verifier accepts equality between matching type ids</code>, <code>vm_verifier_tests::VM verifier rejects equality between a type id and an ordinary value</code></td><td>structural</td></tr>
+<tr id="0V0MTZ49NX" data-kind="table-row"><td>VM-VER-007(1)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleInterfaceConversionRequiresAnExactTypeWitnessRegister</code>, <code>vm_verifier_tests::VM verifier accepts make_iface with valid operands</code>, <code>vm_verifier_tests::VM verifier accepts new_obj of a class</code>, <code>vm_verifier_tests::VM verifier rejects new_obj into a register that holds no object</code></td><td>structural</td></tr>
+<tr id="DZCV0X07DH" data-kind="table-row"><td>VM-VER-007(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleInterfaceConversionRequiresAnExactTypeWitnessRegister</code>, <code>vm_verifier_tests::VM verifier rejects make_iface with a non-typeid witness</code></td><td>structural</td></tr>
+<tr id="MT6YK9NYW5" data-kind="table-row"><td>VM-VER-007(3)</td><td><code>ModuleVerifierTests.AnAllocationNeedsAPatchToTheTypeItsRegisterHolds</code>, <code>ModuleVerifierTests.ImmediateTypeOperationsCheckWitnessAndOperandTypes</code></td><td>structural</td></tr>
+<tr id="PPRRVKSM4X" data-kind="table-row"><td>VM-VER-007(4)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.ImmediateTypeOperationsCheckWitnessAndOperandTypes</code>, <code>type_flow_tests::the loader checks the exact scalar or reference written by a cast</code></td><td>structural</td></tr>
+<tr id="FGHJCJSXA7" data-kind="table-row"><td>VM-VER-007(5)</td><td><code>AbsenceEmissionTests.EitherAbsentValueIsOneInstruction</code>, <code>ModuleVerifierTests.AnAbsentTestReadsATypedReferenceAndWritesABoolean</code>, <code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>type_flow_tests::is_absent reads a typed reference and writes a boolean</code>, <code>type_flow_tests::is_absent refuses a generic ABI cell whose bits are a scalar</code></td><td>structural</td></tr>
+<tr id="RHPNDW5VQP" data-kind="table-row"><td>VM-VER-008(1)</td><td><code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>vm_verifier_tests::direct and imported calls reserve a return slot beyond the full argument window</code></td><td>structural</td></tr>
+<tr id="K2DNTEHYFJ" data-kind="table-row"><td>VM-VER-008(2)</td><td><code>stricter_checks_tests::the verifier lets a closure call write a typed r0, and refuses one with no site signature</code>, <code>type_flow_tests::a closure call's result register is left to its site signature</code>, <code>vm_verifier_tests::closure call verification bounds its window without resolving parameter types</code></td><td>structural</td></tr>
+<tr id="78MF6T7QG9" data-kind="table-row"><td>VM-VER-008(3)</td><td><code>generics_completeness_tests::a virtual generic call is refused at load where a class's generic slot is missing or wrong</code>, <code>ModuleVerifierTests.RmodV6RuleARawReceiverCallRoundTripsThroughTheSerializer</code>, <code>ModuleVerifierTests.RmodV6RuleARawReceiverSiteNamesAnInterface</code>, <code>ModuleVerifierTests.RmodV6RuleCallInterfaceFlagsAreZeroOrOne</code>, <code>ModuleVerifierTests.RmodV6RuleIndirectCallsNeedTheirEvidence</code>, <code>vm_verifier_tests::VM verifier accepts a raw-receiver call_iface only with a resolved site</code>, <code>vm_verifier_tests::VM verifier accepts call_iface with valid operands</code>, <code>vm_verifier_tests::VM verifier accepts call_virt flags 1 only with a resolved generic virtual site</code>, <code>vm_verifier_tests::VM verifier accepts call_virt with valid operands</code>, <code>vm_verifier_tests::VM verifier rejects a call_iface window outside the caller frame</code>, <code>vm_verifier_tests::VM verifier rejects a call_virt window outside the caller frame</code>, <code>vm_verifier_tests::VM verifier rejects call_iface with reserved flags</code>, <code>vm_verifier_tests::VM verifier rejects call_iface with zero argCount</code>, <code>vm_verifier_tests::VM verifier rejects call_virt with reserved flags</code>, <code>vm_verifier_tests::VM verifier rejects call_virt with zero argCount</code></td><td>structural</td></tr>
+<tr id="PHX3BPSGTW" data-kind="table-row"><td>VM-VER-008(4)</td><td><code>AllocationTests.ALiteralGoesToItsWindowWhateverItsTemporaryHeld</code>, <code>AllocationTests.ALiteralIsWrittenToItsWindowInAFunctionWithAHandlerAndForAnIntrinsic</code>, <code>AllocationTests.AScalarLiteralGoesStraightToTheTupleAfterANestedCall</code>, <code>function_variance_tests::the loader checks typed closure windows and their result destination</code>, <code>ModuleVerifierTests.ClosureWindowsUseTypedRegistersAndSiteEvidence</code>, <code>ModuleVerifierTests.EveryCallWindowHoldsWhatItsCalleeDeclares</code>, <code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>ModuleVerifierTests.ExplicitCallWindowChecksBoundsAndDescriptors</code>, <code>type_flow_tests::the loader verifies explicit call windows against the target signature</code>, <code>vm_verifier_tests::closure call verification bounds its window without resolving parameter types</code></td><td>structural</td></tr>
+<tr id="TTTX3AHY4C" data-kind="table-row"><td>VM-VER-009(1)</td><td><code>ModuleVerifierTests.RmodV6RuleIntrinsicArityComesFromThePinnedCatalog</code>, <code>vm_verifier_tests::VM verifier accepts the fiber intrinsic call windows</code>, <code>vm_verifier_tests::VM verifier rejects malformed fiber intrinsic call windows</code></td><td>structural</td></tr>
+<tr id="RE2JG1GA5E" data-kind="table-row"><td>VM-VER-009(2)</td><td><code>vm_verifier_tests::isolate spawn has a fixed four handle register window</code></td><td>structural</td></tr>
+<tr id="06Z6FG1FGX" data-kind="table-row"><td>VM-VER-009(3)</td><td><code>byte_view_tests::the byte storage call window types every argument and result</code>, <code>ModuleVerifierTests.AnOrdinaryModuleMayCallEachIntrinsicAndItsDeclaredRegistersAreChecked</code>, <code>open_intrinsics_tests::an ordinary module may call each intrinsic and every declared register is checked</code></td><td>structural</td></tr>
+<tr id="F3HZZAKT32" data-kind="table-row"><td>VM-VER-010(1)</td><td><code>BytecodeAssemblerTests.BranchDisplacementsAreRelativeToTheNextInstruction</code>, <code>BytecodeAssemblerTests.EnterFinallyResumeIsRelativeToTheNextInstruction</code>, <code>BytecodeAssemblerTests.RethrowHandlerTargetIsRelativeToTheNextInstruction</code>, <code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::VM verifier rejects invalid branch target</code></td><td>structural</td></tr>
+<tr id="5RHNY4DVH6" data-kind="table-row"><td>VM-VER-010(2)</td><td><code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>ModuleVerifierTests.RmodV6RuleTargetedRethrowMustNameACatchHandler</code>, <code>vm_verifier_tests::VM verifier rejects a targeted rethrow that does not name a catch handler</code></td><td>structural</td></tr>
+<tr id="1K41VT3NRM" data-kind="table-row"><td>VM-VER-010(3)</td><td><code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>vm_verifier_tests::verification decodes an unwind opcode without enforcing dynamic nesting</code></td><td>structural</td></tr>
+<tr id="TB74Y4NMFM" data-kind="table-row"><td>VM-VER-010(4)</td><td><code>AllocationTests.DiscardedSumDropsBothProducersAcrossAJoin</code>, <code>LoopEmissionTests.EmptyTrueLoopBranchesToItselfAndStopsOnBudget</code>, <code>ModuleVerifierTests.EveryHandlerStartsAtAnInstructionOfItsOwn</code>, <code>ModuleVerifierTests.EveryIndexTargetAndOpcodeByteNamesSomethingThatExists</code>, <code>vm_verifier_tests::VM verifier rejects a branch, a resume target or a handler inside an instruction</code></td><td>structural</td></tr>
+<tr id="ET7ZYK4A03" data-kind="table-row"><td>VM-VER-011(1)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::capability registers cannot be constants arithmetic equality or branch conditions</code></td><td>structural</td></tr>
+<tr id="0T3R0VMSBW" data-kind="table-row"><td>VM-VER-011(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::capability moves need matching kinds or explicit generic or transport provenance</code></td><td>structural</td></tr>
+<tr id="FJ7K44JAB2" data-kind="table-row"><td>VM-VER-011(3)</td><td><code>vm_verifier_tests::a module that asks for a collection is refused by the intrinsic's name</code>, <code>vm_verifier_tests::an intrinsic that is an instruction is refused by the names of both</code>, <code>vm_verifier_tests::VM verifier rejects calls to retired intrinsic identities</code>, <code>vm_verifier_tests::VM verifier rejects identities reserved for another stream and not yet assigned</code></td><td>structural</td></tr>
+<tr id="BSX4FCY9MH" data-kind="table-row"><td>VM-VER-012(1)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="8MBAS783JN" data-kind="table-row"><td>VM-VER-012(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="6DGDYHAA1G" data-kind="table-row"><td>VM-VER-012(3)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>vm_verifier_tests::wide arithmetic and comparisons require the exact numeric register kinds</code></td><td>structural</td></tr>
+<tr id="FCMPH71MTR" data-kind="table-row"><td>VM-VER-012(4)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="MDFC183DQH" data-kind="table-row"><td>VM-VER-012(5)</td><td><code>vm_exec_tests::wide object fields put the low word first and reject reference flagged halves</code></td><td>executable</td></tr>
+<tr id="CQ82X1QWWM" data-kind="table-row"><td>VM-VER-012(6)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.UnsignedNumericInstructionsCheckSourceWidthAndComparisonResultKind</code>, <code>unsigned_numeric_tests::unsigned instructions require the declared operand widths and result kinds</code>, <code>vm_verifier_tests::absent register types skip kind checks and integer operations accept u8 and f32 bits</code></td><td>structural</td></tr>
+<tr id="VKG7Z7Y5AK" data-kind="table-row"><td>VM-VER-012(7)</td><td><code>vm_exec_tests::generic wide field access rejects reference high halves and either capability half</code></td><td>structural</td></tr>
+<tr id="HB33C3ANJR" data-kind="table-row"><td>VM-VER-013</td><td><code>AllocationTests.ALiteralIsWrittenToItsWindowInAFunctionWithAHandlerAndForAnIntrinsic</code>, <code>AllocationTests.AScalarLiteralGoesStraightToTheTupleAfterANestedCall</code>, <code>AllocationTests.RepeatedReadsShareARegisterWithoutPromotingTheDebugLocal</code></td><td>unattributed</td></tr>
+<tr id="Y8ZQGMRJV6" data-kind="table-row"><td>VM-VER-013(1)</td><td><code>ModuleVerifierTests.RmodV6RuleAnOrdinaryMoveKeepsItsValueKind</code>, <code>register_move_tests::a move between ordinary slots keeps its value's kind</code>, <code>register_move_tests::an f64 moved into an object register traps at its first use unless it names a live object</code>, <code>register_move_tests::an f64 whose low half is a live object's handle reads that object without a trap</code></td><td>structural</td></tr>
+<tr id="3QFTV1DZAX" data-kind="table-row"><td>VM-VER-013(2)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleAnOrdinaryMoveKeepsItsValueKind</code>, <code>register_move_tests::a move between ordinary slots keeps its value's kind</code></td><td>structural</td></tr>
+<tr id="2FC1N0JHHJ" data-kind="table-row"><td>VM-VER-013(3)</td><td><code>ModuleVerifierTests.RmodV6RuleATransportRegisterStaysAnUntypedStagingCell</code>, <code>register_move_tests::Transport and GenericAbi slots are left to the staging and exact-type rules</code></td><td>structural</td></tr>
+<tr id="96DAPHXNEX" data-kind="table-row"><td>VM-VER-014(1)</td><td><code>register_move_tests::a generic ABI cell moves only to or from a slot of its own representation</code>, <code>register_move_tests::a Transport register stays an untyped staging cell</code>, <code>register_move_tests::array slots take only arrays whose elements can hold the same values</code>, <code>register_move_tests::class slots take only the same class, an ancestor or a descendant</code></td><td>structural</td></tr>
+<tr id="T0TYSQ4HDD" data-kind="table-row"><td>VM-VER-014(2)</td><td><code>ModuleVerifierTests.RmodV6RuleAGenericAbiCellMovesOnlyToItsOwnRepresentation</code>, <code>register_move_tests::a generic ABI cell moves only to or from a slot of its own representation</code></td><td>structural</td></tr>
+<tr id="62Y69VZJAR" data-kind="table-row"><td>VM-VER-014(3)</td><td><code>ModuleVerifierTests.RmodV6RuleTheModulesOwnClassesMoveOnlyAlongTheirChain</code>, <code>register_move_tests::class slots take only the same class, an ancestor or a descendant</code>, <code>register_move_tests::field access through a register of the wrong class traps on the object's own slot</code></td><td>structural</td></tr>
+<tr id="BJKZHV7V4S" data-kind="table-row"><td>VM-VER-014(4)</td><td><code>ModuleVerifierTests.RmodV6RuleArraysMoveOnlyBetweenElementsThatCanHoldTheSameValues</code>, <code>register_move_tests::array slots take only arrays whose elements can hold the same values</code></td><td>structural</td></tr>
+<tr id="X7JWTJDBVK" data-kind="table-row"><td>VM-VER-014(5)</td><td><code>register_move_tests::array slots take only arrays whose elements can hold the same values</code>, <code>register_move_tests::class slots take only the same class, an ancestor or a descendant</code></td><td>structural</td></tr>
+<tr id="Q0YT1R94EQ" data-kind="table-row"><td>VM-VER-014(6)</td><td><code>ModuleVerifierTests.RmodV6RuleAGenericAbiCellMovesOnlyToItsOwnRepresentation</code>, <code>ModuleVerifierTests.RmodV6RuleArraysMoveOnlyBetweenElementsThatCanHoldTheSameValues</code>, <code>ModuleVerifierTests.RmodV6RuleTheModulesOwnClassesMoveOnlyAlongTheirChain</code></td><td>structural</td></tr>
+<tr id="8Y4Z5VHZ5P" data-kind="table-row"><td>VM-VER-014(7)</td><td><code>absent_reference_tests::the heap takes either absent reference and holds nothing for it</code>, <code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>register_move_tests::an integer that names no object is not stored into a reference-element array</code>, <code>register_move_tests::class-element arrays check the stored value against the allocated element class</code>, <code>register_move_tests::virtual dispatch checks its receiver against the site's class before choosing the slot</code></td><td>structural</td></tr>
+<tr id="5TWFMCTZ4A" data-kind="table-row"><td>VM-VER-014(8)</td><td><code>ArrayTests.ABoxedElementReadTakesAnObjectAndANumber</code>, <code>ArrayTests.ArrayOperandsEncodeTheirIndexTypeAndValidateTheirElement</code>, <code>LoopEmissionTests.IntegerIndexRequiresAClosedUnitInduction</code>, <code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="4XVMRTRYXY" data-kind="table-row"><td>VM-VER-015(1)</td><td><code>ModuleVerifierTests.RmodV6RuleAConstantOrIntegerResultWritesAReferenceRegisterOnlyAsAnAbsentReference</code>, <code>type_flow_tests::a constant writes 32-bit scalar bits, and a reference register only an absent reference</code>, <code>type_flow_tests::the i32 and bool families write and read 32-bit scalars</code>, <code>type_flow_tests::Transport and GenericAbi registers are left to their own rules</code></td><td>structural</td></tr>
+<tr id="ATNB5CHYK7" data-kind="table-row"><td>VM-VER-015(2)</td><td><code>AbsenceEmissionTests.OneAbsentValueIsComparedWithItsHandle</code>, <code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleAConstantOrIntegerResultWritesAReferenceRegisterOnlyAsAnAbsentReference</code>, <code>type_flow_tests::a constant writes 32-bit scalar bits, and a reference register only an absent reference</code>, <code>type_flow_tests::an integer written into an object register reads a live object without a trap</code></td><td>structural</td></tr>
+<tr id="SHYXSY96JF" data-kind="table-row"><td>VM-VER-015(3)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code>, <code>ModuleVerifierTests.RmodV6RuleAConstantOrIntegerResultWritesAReferenceRegisterOnlyAsAnAbsentReference</code>, <code>type_flow_tests::an integer written into an object register reads a live object without a trap</code>, <code>type_flow_tests::the i32 and bool families write and read 32-bit scalars</code></td><td>structural</td></tr>
+<tr id="GGBG9B8SMZ" data-kind="table-row"><td>VM-VER-015(4)</td><td><code>ModuleVerifierTests.AnAllocationNeedsAPatchToTheTypeItsRegisterHolds</code>, <code>type_flow_tests::a string constant writes a reference and a new object an object register</code></td><td>structural</td></tr>
+<tr id="801SM82DRT" data-kind="table-row"><td>VM-VER-015(5)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="8K76NK10WF" data-kind="table-row"><td>VM-VER-015(6)</td><td><code>ModuleVerifierTests.RmodV6RuleFieldAndClosureCallRegistersKeepTheirKinds</code>, <code>type_flow_tests::a one-slot field access moves no 64-bit register</code></td><td>structural</td></tr>
+<tr id="MRDCJBD2B4" data-kind="table-row"><td>VM-VER-015(7)</td><td><code>ModuleVerifierTests.RmodV6RuleAClosureCallMayWriteATypedResultItsSiteSignatureGives</code>, <code>ModuleVerifierTests.RmodV6RuleFieldAndClosureCallRegistersKeepTheirKinds</code>, <code>stricter_checks_tests::a closure call is held to its site signature at load</code>, <code>stricter_checks_tests::the verifier lets a closure call write a typed r0, and refuses one with no site signature</code>, <code>type_flow_tests::a closure call's result register is left to its site signature</code></td><td>structural</td></tr>
+<tr id="0TYPF8Z6Z1" data-kind="table-row"><td>VM-VER-015(8)</td><td><code>ModuleVerifierTests.RmodV6RuleAGenericAbiCellTakesOnlyBitsOfItsOwnRepresentation</code>, <code>type_flow_tests::a generic ABI cell takes only bits of its own representation</code></td><td>structural</td></tr>
+<tr id="H7AFJ8R9E7" data-kind="table-row"><td>VM-VER-015(9)</td><td><code>ModuleVerifierTests.RmodV6RuleAClosureCallMayWriteATypedResultItsSiteSignatureGives</code>, <code>ModuleVerifierTests.RmodV6RuleAConstantOrIntegerResultWritesAReferenceRegisterOnlyAsAnAbsentReference</code>, <code>ModuleVerifierTests.RmodV6RuleAGenericAbiCellTakesOnlyBitsOfItsOwnRepresentation</code>, <code>ModuleVerifierTests.RmodV6RuleFieldAndClosureCallRegistersKeepTheirKinds</code></td><td>structural</td></tr>
+<tr id="9D22JJMB95" data-kind="table-row"><td>VM-VER-015(10)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="WJE6MB4B3J" data-kind="table-row"><td>VM-VER-015(11)</td><td><code>ModuleVerifierTests.EveryRegisterOperandTakesOnlyTheKindsItsRuleNames</code></td><td>structural</td></tr>
+<tr id="38ZK1SC4FW" data-kind="table-row"><td>VM-VER-016(1)</td><td><code>ModuleVerifierTests.RmodV6RuleAFieldAccessKeepsItsFieldsStorageAndType</code>, <code>type_flow_tests::a field access names a field of its base's class, or is left to the run time</code>, <code>type_flow_tests::a field load and store keep the field's storage and type</code></td><td>structural</td></tr>
+<tr id="N7A64F1NHQ" data-kind="table-row"><td>VM-VER-016(2)</td><td><code>ModuleVerifierTests.RmodV6RuleAFieldAccessKeepsItsFieldsStorageAndType</code>, <code>type_flow_tests::a field load and store keep the field's storage and type</code></td><td>structural</td></tr>
+<tr id="AT7NR657A0" data-kind="table-row"><td>VM-VER-016(3)</td><td><code>ModuleVerifierTests.RmodV6RuleAFieldAccessKeepsItsFieldsStorageAndType</code>, <code>type_flow_tests::a field load and store keep the field's storage and type</code></td><td>structural</td></tr>
+<tr id="65ACB40N4G" data-kind="table-row"><td>VM-VER-016(4)</td><td><code>stricter_checks_tests::a field access through an erased base keeps the object's slot storage at run time</code>, <code>type_flow_tests::a field access names a field of its base's class, or is left to the run time</code></td><td>structural</td></tr>
+<tr id="MFG9Y7J0G5" data-kind="table-row"><td>VM-VER-016(5)</td><td><code>ModuleVerifierTests.RmodV6RuleAFieldAccessKeepsItsFieldsStorageAndType</code></td><td>structural</td></tr>
+<tr id="JYR1G3MR8T" data-kind="table-row"><td>VM-VER-017(1)</td><td><code>ModuleVerifierTests.RmodV6RuleAReturnAndATypedCallResultAreTheDeclaredType</code>, <code>SymbolTokenTests.ATokenKeepsItsIdentityThroughAnotherLibrary</code>, <code>type_flow_tests::a function returns its declared type</code></td><td>structural</td></tr>
+<tr id="1YSSP34YSV" data-kind="table-row"><td>VM-VER-017(2)</td><td><code>ModuleVerifierTests.EveryCallWindowHoldsWhatItsCalleeDeclares</code>, <code>ModuleVerifierTests.ExplicitCallWindowChecksBoundsAndDescriptors</code>, <code>ModuleVerifierTests.RmodV6RuleAReturnAndATypedCallResultAreTheDeclaredType</code>, <code>type_flow_tests::a call's result written into a typed r0 is its callee's declared type</code>, <code>type_flow_tests::the loader verifies explicit call windows against the target signature</code></td><td>structural</td></tr>
+<tr id="S2M09VYZR9" data-kind="table-row"><td>VM-VER-017(3)</td><td><code>function_variance_tests::a function-typed slot holds a closure callable through its type</code>, <code>FunctionVarianceTests.AGenericClassCallsCallbacksOfFewerParameters</code>, <code>FunctionVarianceTests.AGenericFunctionCallsCallbacksOfFewerParameters</code>, <code>FunctionVarianceTests.ClassParametersAndResultsRelateWithoutConversion</code>, <code>FunctionVarianceTests.IdenticalObjectTypesInFunctionTypesAreOneType</code>, <code>ModuleVerifierTests.RmodV6RuleAFunctionTypedRegisterHoldsOnlyClosuresItsTypeCanCall</code>, <code>type_flow_tests::a function-typed slot holds only closures its type can call</code></td><td>structural and executable</td></tr>
+<tr id="MF88B776HF" data-kind="table-row"><td>VM-VER-017(4)</td><td><code>type_flow_tests::a closure call's result register is left to its site signature</code></td><td>structural</td></tr>
+<tr id="53BT0NMW51" data-kind="table-row"><td>VM-VER-017(5)</td><td><code>ModuleVerifierTests.RmodV6RuleAFunctionTypedRegisterHoldsOnlyClosuresItsTypeCanCall</code>, <code>ModuleVerifierTests.RmodV6RuleAReturnAndATypedCallResultAreTheDeclaredType</code></td><td>structural</td></tr>
+<tr id="DB5232350F" data-kind="table-row"><td>VM-VER-018(1)</td><td><code>module_initialization_tests::the verifier keeps module state to modules with MODULE_INIT and initializers to the VM</code>, <code>ModuleInitializationTests.TheVerifierRefusesWhatTheVmRefuses</code></td><td>structural</td></tr>
+<tr id="FPAN9WBPQG" data-kind="table-row"><td>VM-VER-018(2)</td><td><code>module_initialization_tests::the verifier keeps module state to modules with MODULE_INIT and initializers to the VM</code>, <code>ModuleInitializationTests.TheVerifierRefusesWhatTheVmRefuses</code></td><td>structural</td></tr>
+<tr id="06CTCCF2WA" data-kind="table-row"><td>VM-VER-019</td><td><code>function_variance_tests::the loader checks typed closure windows and their result destination</code>, <code>ModuleVerifierTests.ClosureWindowsUseTypedRegistersAndSiteEvidence</code></td><td>unattributed</td></tr>
+<tr id="NWJ1JWQTRV" data-kind="table-row"><td>VM-VER-019(1)</td><td><code>stricter_checks_tests::a closure call is held to its site signature at load</code></td><td>structural</td></tr>
+<tr id="EG0247RYJP" data-kind="table-row"><td>VM-VER-019(2)</td><td><code>function_variance_tests::a closure call through a function type that names a shape is the same call however the shape is spelled</code>, <code>function_variance_tests::a shape in a function type agrees with object and nothing else</code>, <code>function_variance_tests::two modules that spell one function type with different shapes call through it in either order</code>, <code>ModuleVerifierTests.RmodV6RuleAClosureSiteSignatureIsAFunctionTypesOwn</code>, <code>stricter_checks_tests::a closure call is held to its site signature at load</code></td><td>structural</td></tr>
+<tr id="J03Q56EHER" data-kind="table-row"><td>VM-VER-019(3)</td><td><code>ModuleVerifierTests.RmodV6RuleAClosureCallMayWriteATypedResultItsSiteSignatureGives</code>, <code>stricter_checks_tests::a closure call is held to its site signature at load</code></td><td>structural</td></tr>
+<tr id="P0E8JREART" data-kind="table-row"><td>VM-VER-019(4)</td><td><code>stricter_checks_tests::a closure call is held to its site signature at load</code>, <code>stricter_checks_tests::the verifier lets a closure call write a typed r0, and refuses one with no site signature</code></td><td>structural</td></tr>
+<tr id="6MYEXF040N" data-kind="table-row"><td>VM-VER-019(5)</td><td><code>ModuleVerifierTests.RmodV6RuleAClosureCallMayWriteATypedResultItsSiteSignatureGives</code>, <code>ModuleVerifierTests.RmodV6RuleAClosureSiteSignatureIsAFunctionTypesOwn</code></td><td>structural</td></tr>
+<tr id="Q3S62KAE9Y" data-kind="table-row"><td>VM-VER-020(1)</td><td><code>ModuleVerifierTests.RmodV6RuleAStructIsReturnedAsItsBox</code></td><td>structural</td></tr>
+<tr id="X7VXRYRGZX" data-kind="table-row"><td>VM-VER-020(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="WQM5J4NZE9" data-kind="table-row"><td>VM-VER-020(3)</td><td><code>ModuleVerifierTests.RmodV6RuleAStructIsReturnedAsItsBox</code></td><td>structural</td></tr>
+<tr id="MKG0Z56W4R" data-kind="table-row"><td>VM-VER-020(4)</td><td><code>ModuleVerifierTests.RmodV6RuleAStructIsReturnedAsItsBox</code></td><td>structural</td></tr>
+<tr id="N2H5JM28TS" data-kind="table-row"><td>VM-VER-021(1)</td><td><code>loader_budget_tests::Token operand scan charges decoded bytes in uninstantiated templates</code>, <code>ProvisionTests.BothReadersRefuseARelocatedServiceTokenOnProviders</code>, <code>ProvisionTests.BothReadersRefuseForgedProviderOperands</code>, <code>vm_verifier_tests::VM verifier only discovers providers for an in-range provision declaration</code></td><td>structural</td></tr>
+<tr id="F03XT2VKY0" data-kind="table-row"><td>VM-VER-021(2)</td><td><code>ModuleVerifierTests.ProviderCreateChecksExactRegisterTypes</code>, <code>open_intrinsics_tests::an ordinary module may contain PROVIDER_CREATE but not call its intrinsic identity</code>, <code>vm_exec_tests::PROVIDER_CREATE refuses ordinary arrays even when their text describes a linked provider</code></td><td>structural and executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

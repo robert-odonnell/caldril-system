@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3 · The TypeScript compiler for Caldril</title>
+<article id="TQ2RFV5WMX" data-kind="log">
+<h1>Phase 3 · The TypeScript compiler for Caldril</h1>
+<p>Over twenty waves, phase 3 built a TypeScript frontend and a frontend-independent backend that emits RMOD for the native and WebAssembly VMs.
+The driver is <code>caldril-compile</code>.
+The <a href="01-new-compiler.html">original brief</a> explains why this compiler was built beside the older frontend.
+The <a href="02-old-backend-inventory.html">old backend inventory</a> records the earlier extraction proposal.</p>
+<section id="4BWE94W2NF" data-kind="section">
+<h2>State at the merge into main</h2>
+<p>At the end of wave 20, the hardening round, <strong>178 of 180 corpus programs</strong> pass.
+The other two stop at compile time with diagnostics that say "yet". The last checks before the merge from <code>ts-phase3</code> into <code>main</code> recorded the following.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">Current first causes</a></p>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Caldril.TypeScript.Frontend.Tests</td><td>2031/2031</td></tr>
+<tr><td>Caldril.Compiler.Tests</td><td>2361/2361</td></tr>
+<tr><td>RMOD fragments and Index</td><td>363/363 and 58/58</td></tr>
+<tr><td>vm.test (with the loader fuzz), portable and hosting</td><td>9/9, 191/191 and 14/14</td></tr>
+<tr><td>Native and WASM replay</td><td>Matching output on 996 modules</td></tr>
+</tbody>
+</table>
+</section>
+<section id="YD3Q3NYCP8" data-kind="section">
+<h2>Reading order</h2>
+<ol>
+<li>Follow <a href="architecture.html">one compilation from source to RMOD</a>.
+Use it to find the stage that owns a type, a diagnostic or a generated instruction.</li>
+<li>Trace <a href="runtime-and-library.html">a library call through Std and the TypeScript runtime</a>.
+This also shows how to link a separately compiled Caldril module.</li>
+<li>Use <a href="corpus-and-testing.html">the corpus and testing guide</a> to run a program, investigate a failure or reproduce the checks used at merge.</li>
+<li>If you pin caldril-system, follow the <a href="../../../consumer-upgrade.md">consumer upgrade guide</a>.</li>
+</ol>
+<p>For language behavior, consult the <a href="03-profile.html">TypeScript profile</a>.
+The <a href="../../../spec/README.html">specification</a> holds the Caldril rules.</p>
+</section>
+<section id="BVR9EZ9YFF" data-kind="section">
+<h2>Find a topic</h2>
+<p>The topic opens the relevant guide.
+The last column leads to the original wave notes for worked examples, measurements and alternatives.</p>
+<table>
+<thead>
+<tr><th>Topic</th><th>Profile, owner items and records</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="architecture.html#RSXJ4CQPK0">Parsing</a></td><td><a href="03-profile.html#QZEWJ6MSQY">§2</a> · <a href="14-owner-decisions-2026-11-26.html#85Y03JRE0S">item 34</a></td><td><a href="25-grammar-gaps.html">Grammar gaps</a></td></tr>
+<tr><td><a href="architecture.html#RSXJ4CQPK0">Binding</a></td><td><a href="01-new-compiler.html#NYFAEZX14R">Compiler brief</a> · <a href="03-profile.html#GTADQRE9V1">§8.2</a></td><td><a href="04-binder-port-trial.html">Binder trial</a> · <a href="06-binder-flow-and-namespaces.html">Flow and namespaces</a></td></tr>
+<tr><td><a href="architecture.html#AQVX0ZHTX0">Checking</a></td><td><a href="03-profile.html#XET7TX9D65">§3</a> · <a href="14-owner-decisions-2026-11-26.html#84AB44TDF6">items 11–13</a></td><td><a href="05-checker-port.html">Port</a> · <a href="05a-checker-flow.html">Flow</a> · <a href="05b-checker-relater.html">Relations</a> · <a href="05c-checker-inference.html">Inference</a> · <a href="05d-checker-statements-and-diagnostics.html">Diagnostics</a> · <a href="21-profile-assignable.html">Profile relation</a></td></tr>
+<tr><td><a href="architecture.html#596NR0A6V8">Lowering</a></td><td><a href="03-profile.html#7R7PYCN44H">§4</a> · <a href="03-profile.html#DTRE3X9D72">§10</a> · <a href="14-owner-decisions-2026-11-26.html#84AB44TDF6">item 11</a></td><td><a href="12-lowering-over-the-ast.html">AST walk</a> · <a href="12a-checker-backed-seam.html">Type seam</a> · <a href="22-closing-the-wave-3-gaps.html">Joins and chaining</a> · <a href="30-gap-sweep-expressions-and-statements.html">Expressions and statements</a> · <a href="33-parameters-and-operators.html">Calls and operators</a></td></tr>
+<tr><td><a href="architecture.html#596NR0A6V8">Representations</a></td><td><a href="03-profile.html#VF3XV28BEJ">§11</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">items 65, 74–75</a></td><td><a href="13-structural-object-types.html">Shape design</a> · <a href="20-structural-types-phase-a.html">Shape lowering</a> · <a href="35-type-representations.html">Carriers</a> · <a href="39-type-representations-continued.html">Generic members</a> · <a href="42-generic-function-values.html">Function values</a> · <a href="47-readonly-collections-and-views.html">Readonly views</a> · <a href="49-intersections-and-contextual-functions.html">Intersections</a> · <a href="52-never.html">Bottom type</a></td></tr>
+<tr><td><a href="architecture.html#596NR0A6V8">Generics</a></td><td><a href="03-profile.html#31-generic-function-values">§3.1</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">items 76–77</a></td><td><a href="09-generics.html">Template IR</a> · <a href="17-lowering-generics.html">Source lowering</a> · <a href="36-generic-array-methods.html">Array helpers</a> · <a href="48-generic-inference-and-bases.html">Inference and bases</a> · <a href="50-generic-keys-and-stored-constraints.html">Keys and bounds</a> · <a href="51-generic-carriers.html">Tuple carriers</a> · <a href="53-views-and-polymorphic-recursion.html">Recursion</a> · <a href="54-mapped-fields-and-type-arguments.html">Mapped fields</a> · <a href="56-erased-carriers-and-open-methods.html">Open signatures</a> · <a href="57-compound-carriers.html">Compound carriers</a> · <a href="59-constraints-and-local-generics.html">Local generics</a></td></tr>
+<tr><td><a href="architecture.html#596NR0A6V8">Unions</a></td><td><a href="03-profile.html#8S7RA9455F">§5</a> · <a href="03-profile.html#VF3XV28BEJ">§11</a></td><td><a href="11-unions-and-nullability.html">Union IR</a> · <a href="16-lowering-unions-and-narrowing.html">Narrowing</a> · <a href="44-representations-and-joins.html">Joins</a> · <a href="58-class-views-and-union-reads.html">Union reads</a></td></tr>
+<tr><td><a href="architecture.html#596NR0A6V8">Classes</a></td><td><a href="03-profile.html#07FZ6BG9BX">§9</a> · <a href="03-profile.html#DTRE3X9D72">§10</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">items 66, 78–79</a></td><td><a href="28-enums-statics-accessors.html">Static members</a> · <a href="30-gap-sweep-classes-generics-async-and-types.html">Classes and types</a> · <a href="38-classes-and-function-values.html">Method values</a> · <a href="58-class-views-and-union-reads.html">Interface dispatch</a></td></tr>
+<tr><td><a href="architecture.html#PWDNY79HCR">Async</a></td><td><a href="03-profile.html#A20G7GR4H2">Task faults</a> · <a href="14-owner-decisions-2026-11-26.html#V3WJDY15V6">items 19–20</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">item 80</a></td><td><a href="08-async.html">Task IR</a> · <a href="18-lowering-async.html">Await lowering</a> · <a href="24-async-scaling.html">Scaling</a> · <a href="55-captures-and-contextual-results.html">Captures and results</a></td></tr>
+<tr><td><a href="architecture.html#PWDNY79HCR">Exceptions</a></td><td><a href="03-profile.html#QJ2ZKW4MNV">§7</a> · <a href="14-owner-decisions-2026-11-26.html#YGD20ZEE1J">items 1–3</a></td><td><a href="07-exceptions.html">Exception IR</a> · <a href="15-lowering-exceptions-and-statements.html">Source lowering</a> · <a href="34-runtime-library-in-typescript.html">Throwing from the library</a></td></tr>
+<tr><td><a href="architecture.html#MHNB1F894P">Modules and projects</a></td><td><a href="03-profile.html#GGY0SHY3M1">§8</a> · <a href="14-owner-decisions-2026-11-26.html#N7W85B7BK8">items 38–43</a></td><td><a href="27-modules.html">Modules and linking</a></td></tr>
+<tr><td><a href="runtime-and-library.html#2BXBB6NYAC">Runtime library</a></td><td><a href="03-profile.html#JEGDHA07HJ">§6</a> · <a href="14-owner-decisions-2026-11-26.html#84AB44TDF6">item 10</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">item 67</a></td><td><a href="10-arrays-and-strings.html">Primitives</a> · <a href="19-runtime-library-start.html">Source bindings</a> · <a href="29-map-and-set.html">Map and Set</a> · <a href="32-library-surface.html">Library surface</a> · <a href="34-runtime-library-in-typescript.html">Runtime module</a> · <a href="37-collections-and-pairs.html">Pairs</a> · <a href="43-library-and-values.html">Iteration</a> · <a href="45-keyed-access-and-conversion-values.html">Keys and conversions</a></td></tr>
+<tr><td><a href="corpus-and-testing.html#142E62Z53P">Corpus</a></td><td><a href="31-program-corpus.html">Corpus log</a> · <a href="03-profile.html#V4MNATRWB4">§12</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">items 74–79</a></td><td><a href="40-corpus-rules.html">Text and dictionary reads</a> · <a href="41-remaining-gaps.html">Remaining gaps</a></td></tr>
+<tr><td><a href="corpus-and-testing.html#YHJ4K9B5Z1">Testing</a></td><td><a href="../../test-suite-speed.html">Suite measurements</a></td><td><a href="26-wave-5-merge.html">Merge verification</a> · <a href="31-program-corpus.html">Program runner</a></td></tr>
+<tr><td><a href="corpus-and-testing.html#6YYP3KTEFW">Hardening</a></td><td><a href="03-profile.html#V4MNATRWB4">§12</a> · <a href="14-owner-decisions-2026-11-26.html#7K8ENK0NGQ">items 80–84</a></td><td><a href="23-safety-revisits.html">Safety revisits</a> · <a href="46-profile-audit.html">First profile audit</a> · <a href="60-profile-audit-2.html">Second audit and fixes</a></td></tr>
+</tbody>
+</table>
+</section>
+</article>

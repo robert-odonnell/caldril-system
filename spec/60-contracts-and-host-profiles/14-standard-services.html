@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Standard services</title>
+<article id="CONTRACT-STANDARD-SERVICES" data-kind="specification">
+<h1>Standard services</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Standard services</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-WORLD-SERVICES</li></ul></td></tr>
+</table>
+<section id="ZC5DY9R6AN" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter states what the standard host services do: the console, files, the clock and program arguments that <code>rill_stdhost</code>, the .NET host and the browser host implement.
+<code>CONTRACT-SERVICE-004</code> owns their contracts and wire format, <code>VM-CAP</code> the grants they need, and the TypeScript profile the APIs a program reaches them through.</p>
+</section>
+<section id="AYE52V6EB7" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="SERVICE-IO-001" data-kind="rule">
+<h3>SERVICE-IO-001 — console output and errors</h3>
+<ol>
+<li id="SERVICE-IO-001(1)" data-kind="clause"><code>write</code> and <code>writeLine</code> write to standard output.
+<code>writeErrorLine</code> writes its text followed by a newline to standard error.
+A host with a configurable standard-output sink exposes a separate standard-error sink.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-004" data-kind="rule">
+<h3>SERVICE-IO-004 — service contracts are the failure contract</h3>
+<ol>
+<li id="SERVICE-IO-004(1)" data-kind="clause">The console, file, clock, and argument contracts in <code>caldril-contracts/services</code> list each operation's rights and error codes; the host services answer only with those codes.</li>
+<li id="SERVICE-IO-004(2)" data-kind="clause">A malformed request is answered with the service's <code>BadRequest</code> error rather than a trap.</li>
+<li id="SERVICE-IO-004(3)" data-kind="clause">In the other direction, a response a generated client cannot decode — a variable field whose length prefix runs past the end of the message (<code>CONTRACT-SERVICE-004</code>) — traps <code>ServiceFailed</code>, because the service answered rather than failed and only its bytes are wrong.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-005" data-kind="rule">
+<h3>SERVICE-IO-005 — file open modes and rights</h3>
+<ol>
+<li id="SERVICE-IO-005(1)" data-kind="clause">The mode of <code>open</code> is an <code>i32</code>: <code>1</code> read, <code>2</code> write-truncate, <code>3</code> append.</li>
+<li id="SERVICE-IO-005(2)" data-kind="clause">Mode <code>1</code> needs the binding's <code>read</code> right and the others need <code>write</code>; the file service answers <code>Denied</code> otherwise.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-006" data-kind="rule">
+<h3>SERVICE-IO-006 — input waits; other requests hold</h3>
+<ol>
+<li id="SERVICE-IO-006(1)" data-kind="clause">Console output, <code>canRead</code>, <code>tryReadChar</code>, the clock, arguments and every file operation hold the caller's turn until the host answers (<code>VM-FIBER-013</code>).
+The standard host answers all but the file operations inside the call.</li>
+<li id="SERVICE-IO-006(2)" data-kind="clause"><code>readLine</code> waits until a line (or the end of input) arrives, and other fibers run meanwhile; the host reads stdin on its own thread, so no scheduler thread waits on input.</li>
+<li id="SERVICE-IO-006(3)" data-kind="clause">The standard file service works on its own thread and never blocks the caller's. A program cannot observe that in its order.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-007" data-kind="rule">
+<h3>SERVICE-IO-007 — FIFO order and per-handle serialization</h3>
+<ol>
+<li id="SERVICE-IO-007(1)" data-kind="clause">File operations must be processed in FIFO request order without blocking isolate scheduler threads on filesystem work.</li>
+<li id="SERVICE-IO-007(2)" data-kind="clause">Operations on one open file handle must be serialized, including reads, writes, seeks, and closes.</li>
+<li id="SERVICE-IO-007(3)" data-kind="clause">A file handle belongs to the isolate that opened it.</li>
+<li id="SERVICE-IO-007(4)" data-kind="clause">A request from any other isolate using that handle must fail with <code>InvalidHandle</code>.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-008" data-kind="rule">
+<h3>SERVICE-IO-008 — an abandoned open still closes</h3>
+<ol>
+<li id="SERVICE-IO-008(1)" data-kind="clause">A file opened for a request that ended before its answer arrived (cancellation or deadline) is closed by the host when the VM discards the response (<code>CONTRACT-SERVICE-002</code>), and the freed handle slot is available to the next <code>open</code>.</li>
+</ol>
+</section>
+<section id="SERVICE-IO-009" data-kind="rule">
+<h3>SERVICE-IO-009 — standard services behind ambient grants</h3>
+<ol>
+<li id="SERVICE-IO-009(1)" data-kind="clause">The command-line hosts grant the root isolate nothing until <code>--allow</code> names a service.</li>
+<li id="SERVICE-IO-009(2)" data-kind="clause">A service named alone (<code>--allow console</code>) grants every right that service carries, and <code>--allow all</code> names every service; a service narrowed to named rights (<code>--allow console:read</code>, <code>--allow fs:read,write</code>) grants exactly those, so the VM's per-operation right check refuses the rest.</li>
+<li id="SERVICE-IO-009(3)" data-kind="clause">Rights are <code>read</code>, <code>write</code>, <code>invoke</code>, and <code>delegate</code>; repeated <code>--allow</code> values accumulate, and naming a right a service does not carry is a usage error rather than a partial grant.</li>
+<li id="SERVICE-IO-009(4)" data-kind="clause">A spawned isolate holds only what its spawn manifest names.</li>
+<li id="SERVICE-IO-009(5)" data-kind="clause">A program run with no <code>--allow</code> is computation-only, so a bare <code>caldril-run program.rmod</code> that prints traps <code>GrantMissing</code> (<code>VM-CAP-001</code>).</li>
+<li id="SERVICE-IO-009(6)" data-kind="clause">A host that registers no service for a granted kind makes every request to it trap <code>PeerTerminated</code>.</li>
+</ol>
+</section>
+</section>
+<section id="AYMH641020" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="EF3BP9EK76" data-kind="table-row"><td>SERVICE-IO-001</td><td><code>GreeterExampleTests.SystemConsoleWritesToTheTwoProcessStreams</code>, <code>host_services_tests::Console line writes reach their own sink after decoding</code></td><td>structural</td></tr>
+<tr id="MKK4M3JGS1" data-kind="table-row"><td>SERVICE-IO-004(1)</td><td><code>host_services_tests::World services reject unknown operations with their contract-declared error</code></td><td>structural</td></tr>
+<tr id="01NNJ0T1BF" data-kind="table-row"><td>SERVICE-IO-004(2)</td><td><code>host_services_tests::Console line writes reach their own sink after decoding</code>, <code>host_services_tests::Host args service answers with length-prefixed values</code>, <code>host_services_tests::Host console rejects a malformed request instead of reading past it</code>, <code>host_services_tests::Host file-system service rejects a malformed request instead of reading past it</code>, <code>ServiceWireTests.MalformedOpenRequestReturnsBadRequest</code></td><td>structural</td></tr>
+<tr id="BWVQRZQA63" data-kind="table-row"><td>SERVICE-IO-004(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="61P7P58Y18" data-kind="table-row"><td>SERVICE-IO-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GCK14FFS1W" data-kind="table-row"><td>SERVICE-IO-005(2)</td><td><code>host_services_tests::Host file-system service enforces the binding's read and write rights</code></td><td>structural</td></tr>
+<tr id="TTD7BC03RQ" data-kind="table-row"><td>SERVICE-IO-006(1)</td><td><code>host_services_tests::Nonblocking world operations complete before returning to the caller</code></td><td>structural</td></tr>
+<tr id="MH9440YNS8" data-kind="table-row"><td>SERVICE-IO-006(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3QBHEM9PVT" data-kind="table-row"><td>SERVICE-IO-006(3)</td><td><code>host_services_tests::Every file operation queues on the file worker without blocking its caller</code></td><td>structural</td></tr>
+<tr id="22F1M5RBRX" data-kind="table-row"><td>SERVICE-IO-007</td><td><code>host_services_tests::Host file handle table supports concurrent open and close</code></td><td>unattributed</td></tr>
+<tr id="PPZJN1YVM9" data-kind="table-row"><td>SERVICE-IO-007(1)</td><td><code>host_services_tests::Host file IO worker is whole before its thread reads it</code>, <code>host_services_tests::Host file IO worker runs submitted work in order off the caller</code></td><td>structural</td></tr>
+<tr id="WAT5KVGAJF" data-kind="table-row"><td>SERVICE-IO-007(2)</td><td><code>host_services_tests::Host file streams serialize concurrent writes to one handle</code></td><td>structural</td></tr>
+<tr id="1XCE0TBSNV" data-kind="table-row"><td>SERVICE-IO-007(3)</td><td><code>host_services_tests::Host file handles belong to the isolate that opened them</code></td><td>structural</td></tr>
+<tr id="V57320SQX9" data-kind="table-row"><td>SERVICE-IO-007(4)</td><td><code>host_services_tests::Host file handles belong to the isolate that opened them</code></td><td>structural</td></tr>
+<tr id="0C6X3AA5KP" data-kind="table-row"><td>SERVICE-IO-008</td><td><code>host_services_tests::Host file-system service closes a handle whose open response was discarded</code></td><td>structural</td></tr>
+<tr id="01DNDCAS73" data-kind="table-row"><td>SERVICE-IO-009(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Y5NC6RPWRR" data-kind="table-row"><td>SERVICE-IO-009(2)</td><td><code>allow_tests::An allow value grants a service whole, or exactly the rights it names</code></td><td>structural</td></tr>
+<tr id="W3N83RTM8F" data-kind="table-row"><td>SERVICE-IO-009(3)</td><td><code>allow_tests::An allow value grants a service whole, or exactly the rights it names</code>, <code>allow_tests::An allow value that names no right, or one its service lacks, is a usage error</code></td><td>structural</td></tr>
+<tr id="4X72MJ5WTT" data-kind="table-row"><td>SERVICE-IO-009(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5KM4GDKHJH" data-kind="table-row"><td>SERVICE-IO-009(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1BS6SJKMJ4" data-kind="table-row"><td>SERVICE-IO-009(6)</td><td><code>HostAbiConformanceTests.GrantedServiceWithoutARegisteredImplementationIsPeerTerminated</code></td><td>executable</td></tr>
+</tbody>
+</table>
+</section>
+</article>

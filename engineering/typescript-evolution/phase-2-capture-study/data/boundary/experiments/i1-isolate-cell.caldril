@@ -1,0 +1,12 @@
+// I1: an isolate entry closure captures a reference-capture `let mut` (study switch
+// RILL_CAPTURE_STUDY_LET_MUT_IS_REF=1 => generated cell). The child writes it; the parent reads it after join.
+using Std;
+fn main() -> i32 {
+  let mut n: i32 = 1;
+  let entry = fn(args: array<u8>) -> array<u8> { n = n + 41; let out = new array<u8>(1); out.set(0, n as u8); return out; };
+  let iso = Iso.spawnWith(entry, new array<u8>(0), Grants.none());
+  let r = Iso.join(iso);
+  @print_i32(r.get(0) as i32);  // child's view
+  @print_i32(n);                // parent's view
+  return 0;
+}

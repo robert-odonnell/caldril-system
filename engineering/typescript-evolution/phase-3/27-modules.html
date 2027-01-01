@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: modules, imports and module state</title>
+<article id="QF8KNBYCQV" data-kind="log">
+<h1>Phase 3: modules, imports and module state</h1>
+<p>History: the design note of wave 6 (modules, extended in waves 7 and 10).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 6 and wave 7. This note is the design that TypeScript multi-file projects (stage 2)and exports between TypeScript projects (wave 7) build to.
+It works out the owner's decisions of 2026-11-27 (14, items 38 to 43 and 52 to 56, with 41 and 58), and records what stage 1 built in the VM, RMOD and the spec, what stage 2 built in the new compiler (section 14), and what wave 7 built (section 16).
+A TypeScript project no longer imports modules written in Caldril, so the sections about stage 3 are gone (5.7, 7.3, 10, 14.7 and 15).</p>
+<p>Decisions:</p>
+<ul>
+<li>Module initialization and per-isolate module state (VM, RMOD, spec).
+<strong>Settled, built.</strong></li>
+<li>TypeScript projects in <code>.rproj</code> manifests.
+<strong>Settled, built in stage 2</strong>, with CMP-SOURCE-003 and -004 amended.</li>
+<li>TypeScript imports of Caldril modules.
+<strong>Built in stage 3, removed on 2026-12-22</strong> (CMP-SOURCE-005(5)).</li>
+<li>Exports between TypeScript projects (RMOD's <code>DECLARATIONS</code> section).
+<strong>Settled, built in wave 7</strong>, with RMOD-SECTIONS-009 and CMP-SOURCE-005(6) added.</li>
+</ul>
+<p>The profile (<a href="03-profile.html">03</a>, section 8) states every rule below that a program author sees.</p>
+<section id="V13WMGH321" data-kind="section">
+<h2>1. The owner's decisions, in one place</h2>
+<table>
+<thead>
+<tr><th>Item</th><th>Decision</th></tr>
+</thead>
+<tbody>
+<tr><td>38</td><td>An <code>.rproj</code> manifest names the files of the module and its external libraries. No <code>package.json</code>, no <code>node_modules</code>, no directory or index magic. Import statements stay and resolve only against the manifest.</td></tr>
+<tr><td>39</td><td>Each file is its own scope; its top-level names are mangled per file inside the project's one RMOD module.</td></tr>
+<tr><td>40, 52</td><td>Initialization follows the graph of value imports only. Two effectful files the graph leaves unordered, or on one cycle, are refused; other cycles are allowed (profile 8.4). No tie-breaker, no lazy initialization. Inert and effectful are defined exactly in the profile; a diagnostic names the statement that made each file effectful.</td></tr>
+<tr><td>40, 53</td><td><code>import type</code> is required, in all its forms, for an import used only in types. An unused value import is an error with fix-its. A library with no value use gets no RMOD reference.</td></tr>
+<tr><td>41</td><td>Module state is per isolate.</td></tr>
+<tr><td>43, 54</td><td>Each file or module is a compiler-known nominal object: its fields are its top-level bindings, its construction is its top-level code. <code>import * as m</code> reads members only; <code>m</code> as a value is an error.</td></tr>
+<tr><td>55</td><td>Exported bindings are live, and read-only to importers.</td></tr>
+<tr><td>56</td><td>Caldril modules get module objects now; TypeScript can import a Caldril module's exports. Which Caldril features TypeScript gains or drops (the rest of item 42) stays deferred.</td></tr>
+<tr><td>58</td><td>Editor tooling is parked.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="Y97SHR84C0" data-kind="section">
+<h2>2. What exists today, and what is reused</h2>
+<ul>
+<li><strong>Caldril's modules.</strong>
+<ul>
+<li>A module is a set of files, each in a namespace; files of one namespace share names without imports, and <code>using</code> imports another module's namespace per file (LANG-MOD-001 to -009).</li>
+<li>Exports are keyed by (namespace, name) (LANG-MOD-007(3)).</li>
+<li>A Caldril module has no top-level statements and no module-level mutable state.</li>
+</ul>
+</li>
+<li><strong>Caldril's constants.</strong>
+<ul>
+<li>A module constant and a class <code>static const</code> initialize lazily, once per isolate, on their first read, through a string-keyed per-isolate cache: intrinsics <code>ModuleConstantAcquire</code>, <code>ModuleConstantPublish</code>, <code>ModuleConstantAbort</code> (CMP-TYPE-CHECK-017).</li>
+<li>Free module constants are in no contract, so no other module can read them (CMP-TYPE-CHECK-017(3)).
+Class constants are exported as static getters named <code>static const:Name</code>, a name no source identifier can collide with.</li>
+</ul>
+</li>
+<li><strong>The old compiler's TypeScript frontend</strong> (CMP-TS-009, frozen).
+<ul>
+<li>Its top-level statements become <code>main</code>, and its unexported <code>const</code>s become cached module constants.</li>
+<li>It has no mutable module state.</li>
+</ul>
+</li>
+<li><strong>The new compiler.</strong>
+<ul>
+<li>It compiles one file, linked against Std only.</li>
+<li>Module state used inside a function is refused (P-5, <a href="12-lowering-over-the-ast.html">12</a> section 6).</li>
+</ul>
+</li>
+<li><strong>RMOD and the VM.</strong>
+<ul>
+<li>A project is one RMOD module (item 3).
+<code>MODULE_REFERENCES</code> and <code>DEPENDENCY_DIGESTS</code> pin each direct dependency by digest (VM-LOAD-012).</li>
+<li>Before this stage the VM ran one entry function per isolate, and nothing before it.</li>
+</ul>
+</li>
+<li><strong>The manifest</strong> (CMP-SOURCE-004) has <code>module</code>, <code>files:</code> and <code>references:</code>.
+A reference is an RMOD path, or <code>Std</code>.
+Std is an implicit reference of every module but Std (CMP-SOURCE-005(3)).</li>
+</ul>
+<p>What this design reuses:</p>
+<table>
+<thead>
+<tr><th>Reused</th><th>For</th></tr>
+</thead>
+<tbody>
+<tr><td>The <code>.rproj</code> manifest and its parser</td><td>TypeScript projects, with two optional keys (section 3)</td></tr>
+<tr><td>RMOD namespaces (length-delimited atoms, any text)</td><td>File scope: a file's declarations live in a namespace named by its path (section 4)</td></tr>
+<tr><td>The <code>static const:Name</code> convention</td><td>Exported bindings' getters, <code>binding:name</code> (section 5.6)</td></tr>
+<tr><td>Promotion to the root store (VM-STORE-009) and relocating stores (VM-RELOC)</td><td>Module state lives in the root store; values tasks create are written into it as P-5 planned</td></tr>
+<tr><td><code>IrExpression.Intrinsic</code>, <code>IrCallee.Imported</code>, <code>IrCallee.ImportedGeneric</code>, <code>LinkedModule</code></td><td>Stage 2's state reads and stage 3's calls into Caldril</td></tr>
+<tr><td>Caldril's lazy constants, unchanged</td><td>What a Caldril module "initializes": nothing up front</td></tr>
+</tbody>
+</table>
+<p>What was missing, and was built in this stage: a way for the VM to run initialization eagerly, in every isolate, before any entry.
+Hosts call any exported entry (<code>rill_machine_select_entry</code>), and a child isolate runs a closure, so the compiler alone cannot guarantee it (section 7).</p>
+</section>
+<section id="A71569EY3R" data-kind="section">
+<h2>3. The manifest of a TypeScript project</h2>
+<pre><code data-lang="text">module: Shapes
+language: typescript
+main: app.ts
+files:
+  app.ts
+  geometry/circle.ts
+  geometry/square.ts
+  log.ts
+references:
+  Std
+  ../units/bin/Units.rmod</code></pre>
+<ul>
+<li><strong>The keys</strong>.
+<ul>
+<li><code>language: typescript</code> selects the new compiler.
+Every listed file is <code>.ts</code>.</li>
+<li><code>main:</code> names the program file, one of <code>files:</code>.
+Its top-level statements are the module's entry, <code>main</code>.
+Without <code>main:</code> the project is a library.</li>
+<li><code>files:</code> and <code>references:</code> are as today.
+A reference is an RMOD file; its module identity is read from the file, not from its name.</li>
+</ul>
+</li>
+<li><strong>Relative specifiers.</strong>
+<ul>
+<li>A specifier that starts with <code>./</code> or <code>../</code> is a path from the importing file's directory, <code>/</code> separated: <code>import { area } from "./geometry/circle.ts"</code>, <code>"./geometry/circle"</code> or <code>"./geometry/circle.js"</code>.</li>
+<li>Normalized, it names a listed file, the first of these that is listed, so a file comes before a directory of the same name: a path ending in <code>.ts</code> names that file only (a <code>.d.ts</code> path names none); a path ending in <code>.js</code> names the <code>.ts</code> source of that emitted file; any other path names <code>&lt;path&gt;.ts</code>; then the directory's <code>&lt;path&gt;/index.ts</code>.
+A path ending in <code>/</code> names only the directory's <code>index.ts</code>.
+Only listed files are candidates, and a path that leaves the project root names none.
+Anything else is an error that lists the project's files.</li>
+</ul>
+</li>
+<li><strong>Bare specifiers.</strong>
+<ul>
+<li><code>"M"</code> names the module <code>M</code>: a listed reference whose identity is <code>M</code>, or <code>Std</code>, which every project may name without listing it (CMP-SOURCE-005(3)).</li>
+<li><code>"M/&lt;scope&gt;"</code> names one export scope of <code>M</code>. For a Caldril module that is a namespace, written dotted: <code>"Std/Std"</code>, <code>"Std/Std.SourceArray"</code>. For a TypeScript project it is a file: <code>"Units/length.ts"</code>. <code>M</code> is the longest referenced identity that begins the specifier.
+The text after it must name a Caldril namespace exactly, or a TypeScript project's file as a relative path does (<code>"Units/length"</code> is <code>length.ts</code>).</li>
+<li><code>"M"</code> alone is <code>M</code>'s root namespace.
+A TypeScript project has no root scope, so a bare <code>"M"</code> naming one is an error that lists its files.</li>
+<li>Anything that is neither relative nor a listed module's identity is an error that lists the references.
+There is no npm, no <code>node:</code> scheme and no URL.</li>
+</ul>
+</li>
+<li><strong>External libraries.</strong>
+<ul>
+<li><strong>Std</strong> and <strong>Caldril projects</strong> are refused (CMP-SOURCE-005(5)).</li>
+<li><strong>Other TypeScript projects</strong> are RMOD modules too, whose declarations travel inside the module, in its <code>DECLARATIONS</code> section (section 16; the sidecar of section 5.6 was not built).</li>
+</ul>
+</li>
+<li><strong>What a reference costs.</strong>
+A reference with no value use is written into no <code>MODULE_REFERENCES</code> entry, so no digest pins it and no initialization edge exists for it (item 53).
+A type-only use of a Caldril type still needs its nominal identity, which names the module.</li>
+</ul>
+</section>
+<section id="DZD69JD1AR" data-kind="section">
+<h2>4. File scope</h2>
+<ul>
+<li><strong>The namespace.</strong>
+Each file's top-level declarations live in the RMOD namespace with one segment, the file's project-relative path: <code>["geometry/circle.ts"]</code>.
+<ul>
+<li>That is the mangling item 39 asks for.
+Two files that both declare <code>Point</code> declare two nominal types, <code>Shapes.geometry/circle.ts.Point</code> and <code>Shapes.geometry/square.ts.Point</code>, which never intern together.</li>
+<li>No source identifier and no Caldril namespace can spell a segment with <code>/</code> or <code>.ts</code>, so a file scope never collides with a namespace.</li>
+</ul>
+</li>
+<li><strong>Visibility.</strong>
+A name a file does not export is not in the module's contract.
+An exported one is, under the file's namespace.</li>
+<li><strong>The compiler's own declarations</strong> use segments no file path can spell (they start with <code>&lt;</code>): the module state class, the initializer, the runtime library's helpers.</li>
+<li><strong>A single-file compile</strong> keeps its present namespace, so its output stays as it is.</li>
+</ul>
+</section>
+<section id="QX504ZKV8W" data-kind="section">
+<h2>5. Module objects</h2>
+<section id="WVXDW0QYYA" data-kind="section">
+<h3>5.1 What one is</h3>
+<ul>
+<li><strong>Classes.</strong>
+A file's module object is an instance of a compiler-known nominal class, <code>&lt;module&gt;</code> in the file's namespace.</li>
+<li><strong>Fields.</strong>
+One field per top-level binding that holds a value at run time:
+<ul>
+<li>a <code>let</code> or <code>const</code> (<code>var</code> stays refused);</li>
+<li>each <code>static</code> field of each class the file declares, as <code>&lt;Class&gt;.&lt;name&gt;</code>;</li>
+<li>the value of <code>export default &lt;expression&gt;</code>, as <code>default</code>;</li>
+<li>a construction counter, <code>&lt;stage&gt;</code>, an <code>i32</code> (section 5.4).</li>
+</ul>
+</li>
+<li><strong>What is not a field.</strong>
+Function declarations, classes, enums, interfaces and types are not fields: they are code and types, the same in every isolate.
+A <code>const</code> that the checker folds to a literal type and that nothing reads as a mutable location may be emitted as its literal.</li>
+<li><strong>The project's state object.</strong>
+An instance of <code>&lt;state&gt;</code>, in a compiler namespace, with one field per file, in manifest order, holding that file's module object.
+It is the module's state in the VM's sense: one per isolate, published by the module's initializer.</li>
+</ul>
+</section>
+<section id="4Q77A4NB0Z" data-kind="section">
+<h3>5.2 Construction is the file's top-level code</h3>
+<ul>
+<li><strong>Construction.</strong>
+A file's construction is its top-level statements, in order.
+A function declaration is hoisted, as TypeScript hoists it; a binding's field is assigned when its declaration runs.</li>
+<li><strong>Where it runs.</strong>
+<ul>
+<li>A non-program file is constructed by the module's initializer, in the order of section 7.</li>
+<li>The program file is constructed by <code>main</code>, which is its top-level code.</li>
+</ul>
+</li>
+<li><strong>Allocation before construction.</strong>
+The initializer allocates every file's module object, and the state object holding them, before it publishes the state and before any construction runs.
+So every object exists, with every field at its zero value and <code>&lt;stage&gt;</code> at 0, from the start.</li>
+</ul>
+</section>
+<section id="FEYCMQBS2R" data-kind="section">
+<h3>5.3 Reads and writes</h3>
+<ul>
+<li><strong>A read</strong> of binding <code>x</code> of file <code>F</code>: <code>@ModuleState</code> (IntrinsicId::ModuleState), then the field <code>F</code> of the state, then <code>x</code>.
+<ul>
+<li>A function may keep <code>F</code>'s object in a local.</li>
+<li>It is the same object for the isolate's lifetime.</li>
+</ul>
+</li>
+<li><strong>Only the declaring file assigns</strong> its bindings.
+An importer's assignment is TypeScript's error TS2632 ("Cannot assign to 'x' because it is an import"), and a namespace member's is TS2540.
+Nothing new is needed to refuse it.</li>
+<li><strong>No copy is taken at import:</strong> <code>import { count } from "./a.ts"</code> reads <code>a</code>'s field each time, so the importer always sees its current value (item 55).</li>
+</ul>
+</section>
+<section id="WD4EWSN0N3" data-kind="section">
+<h3>5.4 A binding read before its declaration has run</h3>
+<ul>
+<li><strong>The rule.</strong>
+A read of a module binding before its declaration has run traps <code>NullDeref</code>, with the message "'x' is read before its declaration has run (a.ts:3:5)". It never sees the zero value.
+This is the profile's rule, not JavaScript's ReferenceError: it is a program bug, and bugs trap (P-4).</li>
+<li><strong>Where the check is needed.</strong>
+Only where a read can come early:
+<ul>
+<li>a file's own bindings, read inside its own functions, methods or closures, since those can be called during the file's construction before the binding's declaration;</li>
+<li>top-level reads before the declaration, which the checker already reports (TS2448, TS2454).</li>
+</ul>
+</li>
+<li><strong>Where it is not.</strong>
+A read of another file's binding needs no check: section 7 guarantees that file's construction finished first.
+Its file depends on the reader's, so no code of the reader can run earlier.
+The same holds for code of a file that runs after its own construction.</li>
+<li><strong>The check.</strong>
+<code>F.&lt;stage&gt; &gt;= k</code>, where <code>k</code> is the binding's ordinal among the file's declarations.
+The construction sets <code>&lt;stage&gt;</code> to <code>k</code> once declaration <code>k</code> has run.</li>
+<li><strong>Hoisting inert constants.</strong>
+A <code>const</code> with an inert initializer (section 8) may be constructed first, before any statement, since nothing can observe the difference; its reads then need no check.</li>
+<li><strong>The program file in a child isolate.</strong>
+A child never runs <code>main</code>, so the program file's bindings stay unconstructed there, and a read of one traps.
+Program state belongs to the program's run; module state a child needs belongs in a library file.</li>
+</ul>
+</section>
+<section id="T5TYVC6T7W" data-kind="section">
+<h3>5.5 <code>import * as m</code>, and default exports</h3>
+<ul>
+<li><strong>Members only.</strong>
+<code>import * as m from "./a.ts"</code> binds <code>m</code> to <code>a</code>'s module object, read through its members only.
+<code>m.x</code> resolves statically to the field or declaration <code>x</code>.</li>
+<li><strong><code>m</code> as a value is an error:</strong> passing, storing, returning or spreading it, <code>typeof m</code>, or <code>m[k]</code> with a computed <code>k</code> (item 54).
+The diagnostic is "the module object 'm' is read through its members only; it is not a value", with a fix-it naming the members used.</li>
+<li><strong>Default exports.</strong>
+The default export is the member <code>default</code>.
+<code>import d from "./a.ts"</code> binds <code>d</code> to it, live like any other.</li>
+<li><strong>Re-exports.</strong>
+<code>export { x } from</code>, <code>export * from</code> and <code>export * as ns from</code> are views of the target file's members, live, and resolved at compile time.
+<ul>
+<li>A name that two <code>export *</code> sources both provide is an error at the re-export, naming both; it is never resolved by dropping one of them.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="SR31H23RND" data-kind="section">
+<h3>5.6 Exports across modules</h3>
+<ul>
+<li><strong>Inside a project,</strong> importers read fields directly (5.3).</li>
+<li><strong>Across projects,</strong> an importer cannot read another module's state object: the intrinsic names no module, and the VM keeps a module to its own state (VM-EXEC-016(4)).
+So:
+<ul>
+<li>an exported value binding <code>x</code> of file <code>F</code> is exported as a free function named <code>binding:x</code> in <code>F</code>'s namespace, with no parameters, returning <code>x</code>'s current value (with section 5.4's check).
+The colon makes the name one no source identifier can spell, as <code>static const:Name</code> is for class constants;</li>
+<li>an importer's read of <code>x</code> calls it, so the read is live, and no setter exists, so it is read-only;</li>
+<li>exported functions, classes and their members are ordinary exports in <code>F</code>'s namespace.</li>
+</ul>
+</li>
+<li><strong>The declarations sidecar</strong> (superseded: wave 7 built the declarations as the module's own <code>DECLARATIONS</code> section, pinned by the module's digest, section 16.1).
+<ul>
+<li>The TypeScript-level declarations of a project's exports live in a sidecar, <code>&lt;Module&gt;.d.ts</code>, beside the RMOD (item 6).
+It carries the SHA-256 of the exact RMOD bytes it describes, and an importer refuses a sidecar whose digest is not that of the RMOD the manifest names.</li>
+<li>It is generated, never hand-written, and it spells each file's exports as <code>declare module "Units/length.ts" { … }</code> blocks that only the compiler reads.</li>
+<li>Those blocks are not the <code>declare module</code> augmentation the profile refuses: the sidecar is data, not source.</li>
+</ul>
+</li>
+</ul>
+</section>
+</section>
+<section id="NZFRD25EB9" data-kind="section">
+<h2>6. Module state per isolate</h2>
+<p>Built in this stage (VM-ISO-009):</p>
+<ul>
+<li><strong>One state per isolate.</strong>
+Each isolate has its own state object per module with <code>MODULE_INIT</code>.
+Nothing crosses an isolate: not in a bootstrap envelope, a message or a join (VM-ISO-001).</li>
+<li><strong>Every isolate runs the initializers</strong> before its entry: the root and every child.
+A child runs them after it publishes readiness, so a trap there is the child's trap and its joiner receives it.</li>
+<li><strong>What follows.</strong>
+An effectful file's top-level effects happen once per isolate.
+That is what per-isolate state means with no lazy initialization; the profile says so.
+A program's own effects belong in the program file, which runs once.</li>
+<li><strong>Roots and stores.</strong>
+Published states are roots of their isolate for its lifetime.
+A state lives in the root store; a task-created value written into a module field is covered by relocating stores, as P-5 planned.
+TypeScript modules already require them.</li>
+</ul>
+</section>
+<section id="X129RZWMWY" data-kind="section">
+<h2>7. Initialization order</h2>
+<section id="4D3BEPWZQR" data-kind="section">
+<h3>7.1 Inside a project</h3>
+<ul>
+<li><strong>The graph.</strong>
+Its nodes are the project's files.
+An edge runs from a file to each file it value-imports:
+<ul>
+<li>an import declaration with at least one binding not marked <code>type</code>;</li>
+<li>a side-effect import, <code>import "./x.ts"</code>;</li>
+<li>a re-export not marked <code>type</code>.
+Type-only imports are erased: they are no edges, so they can neither form a cycle nor order two files (item 40).</li>
+</ul>
+</li>
+<li><strong>Refused.</strong>
+<ul>
+<li>A top-level read of a binding or static field of a file on the same cycle that is constructed later, naming the read, the order and the import that sets it.</li>
+<li>Two effectful files on one cycle, naming both and the statement that made each effectful.</li>
+<li>Two effectful files (section 8) neither of which reaches the other.
+The diagnostic names both, and the statement that made each effectful.
+The fix is an import, or making one inert.</li>
+</ul>
+</li>
+<li><strong>The program file</strong> is a node too.
+It runs last, as <code>main</code>, so it must reach every effectful file: an effectful file the program does not import, directly or not, is ambiguous with it and refused.
+A file nothing imports is dead code; if it is effectful, its effects would otherwise run unasked.</li>
+<li><strong>No file may value-import the program file:</strong> it runs after everything.</li>
+<li><strong>The emitted order</strong> is a topological order of the graph, a cycle counting as one node placed by its least path.
+The files of a cycle are built in the order a depth-first walk of the value imports, in source order from the program file, finishes them.
+Where several files are ready, the least path, bytewise, goes first, as the loader orders modules by identity.
+That is not a tie-breaker in the owner's sense, and the manifest's order plays no part: by the refusal above, a tie never puts two effectful files in an order the graph did not give, so no effect depends on how ties fall.
+The rule only makes the output deterministic.</li>
+<li><strong>The initializer.</strong>
+The module gets one initializer function that:
+<ol>
+<li>allocates the state object and every file's module object (5.2);</li>
+<li>publishes the state with IntrinsicId::ModuleStatePublish;</li>
+<li>constructs each non-program file in the emitted order.</li>
+</ol>
+</li>
+</ul>
+</section>
+<section id="8A9PB66S4R" data-kind="section">
+<h3>7.2 Across RMOD modules</h3>
+<ul>
+<li><strong><code>MODULE_INIT</code>'s dependencies</strong> list the modules with <code>MODULE_INIT</code> that the project value-imports: other TypeScript projects.
+Caldril modules have no <code>MODULE_INIT</code> and are not listed.</li>
+<li><strong>The loader</strong> orders every loaded module with <code>MODULE_INIT</code> (VM-LOAD-018):
+<ul>
+<li>topologically, least identity first among ready modules;</li>
+<li>refusing a cycle;</li>
+<li>refusing two effectful modules left unordered, naming both and their reasons.</li>
+</ul>
+</li>
+<li><strong>A module's effect</strong> is effectful when any of its files is, the program file included, and its reason is the first such file's statement.
+With the program file counted, a program module and an effectful library it does not import are refused together, as section 7.1 refuses them inside a project.</li>
+<li><strong>The compiler checks the same pairs at compile time,</strong> among the references the manifest lists, from their <code>MODULE_INIT</code> sections.
+The loader's check is the authority, since only it sees the whole program.</li>
+</ul>
+</section>
+<section id="RYCCR7CVPX" data-kind="section">
+<h3>7.4 Where it runs</h3>
+<p>Built in this stage (VM-EXEC-016):</p>
+<ul>
+<li><strong>Before every entry, in every isolate,</strong> the VM runs the initializers in the program's order, on the entry fiber, in frames above the entry frame.</li>
+<li><strong>An initializer's frame returns to no caller.</strong>
+It must have published its module's state.</li>
+<li><strong>An exception it does not handle ends the run</strong> with that trap.
+It never reaches the entry's handlers.</li>
+<li><strong>Only the VM runs an initializer:</strong> the verifier refuses a call of one, and the loader one that an export or a closure names.</li>
+<li><strong>Hosts.</strong>
+<code>main</code> and every exported entry a host selects see the same initialized state, as do a stepped session and a child's closure.</li>
+<li><strong>Initializers are synchronous.</strong>
+Top-level <code>await</code> is accepted only in the program file (section 9).</li>
+</ul>
+</section>
+</section>
+<section id="Q08MNNKPBE" data-kind="section">
+<h2>8. Inert and effectful, exactly</h2>
+<p>This is the profile's text (<a href="03-profile.html">03</a>, section 8.4), repeated here so the design reads whole.</p>
+<p>A file is <strong>inert</strong> when every statement at its top level is one of these:</p>
+<ol>
+<li>an import declaration, of any form;</li>
+<li>a type-only declaration: an interface, a type alias, a <code>declare</code> declaration, an <code>export type …</code>;</li>
+<li>a function declaration, including an async one;</li>
+<li>a class declaration with no static block, whose static field initializers are inert expressions (an instance field initializer and a method body are code, run later);</li>
+<li>an enum or <code>const enum</code> declaration (its members are constant expressions);</li>
+<li>a <code>const</code> or <code>let</code> declaration whose initializers are inert expressions, or a <code>let</code> without one;</li>
+<li><code>export</code> of any of these, an <code>export { … }</code> list, a re-export, or <code>export default</code> of an inert expression;</li>
+<li>an empty statement.</li>
+</ol>
+<p>An <strong>inert expression</strong> is one of these, and nothing else:</p>
+<ol>
+<li>a literal: a number, string, boolean, <code>null</code>, <code>undefined</code>, or a template without substitutions;</li>
+<li>a template literal whose substitutions are inert;</li>
+<li>an array literal whose elements, and the operands of its spreads, are inert;</li>
+<li>an object literal whose property values and spread operands are inert, its methods and accessors included;</li>
+<li>a function expression, an arrow function or a class expression with inert static parts: defining code runs none of it;</li>
+<li>a reference to:
+<ul>
+<li>a function, class or enum of the project or of a referenced module;</li>
+<li>a <code>const</code> of the same file declared earlier;</li>
+<li>an imported binding the importing file reads only as a whole, never through a member, when the exporting file declares it <code>const</code>;</li>
+</ul>
+</li>
+<li>a member of an enum (<code>Color.Red</code>), and a namespace import's member that is itself one of case 6;</li>
+<li><code>-</code>, <code>+</code>, <code>!</code>, <code>~</code>, <code>typeof</code>, and the arithmetic, bitwise, comparison, equality and logical operators, and <code>?:</code> and <code>??</code>, over inert operands.
+The profile's operators never call user code;</li>
+<li>a parenthesized inert expression, <code>e as T</code> to a wider type, and <code>e satisfies T</code>.</li>
+</ol>
+<p>Everything else is <strong>effectful</strong>, conservatively.
+That includes:</p>
+<ul>
+<li>a top-level expression statement, <code>if</code>, loop, <code>switch</code>, block, <code>try</code> or <code>throw</code>;</li>
+<li>any call, <code>new</code> (a constructor runs code), a tagged template and <code>await</code>;</li>
+<li>an assignment, <code>++</code>, <code>--</code> and <code>delete</code>;</li>
+<li>a property read other than case 7, since it can observe another module's mutable state;</li>
+<li>a narrowing <code>as</code> and <code>x!</code>, which can trap;</li>
+<li>a read of an imported <code>let</code>;</li>
+<li>a class's static block.</li>
+</ul>
+<p>A file with any effectful top-level statement is effectful.
+The diagnostic that reports an ambiguity quotes, for each file, the first effectful statement in source order and, within it, the first effectful expression, with its location: "log.ts is effectful: log.ts:4:1, the call <code>console.log("loaded")</code>".</p>
+<p><strong>Why this is safe.</strong>
+An inert file's construction allocates objects and stores values.
+It observes nothing another file's initialization can change, and changes nothing another can observe, so its place among the files that do not depend on it cannot change what the program does.</p>
+</section>
+<section id="JQDWMSTH39" data-kind="section">
+<h2>9. Import forms</h2>
+<table>
+<thead>
+<tr><th>Form</th><th>Profile</th></tr>
+</thead>
+<tbody>
+<tr><td><code>import { a, b as c } from "…"</code></td><td>A value edge, unless every binding is marked <code>type</code>.</td></tr>
+<tr><td><code>import { type T, a } from "…"</code></td><td>A value edge, through <code>a</code>.</td></tr>
+<tr><td><code>import type { T } from</code>, <code>import type T from</code>, <code>import type * as m from</code></td><td>Type only: no edge, erased.</td></tr>
+<tr><td><code>import d from "…"</code></td><td>The default member, live.</td></tr>
+<tr><td><code>import * as m from "…"</code></td><td>The module object, read through its members only (5.5).</td></tr>
+<tr><td><code>import "./x.ts"</code></td><td>A side-effect import: a value edge and nothing bound. It is how a file says it imports another for its effects.</td></tr>
+<tr><td><code>export { x }</code>, <code>export { x as y }</code>, <code>export default e</code></td><td>Members of the module object.</td></tr>
+<tr><td><code>export { x } from</code>, <code>export * from</code>, <code>export * as ns from</code></td><td>Live re-exports; value edges unless marked <code>type</code>.</td></tr>
+<tr><td><code>export type { T } from</code></td><td>Type only.</td></tr>
+<tr><td>Unused value import</td><td>An error with three fix-its: delete it; mark it <code>import type</code> (when it is used in types); write <code>import "./x.ts"</code> (when it is there for its effects) (item 53).</td></tr>
+<tr><td>A plain import used only in types</td><td>The same error, its fix-it <code>import type</code> (item 40).</td></tr>
+<tr><td>Top-level <code>await</code></td><td>Accepted in the program file, whose top-level code is <code>main</code> (item 19, extended to projects); refused in every other file, whose top-level code is a synchronous initializer.</td></tr>
+<tr><td>Dynamic <code>import()</code>, <code>require</code>, <code>export =</code>, <code>import x = require()</code>, <code>import x = N.M</code></td><td>Refused: not in the profile (dynamic, or CommonJS).</td></tr>
+<tr><td><code>declare module "x" { }</code> in source, <code>/// &lt;reference …&gt;</code></td><td>Refused, as today (25-grammar-gaps.html).</td></tr>
+</tbody>
+</table>
+</section>
+<section id="7GQ2GM3MG1" data-kind="section">
+<h2>11. Diagnostics</h2>
+<p>The new compiler reports TypeScript's code where upstream has one, and a profile code otherwise.</p>
+<table>
+<thead>
+<tr><th>Situation</th><th>Code</th><th>Text (shape)</th></tr>
+</thead>
+<tbody>
+<tr><td>Specifier not in the manifest</td><td>TS2307</td><td>Cannot find module 'x'. The project lists: …</td></tr>
+<tr><td>Bare <code>M/&lt;scope&gt;</code> with no such scope</td><td>profile</td><td>Module 'M' has no namespace 'A.B'. It has: …</td></tr>
+<tr><td>A TypeScript project named without a file</td><td>profile</td><td>'Units' is a TypeScript project; name one of its files: …</td></tr>
+<tr><td>Early top-level read on an import cycle</td><td>profile</td><td>The top-level code of 'b.ts' reads 'x' before its declaration has run (a.ts:2:14). … 'b.ts' is constructed before 'a.ts': the import at a.ts:1:1 leads to it first.</td></tr>
+<tr><td>Two effectful files on a cycle</td><td>profile</td><td>'a.ts' and 'b.ts' are both effectful and import each other, directly or not, so nothing orders their effects. …</td></tr>
+<tr><td>Ambiguous effectful files</td><td>profile</td><td>log.ts and audit.ts are both effectful and neither imports the other. log.ts:4:1: the call <code>console.log(…)</code>. audit.ts:2:1: … Fix: import one from the other, or make one inert.</td></tr>
+<tr><td>An effectful file the program does not import</td><td>profile</td><td>log.ts is effectful but app.ts (the program) does not import it …</td></tr>
+<tr><td>Value import of the program file</td><td>profile</td><td>app.ts is the program; it runs last and cannot be imported. Move what you need into another file.</td></tr>
+<tr><td>Unused value import, or a plain import used only in types</td><td>TS6133 / TS1484</td><td>'x' is imported but its value is never used: delete it, mark it <code>import type</code>, or write <code>import "./a.ts"</code>.</td></tr>
+<tr><td>Module object used as a value</td><td>profile</td><td>The module object 'm' is read through its members only; it is not a value.</td></tr>
+<tr><td>Assignment to an import</td><td>TS2632, TS2540</td><td>As upstream.</td></tr>
+<tr><td>Two <code>export *</code> sources export the same name</td><td>profile</td><td>Both a.ts and b.ts export 'x' through <code>export *</code> here.</td></tr>
+<tr><td>Top-level <code>await</code> outside the program file</td><td>TS1375-shaped</td><td>Top-level 'await' is allowed only in the program file.</td></tr>
+<tr><td>Loader: cycle, ambiguity, missing dependency</td><td><code>vm.load: …</code></td><td>VM-LOAD-018 (4), (5), (2).</td></tr>
+</tbody>
+</table>
+</section>
+<section id="155087JD6J" data-kind="section">
+<h2>12. What stages 2 and 3 build, in order</h2>
+<section id="0VP8DFC41P" data-kind="section">
+<h3>Stage 2: TypeScript multi-file projects</h3>
+<p>Built: items 1 to 6, item 7 for module-level bindings (P-5), and item 9; item 8 and P-6 are deferred (section 14).</p>
+<ol>
+<li><strong>The manifest</strong>.
+<ul>
+<li><code>language:</code> and <code>main:</code> in <code>ProjectManifestParser</code> (<code>Caldril.Compiler.Driver/Inputs</code>), refusing them where they do not apply.</li>
+<li>The driver's route to the new compiler for a TypeScript project.</li>
+<li>Amend CMP-SOURCE-003 and -004, with tests.</li>
+</ul>
+</li>
+<li><strong>A project entry.</strong>
+<code>TypeScriptCompiler.Compile</code> gains a project overload: the manifest's files, each parsed, bound and checked as its own source file in one checker program, and the linked references (<code>LinkedModule</code>).</li>
+<li><strong>Resolution and import checks</strong> (sections 3 and 9): specifiers against the manifest, <code>import type</code>, unused value imports with their fix-its, the module object members-only rule, re-export clashes.</li>
+<li><strong>File scope</strong> (section 4).
+Each file's declarations go in the namespace <code>[&lt;path&gt;]</code>; single-file compiles keep theirs.</li>
+<li><strong>The graph and the classification</strong> (sections 7.1 and 8): edges, cycles, the inert and effectful classifier, ambiguity, the program file's rules, with the diagnostics of section 11.</li>
+<li><strong>Module objects and initialization</strong> (sections 5 and 7).
+<ul>
+<li>The <code>&lt;state&gt;</code> and <code>&lt;module&gt;</code> classes.</li>
+<li>One initializer that allocates, publishes with <code>IntrinsicId.ModuleStatePublish</code>, and constructs files in order.</li>
+<li>Reads through <code>IrExpression.Intrinsic(IntrinsicId.ModuleState, …)</code>.</li>
+<li>The <code>&lt;stage&gt;</code> check (5.4).</li>
+<li>Write <code>MODULE_INIT</code> through <code>ModuleBuilder.Initialization</code> (<code>Caldril.Rmod.Assembler/Modules/ModuleInitialization.cs</code>), with the effect and reason of 7.2.</li>
+<li>The backend's <code>ExecutableProgram</code> gains the initializer, the state class and the dependencies; <code>ModuleEmitter</code> sets <code>Builder.Initialization</code>.</li>
+<li>A program with no module state writes no <code>MODULE_INIT</code>, so today's single-file output stays byte-identical.</li>
+</ul>
+</li>
+<li><strong>Lift P-5 and P-6:</strong> module-level <code>let</code> and <code>static</code> fields become module object fields.</li>
+<li><strong>Across projects, if time allows, else deferred:</strong> the <code>binding:name</code> getters and the declarations sidecar (5.6), and <code>MODULE_INIT</code> dependencies on referenced TypeScript projects.</li>
+<li><strong>Evidence.</strong>
+<ul>
+<li>Programs over several files, against Node where the profile shares the semantics.</li>
+<li>Native = WASM on the kept modules.</li>
+<li>The cycle, ambiguity and TDZ cases.</li>
+<li>A child isolate seeing its own state, once a TypeScript spawn surface exists; until then the VM's portable test covers it.</li>
+</ul>
+</li>
+</ol>
+</section>
+</section>
+<section id="MZGPARS1SA" data-kind="section">
+<h2>13. Deferred</h2>
+<ul>
+<li><strong>Caldril-side additions,</strong> each additive and each a Caldril change for its own record:
+<ul>
+<li>verifying inertness from bytecode;</li>
+<li>enum members, generic constraints and free constants in contracts;</li>
+<li><code>i64</code> inside another type and <code>f32</code> parameters;</li>
+<li>structs;</li>
+<li>first-class module objects (item 54 says it is additive).</li>
+</ul>
+</li>
+<li>A host that loads several TypeScript projects with effectful initializers into one program must order them by imports, or the loader refuses the program.</li>
+<li><strong>Editor tooling</strong> (item 58).</li>
+</ul>
+</section>
+<section id="V0C3G23P5M" data-kind="section">
+<h2>14. What stage 2 built</h2>
+<p>Stage 2 built TypeScript multi-file projects in the new compiler, to sections 3 to 9 and 11. Where the build settles something the sections above leave open, or differs from them, it says so here.</p>
+<section id="T97M0RCNNP" data-kind="section">
+<h3>14.1 The manifest and the driver</h3>
+<ul>
+<li><code>ProjectManifestParser</code> (<code>Caldril.Compiler.Driver/Inputs</code>) reads <code>language:</code> (<code>caldril</code>, the default, or <code>typescript</code>) and <code>main:</code>.
+It refuses, naming the line: an unknown language, a duplicated key, an empty <code>main</code>, <code>main:</code> outside a TypeScript project, a <code>main:</code> that is not one of <code>files:</code> (compared as spelled), and a file of a TypeScript project that is not a <code>.ts</code> source (a <code>.d.ts</code> included).
+<code>ProjectManifest</code> gains <code>Language</code> and <code>MainFile</code>.</li>
+<li>The old compiler's driver refuses a TypeScript project with a load diagnostic: the legacy frontend does not read its files.</li>
+<li><code>caldril-compile compile x.rproj</code> reads the manifest and routes a TypeScript project to the new compiler, writing the module beside the manifest (or at <code>--output</code>).
+<code>rl run run.compile --source x.rproj</code> runs it, through <code>bin/caldril-compile</code> once the toolchain is packaged.
+A diagnostic names its file.</li>
+<li>CMP-SOURCE-003(1) and CMP-SOURCE-004(1), (2) are amended, with tests.</li>
+</ul>
+</section>
+<section id="WFWRH8GGWR" data-kind="section">
+<h3>14.2 The project entry and resolution</h3>
+<ul>
+<li><code>TypeScriptCompiler.CompileProject(TypeScriptProject)</code> takes the module name, the files in manifest order (path as listed, <code>/</code>-separated, and text), the program file or none, Std, and the identities of the other references.
+Every file is parsed, checked for syntax, built and bound, and checked as one checker program.
+Each project file is a module even without an import (the <code>moduleDetection: force</code> of upstream).</li>
+<li><code>Projects/ModuleResolution.cs</code> resolves every specifier against the manifest, as section 3 says.
+A bare specifier that names Std or a listed reference is refused for now ("does not support importing the module 'Std' yet"): that is stage 3. A bare specifier naming the project itself is refused with a pointer to relative specifiers.
+A single source imports nothing: any specifier is TS2307.</li>
+<li>The checker's import alias resolution is ported from upstream (<code>Checking/Checker.Modules.cs</code>): import clauses, specifiers and namespace imports, <code>export { } from</code>, <code>export * from</code> (the first source of a name wins, and a later <code>export *</code> that gives it a second meaning is upstream's TS2308, at that <code>export *</code>, naming the earlier source), <code>export * as ns from</code>, and the default export.
+The host resolves specifiers (<code>Checker.ModuleResolver</code>); without one nothing resolves, as before, so the upstream baselines are unchanged.
+A name the target does not export is TS2305, TS2459, TS2460 or TS2614, as upstream reports it; the module's name in those messages is the binder's, the path without its extension (<code>Module '"geometry/circle"' …</code>).</li>
+</ul>
+</section>
+<section id="BAM6V235T7" data-kind="section">
+<h3>14.3 The import rules</h3>
+<p><code>Projects/ModuleChecks.cs</code>, run before the type check so that the checker's diagnostics it causes are reported with the rest.
+Fix-its are diagnostic notes, <code>Fix: …</code>, at the span they change.</p>
+<table>
+<thead>
+<tr><th>Rule</th><th>Diagnostic</th></tr>
+</thead>
+<tbody>
+<tr><td>A declaration none of whose plain bindings is read as a value</td><td>TS6133, or TS1484 when some binding is used in types; three fix-its (section 9)</td></tr>
+<tr><td>A plain binding beside a value use, used only in types</td><td>TS1484, fix-it <code>type x</code></td></tr>
+<tr><td>A plain binding beside a value use, unused</td><td>TS6133, fix-it to delete it</td></tr>
+<tr><td>A binding imported with <code>type</code> used as a value</td><td>TS1361, upstream's text</td></tr>
+<tr><td>A plain re-export of a type</td><td>TS1205, fix-it <code>type x</code></td></tr>
+<tr><td>A module object used other than through a member (<code>m</code>, <code>typeof m</code>, <code>m[k]</code>, <code>ns</code> of an <code>export * as ns</code>)</td><td>profile; the fix-it names the members the file reads</td></tr>
+<tr><td>Top-level <code>await</code> (or <code>for await</code>) outside the program file</td><td>profile</td></tr>
+<tr><td><code>import x = require()</code>, <code>import x = N.M</code>, <code>export =</code></td><td>profile; dynamic <code>import()</code> was already refused by the AST adapter</td></tr>
+</tbody>
+</table>
+<p>A use is a value use when the identifier is in an expression (<code>extends C</code> included), and a type use in a type (<code>typeof x</code> in a type included).
+A local <code>export { x }</code> of an import is a use of it, a value use when what it imports is a value.</p>
+</section>
+<section id="SP0B55T9J7" data-kind="section">
+<h3>14.4 Initialization order</h3>
+<p><code>Profiling/FileOrder.cs</code> builds the graph of section 7.1, <code>Profiling/FileEffects.cs</code> classifies each file exactly as section 8 states, and <code>Profiling/InitializationDetector.cs</code> refuses, in this order: a value import of the program file; each early top-level read on a cycle; then an effectful file the program does not reach; then each pair of effectful files on one cycle, or neither of which reaches the other.
+The emitted order is Kahn's over the strongly connected components, the least path (by UTF-8 bytes) first among those ready; within one, the walk's finishing order (section 7.1).
+The classifier quotes the first effectful statement and, within it, the first effectful expression, outermost first: "log.ts:4:1: the call <code>console.log("loaded")</code>". That text is MODULE_INIT's reason for the module's first effectful file, in construction order with the program file last.</p>
+</section>
+<section id="DX4Y22PFNJ" data-kind="section">
+<h3>14.5 Module objects and lowering</h3>
+<p><code>Lowering/Lowerer.Modules.cs</code>, with one arm each in the Lowerer's shared switches.</p>
+<ul>
+<li><strong>File scope.</strong>
+A file's classes, free functions and closures are in the namespace <code>[path]</code>; <code>main</code> stays in the root namespace, where hosts look for the entry, and a single source keeps the root namespace for everything.
+<code>IrFunction.Namespace</code> is new; <code>IrClass.Namespace</code> existed.</li>
+<li><strong>Which bindings are fields.</strong>
+A top-level <code>let</code> or <code>const</code> is a field of its file's <code>&lt;module&gt;</code> when another file, a function, method, constructor, accessor or field initializer of its own file, or a closure the top-level code makes before the binding's declaration, reads or writes it; so is the value of <code>export default &lt;expression&gt;</code> when another file reads it, as <code>default</code>.
+A binding only the top-level code and the closures it makes after the declaration use stays a local of that code, with capture cells as before: nothing else can tell the two apart, and a single source's output is unchanged unless its functions use its top-level bindings.
+This is the build's reading of 5.1's "one field per top-level binding". (A closure made before its binding in a single source was refused before; it now reads the field, checked.)</li>
+<li><strong><code>&lt;stage&gt;</code></strong> is a number field (the IR has no i32 field type); each top-level declaration that declares fields sets it to its last field's ordinal once it has run.</li>
+<li><strong>Checked reads</strong> (a file's own functions and closures) call the field's reader, <code>&lt;read:x&gt;</code> in the file's namespace, which traps NullDeref ("'x' is read before its declaration has run (a.ts:3:7)", at the binding's name) and returns the field.
+A checked write traps the same way ("… is assigned before …").
+Reads from other files and from the file's own top-level code read the field directly: <code>IntrinsicId.ModuleState</code>, the state's field for the file, the binding's field.
+A module-level <code>let</code> without an initializer that is a field must have a type that holds the absent value; otherwise it is refused (it would read as zero).</li>
+<li><strong>The state and the initializer.</strong>
+<code>&lt;state&gt;</code> (namespace <code>["&lt;module&gt;"]</code>) holds every file's module object, in manifest order.
+<code>&lt;init&gt;</code> allocates the state and every module object, publishes the state with <code>IntrinsicId.ModuleStatePublish</code>, and calls each file's <code>&lt;construct&gt;</code> (its top-level statements but function and class declarations) in the emitted order.
+The program file is constructed by <code>main</code>.
+A library has no <code>main</code>.</li>
+<li><strong>When there is module state.</strong>
+A program has it when some binding is a field or some file is not the program file.
+Otherwise no state, no initializer and no MODULE_INIT are written.</li>
+<li><strong>The backend.</strong>
+<code>ExecutableProgram.Initialization</code> (<code>Ir/Modules.cs</code>) names the initializer, the state class, the effect and reason, and dependencies (none yet); <code>ModuleEmitter</code> writes <code>ModuleBuilder.Initialization</code> (<code>ModuleEmitter.Modules.cs</code>), checking the initializer's shape.</li>
+<li><strong>Members of module objects.</strong>
+<code>m.x</code> reads the member's field or names its function; <code>m.f(…)</code> calls the function directly and <code>new m.C(…)</code> constructs the class.</li>
+<li><strong>P-5 is lifted</strong> for module-level <code>let</code> and <code>const</code>.
+<strong>P-6 is not built here</strong>: static members are the surface stream's (wave 6), which refuses static mutable fields "until module state". At the merge, a mutable static field becomes a field <code>&lt;Class&gt;.&lt;name&gt;</code> of its file's module object, read and written as a module binding is, and constructed with the class's static initializers in the file's construction order (section 5.1).
+Built so in wave 7 (<a href="28-enums-statics-accessors.html">28</a>, section 7), which also lifted this stage's refusal of a module-level <code>let</code> without an initializer that a function or another file reads: such a field has an <code>&lt;assigned:x&gt;</code> flag that its reads check.</li>
+</ul>
+</section>
+<section id="EW3GF7HBCZ" data-kind="section">
+<h3>14.6 Evidence</h3>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: <code>ProjectTests</code> (programs over several files: functions, classes, live bindings, import order, default exports, renames and re-exports, <code>export *</code> and <code>export * as</code>, same names in two files, a module-level <code>let</code> shared by functions, closures and tasks, generics and bases across files, type-only imports in both directions, the read and write traps, MODULE_INIT's shape, an inert library, a single source with and without module state); <code>ProjectRefusalTests</code>, one per refusal of sections 3, 9 and 11; <code>CompileToolProjectTests</code>, caldril-compile compiling a TypeScript <code>.rproj</code> that caldril-run runs.
+Every module run is kept with <code>RILL_TS_KEEP_DIR</code>, so the WASM VM is held to the same output.</li>
+<li>Node 24 (<code>--experimental-strip-types</code>) prints the same as the native VM for the three programs whose semantics the profile shares: import order, live bindings, default exports and re-exports.</li>
+<li>A child isolate seeing its own state still waits for a TypeScript spawn surface; the VM's portable test covers it (stage 1).</li>
+</ul>
+</section>
+<section id="A5F49J57SX" data-kind="section">
+<h3>14.8 Deferred from stage 2</h3>
+<ul>
+<li>Exports across TypeScript projects: the <code>binding:name</code> getters, the declarations sidecar and MODULE_INIT dependencies on referenced projects (5.6, 7.2), and the compile-time check of effectful references (7.2).
+<em>Built in wave 7 (section 16), with the declarations a section of the module.</em></li>
+<li>P-6, at the merge with the surface stream (14.5); built in wave 7 (<a href="28-enums-statics-accessors.html">28</a>, section 7).</li>
+<li>Hoisting inert <code>const</code> initializers so their reads need no check (5.4): every checked read checks.</li>
+</ul>
+</section>
+</section>
+<section id="PVQKHVYX1Z" data-kind="section">
+<h2>16. Exports between TypeScript projects (waves 7 and 10)</h2>
+<p>Wave 7 built exports from one TypeScript project to another: a project lists another in its manifest's <code>references:</code>, imports one of its files by a bare specifier, and the program runs (profile section 8.7).
+It replaces section 5.6's sidecar with a section of the module, and builds section 5.6's getters and section 7.2's dependencies.</p>
+<pre><code data-lang="text">module: App                      module: Geo                     module: Core
+language: typescript             language: typescript            language: typescript
+main: app.ts                     files:                          files:
+files:                             path.ts                         vec.ts
+  app.ts                         references:                     references:
+references:                        Std                             Std
+  Std                              ../core/Core.rmod
+  ../geo/Geo.rmod
+  ../core/Core.rmod</code></pre>
+<pre><code data-lang="ts">// app.ts                                  // Geo's path.ts
+import { Path } from "Geo/path.ts";       import { type Vec, vec } from "Core/vec.ts";
+import { vec } from "Core/vec.ts";        export class Path {
+const end = new Path("walk")                private points: Vec[] = [];
+  .add(vec(1, 2)).add(vec(3, 4)).end();     add(point: Vec): Path { this.points.push(point); return this; }
+console.log(end.x + "," + end.y);           end(): Vec { … }
+                                          }</code></pre>
+<section id="P5XTCFJDDD" data-kind="section">
+<h3>16.1 What a library writes</h3>
+<p>A library is a TypeScript project without <code>main:</code>.
+Its module gains two things.</p>
+<ul>
+<li><strong>An <code>EXPORTS</code> contract</strong> (<code>Caldril.Backend</code>, <code>Ir/Exports.cs</code>, <code>ModuleEmitter.Exports.cs</code>).
+The new compiler wrote none before.
+It is written from the built image, so each entry is exactly its body's identity and signature, and each type's fingerprint is stamped from its layout and dispatch evidence, as the verifier and loader rebuild it:
+<ul>
+<li>each exported function, in its file's namespace (<code>[path]</code>); a generic one is its template;</li>
+<li>each class the declarations declare (16.2): its own fields after its base's, readonly or mutable as declared, its constructor, methods and static methods, each method with its dispatch slot; a generic class is its type template, its constructor and methods templates.
+Every member is an exported callable too, so another module imports it by its identity.
+Each exported class, and each class derived from it, lists the shapes its <code>implements</code> clause names, whether or not the library converts one to it (16.4);</li>
+<li>per exported <code>let</code> or <code>const</code>, a getter <code>binding:x</code> in the file's namespace that returns the binding's current value.
+An exported binding is always a field of its file's module object (section 5.1).
+The getter's read is the checked read of section 5.4.</li>
+</ul>
+</li>
+<li><strong>A <code>DECLARATIONS</code> section</strong> (RMOD-SECTIONS-009; <code>Caldril.Rmod.Assembler/Modules/ModuleDeclarations.cs</code>): one scope per file, named by its path, holding the file's declarations as TypeScript text.
+The VM checks its structure only.</li>
+</ul>
+<p>A program writes neither: its exports are not importable, and a specifier naming one of its files is refused (16.6).</p>
+</section>
+<section id="K4FPHXGX2K" data-kind="section">
+<h3>16.2 The declarations, written from the source</h3>
+<p><code>Projects/ProjectDeclarations.cs</code>.
+A file's declarations are the file without code:</p>
+<ul>
+<li>every top-level declaration an export reaches: an exported one, and one that an exported declaration's types name (<code>typeof base</code>, a class an exported function returns, a base class).
+A class among them is a type of the contract whether or not it is exported;</li>
+<li>each with its types exactly as the source writes them; bodies, initializers and field initializers dropped; overloads declared, their implementation not;</li>
+<li>functions as <code>declare function f&lt;T&gt;(a: A, b?: B): R;</code>, classes as <code>declare class C&lt;T&gt; extends B implements I { … }</code> with <code>constructor(…);</code>, <code>m(…): R;</code>, <code>get x(): T;</code> and fields; private members by name only (<code>private note;</code>), as TypeScript's own declarations write them;</li>
+<li>enums with each member's value (<code>declare enum Colour { Red = 1, Green = 2 }</code>), interfaces and type aliases as written, bindings as <code>declare const unit: "m";</code> or <code>declare let made: number;</code>;</li>
+<li>the imports those declarations name, with only the bindings they name, each relative specifier rewritten to the bare specifier of the same file of this project (<code>"./scale.ts"</code> in Units is <code>"Units/scale.ts"</code>), and the file's <code>export { … }</code> lists, re-exports and <code>export default name</code>.</li>
+</ul>
+<p><strong>What is written for the author.</strong>
+A type the source states is written as the source writes it.
+An omitted type (a function's or method's result, an accessor pair, a binding, a parameter, a field, each binding of a destructured export) is printed from the checker, as TypeScript's declaration emit prints it, using the names visible at the declaration (profile 8.7, amendment of 2026-11-30).
+The printed text is parsed and resolved at the declaration, and must give the identical checked type before it is written; so the declarations stay exact: an importer resolves the same text in the same scopes, against the same modules (16.3).
+An inferred anonymous object type is written as a type literal.
+The round trip preserves member kind recursively, including methods and function-valued properties.
+A readonly method that would print as a readonly function-valued property cannot be published as an inferred type yet.
+If a required name is inaccessible or the round trip changes the type or a member kind, the diagnostic gives the reason and asks for an explicit type.</p>
+<p><code>export default &lt;expression&gt;</code> declares one immutable binding of the expression's checked type, <code>declare const &lt;name&gt;: T; export default &lt;name&gt;;</code>, under a name no binding of the file uses.
+An anonymous default function or class is declared as <code>export default function (…): R;</code> or <code>export default class { … }</code>.</p>
+<p>A field, parameter, result or exported binding may name <code>Error</code>, any of its subclasses, <code>Map&lt;K, V&gt;</code> or <code>Set&lt;K&gt;</code>.
+Both projects name the same runtime module and its generic templates.
+The equality constraint on an exported key parameter still applies (profile 8.7).</p>
+<p><strong>Refused at the library:</strong> an exported declaration whose omitted type the printer cannot name exactly (above).</p>
+</section>
+<section id="ERY3RMAQ83" data-kind="section">
+<h3>16.3 Digests and pinning</h3>
+<ul>
+<li><strong>The section is part of the module,</strong> so the digest an importer pins for a library (VM-LOAD-012) covers its declarations as well as its code: what an importer was compiled against is what the loader loads.</li>
+<li><strong>A library pins the modules its declarations name.</strong>
+A reference is written when the emitted code names something of a module and, for a library, also when its declarations name the module in a specifier, so an importer checks the library's types against the modules it was built with.</li>
+<li><strong>An importer checks the set</strong> (<code>Projects/ProjectImports.cs</code>), at the first specifier naming the library, and refuses:
+<ul>
+<li>a library that references the project being compiled: projects cannot import each other in a cycle;</li>
+<li>a library whose pinned digest of a module differs from the module this program links by that identity: a stale or torn set, which the loader would refuse;</li>
+<li>a declarations file importing a module this program does not reference: the importer lists it, so every module a program loads is one its manifest names.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="VR517YHXG5" data-kind="section">
+<h3>16.4 How an importer reads them</h3>
+<ul>
+<li><strong>Resolution.</strong>
+A reference whose module has a <code>DECLARATIONS</code> section is a TypeScript library: its file scopes are importable.
+Reserved scopes such as <code>&lt;caldril:types&gt;</code> supply compiler metadata.
+<code>"Units/length.ts"</code> names <code>length.ts</code>; <code>"Units"</code> alone is refused, listing the files; a file it lacks is refused, listing those it has.</li>
+<li><strong>The declarations, as written.</strong>
+A scope's text is parsed, built and bound as a module of its own and its specifiers resolve as any bare specifier does, among the library and the modules it references.
+A diagnostic the checker reports inside them names the library and asks for it to be rebuilt; it is never an internal error.</li>
+<li><strong>TypeScript's types, exactly.</strong>
+The checker sees the library's declarations, not a mapping of its contract.
+Interfaces and type literals are shapes, with program-wide identities: a library's <code>Shape</code> and the importer's own use of it are one type with one runtime form (<code>CheckerTypes.Projects.cs</code>).
+Classes are nominal (R1), translated as the library's types (<code>TsRill</code>).
+Enums are their members' values, read where the member is.
+Aliases are aliases.</li>
+<li><strong>Each declaration maps to its contract entry,</strong> by its file and name (<code>ProjectImports.Map</code>): a function to its callable, a class to its type, a constructor, method or field to the class's, a binding to its getter.
+A declaration with no entry is refused at its use: the module and its declarations disagree.</li>
+<li><strong>Lowering</strong> (<code>Lowering/Lowerer.Projects.cs</code>) lowers each use to its entry's import: values cross as they are.
+Both sides were compiled by this compiler from the same declarations, so a value of a declared type has the same VM form on both, and the boundary converts nothing: each parameter's and result's form is what lowering gives the type the checker resolved at the use.
+The loader still matches every import against the library's <code>EXPORTS</code> (VM-LOAD-006, VM-LOAD-008).</li>
+</ul>
+<table>
+<thead>
+<tr><th>Use</th><th>Lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>f(…)</code>, <code>m.f(…)</code></td><td><code>CALL_IMPORT</code>; a generic function the instantiation of its template</td></tr>
+<tr><td><code>new C(…)</code>, <code>new C&lt;T&gt;(…)</code></td><td><code>NEW_OBJ_TID</code> of the library's type, then its exported constructor</td></tr>
+<tr><td><code>x.m(…)</code></td><td><code>CALL_VIRT</code> through the contract's slot, so an override in the library takes over; on an instantiation of a generic class, the slot's signature at the receiver's arguments</td></tr>
+<tr><td><code>C.s(…)</code></td><td><code>CALL_IMPORT</code> of the static method</td></tr>
+<tr><td><code>x.f</code>, <code>x.f = v</code></td><td>the field at the slot the library's layout gives it; a readonly one is only read (the checker refuses the write). A field the library checks for a read before it is initialized (14, item 66; profile section 10) has a flag field <code>&lt;&gt;initialized:f</code> beside it in the class's contract: the importer tests it before a read, trapping NullDeref "'C.f' is read before it is initialized (M/file.ts)", and sets it after a store, as the library's own code does (<code>Lowerer.FieldInitialization.cs</code>)</td></tr>
+<tr><td><code>x</code>, <code>m.x</code> of an exported binding</td><td>a call of its getter, at every read: live, and read-only (TS2632)</td></tr>
+<tr><td><code>E.A</code></td><td>the member's value</td></tr>
+<tr><td>an interface, a type literal</td><td>a shape, the same in both projects</td></tr>
+<tr><td>another project's class where a shape is expected</td><td>a move of the same reference, when the class or a base names the shape in its <code>implements</code> clause (below)</td></tr>
+</tbody>
+</table>
+<p><strong>Another project's class as a shape.</strong>
+A class is viewed as a shape only where its own module lists it, and a program cannot add a listing to another module's class.
+The library lists, for each exported class and each class derived from it, the shapes its <code>implements</code> clause names (16.1), so the importer's checker accepts <code>const s: Shape = new Square(3)</code> exactly when <code>Square</code>, or a base of it, names <code>Shape</code> (or a shape with identical members) in its declaration (<code>CheckerTypes.Projects.cs</code>).
+The backend checks the listing in the library's dispatch table, by the shape's canonical identity, before it emits the move.
+Any other view is refused at compile time; nothing is left to trap at the first access.</p>
+<p><strong>Extending an imported class.</strong>
+The subclass names the nominal base from the library's contract.
+A generic base carries its arguments, which may include the subclass's own type parameters.
+The compiler lays out the chain from root to leaf using each ancestor's exported descriptor.
+Each ancestor contributes its own fields in declaration order, including initialization flags.
+The declaring class fixes each field's width even when the importer substitutes a concrete argument for a type parameter.
+The subclass appends its fields after that prefix.
+Since the imported constructor's body is unavailable, a subclass checks a field that the base could read by calling an override before the subclass has initialized it.
+Exported abstract fields whose type excludes absence carry this check for future subclasses.</p>
+<p>A library keeps calls virtual and emits the required field checks for future subclasses.
+The importer reads the slot targets from each library's dispatch tables and the ancestors from the exported descriptors, and checks each position it uses against its declaration (CMP-OWNERSHIP-002).
+A library built with other type rules is refused for every cross-project use and must be rebuilt.</p>
+<p>An inherited method keeps the slot ordinal and substituted signature in the base contract.
+An override binds that slot to its own body.
+An ordinary call from either project dispatches through the receiver.
+A direct <code>super.m()</code> calls the inherited implementation by its callable identity, bypassing the override.
+An explicit or forwarded <code>super(...)</code> calls the imported constructor on the same object before initializing the subclass's fields.
+Inherited interface methods follow their virtual slots.
+An interface accessor or carrier adapter keeps its callable identity from the defining module.
+These are the existing RMOD class records, imports and template recipes (VM-GEN-010).</p>
+<p><strong>Errors between projects.</strong>
+Every TypeScript throw and catch names the exported code <code>Caldril.TypeScript.Runtime.Error</code>.
+The payload has the runtime module's <code>Error</code> class as its base.
+A library's subclass retains its nominal identity, fields, and virtual methods at the catch.
+Traps and Caldril codes continue to propagate through a TypeScript catch.
+A loaded TypeScript library defining the older project-owned Error code must be rebuilt, including when an intermediate library brings it in as a dependency.</p>
+</section>
+<section id="TDACBQR780" data-kind="section">
+<h3>16.5 Initialization across projects</h3>
+<ul>
+<li><strong>Each referenced project initializes first.</strong>
+A project's <code>MODULE_INIT</code> lists every module it references that has <code>MODULE_INIT</code>: the other TypeScript projects it references.
+A library always has module state (its files are constructed by its initializer); a program that imports a library has module state for it, so that its <code>MODULE_INIT</code> can list the library.</li>
+<li><strong>Every written reference orders.</strong>
+Inside a project only value imports order files (item 40).
+Across projects, every reference the module writes is a dependency, a type-only one that reaches the code included: the referenced module is loaded and initialized either way, so ordering the importer after it can only remove an ambiguity, never add one.
+There are no cycles to form: a cycle between projects is refused (16.3).</li>
+<li><strong>The loader orders and refuses</strong> (VM-LOAD-018): topologically, least identity first among ready modules; a cycle, and two effectful modules left unordered, are refused naming both.</li>
+<li><strong>The compiler refuses the same pairs first</strong>, among the projects the program loads as far as it links them (section 7.2): two effectful libraries neither of which depends on the other are refused at the specifier naming one, with both reasons.
+A program importing both does not order them, as statement order orders nothing inside a project (item 62).</li>
+</ul>
+</section>
+<section id="SNXYVC9CD9" data-kind="section">
+<h3>16.6 Diagnostics</h3>
+<table>
+<thead>
+<tr><th>Situation</th><th>Code</th><th>Text (shape)</th></tr>
+</thead>
+<tbody>
+<tr><td>An exported declaration whose omitted type cannot be printed exactly</td><td>profile</td><td>The library's declaration here cannot express its inferred type exactly (<em>reason</em>). Write an explicit type …</td></tr>
+<tr><td>A library named without a file</td><td>profile</td><td>'Units' is a TypeScript project; name one of its files: 'Units/length.ts', …</td></tr>
+<tr><td>A file the library lacks</td><td>profile</td><td>The TypeScript project 'Units' has no file 'x.ts'. It has: …</td></tr>
+<tr><td>A program asked for a file</td><td>profile</td><td>'Tool' has no TypeScript declarations, so it is not a TypeScript library: …</td></tr>
+<tr><td>A project that is not referenced</td><td>TS2307</td><td>Cannot find module 'Units/length.ts'. The project lists …</td></tr>
+<tr><td>A module the declarations name, not referenced</td><td>profile</td><td>The declarations of 'Geo/geo.ts' import 'Core/core.ts', but this project does not reference the module 'Core': list its RMOD under the manifest's references.</td></tr>
+<tr><td>A cycle between projects</td><td>profile</td><td>The TypeScript project 'Geo' references 'Core', the project being compiled: projects cannot import each other in a cycle.</td></tr>
+<tr><td>A stale or torn set</td><td>profile</td><td>The TypeScript project 'Geo' was built against another version of 'Core' than this project links: …</td></tr>
+<tr><td>Two effectful libraries unordered</td><td>profile</td><td>The TypeScript projects 'Audit' and 'Log' are both effectful, and neither imports the other, so the order of their initialization is ambiguous: …</td></tr>
+<tr><td>Declarations that do not check here</td><td>profile</td><td>The TypeScript project 'Units' cannot be imported: rebuild 'Units' with this compiler, against the modules this project links. The declarations of 'Units/length.ts' do not check. (note: TSnnnn: …)</td></tr>
+<tr><td>An assignment to an imported binding</td><td>TS2632</td><td>As upstream.</td></tr>
+<tr><td>A library defines its own TypeScript Error code</td><td>profile</td><td>The TypeScript project 'Core' defines its own Error code, which a cross-project catch cannot catch: rebuild 'Core' …</td></tr>
+<tr><td>Incomplete evidence for an imported base</td><td>profile</td><td>Cannot extend 'M/file.ts:Base' across projects: … (profile section 8.7). The reason names the field, constructor, dispatch slot or ancestor involved.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="Q8TCVMDCBA" data-kind="section">
+<h3>16.7 Deferred</h3>
+<p>Each refused with a diagnostic at the use:</p>
+<ul>
+<li><strong>Another project's class viewed as a shape its declaration does not implement</strong> (<code>const s: Sided = new Square(3)</code> where <code>Square</code> names no <code>Sided</code>): its module does not list it, and listing it from the importer would need loader-derived conformance, which is not approved.</li>
+<li>Extending a class whose own ancestor is an instantiation needs substitution through multiple base records.
+A generic instance method needs a dispatch mechanism for its own type arguments.
+A field, constructor parameter or slot type whose exact TypeScript carrier cannot be recovered from the contract also prevents extension.
+In particular, an erased <code>object</code> slot cannot identify a shape, union or <code>unknown</code>.
+Each refusal is at the heritage clause.
+A provider missing the callable identity of an interface adapter is refused when its dispatch is linked.</li>
+<li>Accessors and static fields of another project's class, fields accessed through an imported generic class receiver, methods with type parameters of their own, and static methods of a generic class remain deferred.
+A subclass can access the fields it inherits from a generic base through its own layout.</li>
+<li>A Caldril project importing a TypeScript library: item 42 (one contract for both languages) stays the owner's.</li>
+</ul>
+</section>
+<section id="3N8C0BGRZQ" data-kind="section">
+<h3>16.8 Evidence</h3>
+<ul>
+<li><code>Caldril.TypeScript.Frontend.Tests</code>: <code>ProjectExportTests</code> (a library's contract and declarations; two- and three-project programs over functions, a generic function, classes with fields, virtual and static methods, a generic class, an interface shared as a shape in both directions, a library's class viewed as the shape it implements, live bindings, enums, aliases and constants, MODULE_INIT's dependencies, initialization in reference order), <code>ProjectExportRefusalTests</code> (each refusal of 16.2, 16.3, 16.5 and 16.7 a test reaches), and <code>CompileToolProjectTests.CompileToolLinksTheTypeScriptLibrariesAProjectReferences</code>.
+Every run module is kept with its references for the WASM VM, which prints the same.</li>
+<li>Wave 10 adds closed and open generic subclasses, construction through an imported ancestor, a cross-project initialization trap, and interface calls on an overridden method.
+The error case catches a library exception, updates its payload through a view and throws a program subclass through the library.
+The collection case reads a field, calls a constrained generic export, mutates a shared Set and iterates a Map containing NaN and negative zero.</li>
+<li><code>Caldril.Rmod.FragmentTests.DeclarationsSectionTests</code> and <code>vm/tests/native/declarations_format_tests.cpp</code>: the section's writer, readers and verifier.</li>
+</ul>
+</section>
+</section>
+</article>

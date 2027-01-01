@@ -1,0 +1,1 @@
+fn main() -> i32 { outer: for (let mut i = 0; i < 3; i++) { break outer; } return 0; }

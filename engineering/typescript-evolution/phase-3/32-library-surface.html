@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Library surface for ordinary programs</title>
+<article id="2E8WM55XPE" data-kind="log">
+<h1>Library surface for ordinary programs</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The declarations in <code>Library/lib.profile.d.ts</code> supply the checker types.
+Binding recognizes the library declaration's symbol, so a user declaration with the same spelling keeps its own meaning.
+The source-language rules are in <a href="03-profile.html#JEGDHA07HJ">section 6 of the profile</a>.
+The runtime emits ordinary typed IR and uses the existing standard library and VM interfaces.</p>
+<section id="JJG93QP5G3" data-kind="section">
+<h2>Array identity, iteration and element types</h2>
+<p><code>reverse</code>, <code>fill</code>, <code>shift</code>, <code>unshift</code> and <code>splice</code> edit the original dense array.
+Splice saves removed elements and evaluates insertion spreads before changing the receiver.
+When growing it, the helper allocates space first and moves the suffix backwards.
+When shrinking it, the helper moves the suffix forwards and then truncates.
+Either order keeps unread elements intact.</p>
+<p>A search callback receives the value read before it runs.
+A successful find can therefore return that value even if the predicate just edited the slot.
+Flat and flatMap emit arrays with the checker's element type.
+For an explicit flat depth, its literal type determines the result and the depth expression still executes once.
+A length constructor checks the default against the original checker type before lowering erases literal constraints.</p>
+<p>Array.from walks arrays and the collection library's live insertion order.
+Direct Map projection binds a destructured key and value to separate closure parameters.
+This allows a callback to receive both values without allocating a tuple.
+A length object only needs a counter and an output array.
+The helper reads its length after evaluating the source and mapper expressions, then keeps that length for the entire traversal.
+Array.isArray tests a closed union against its possible runtime array types.
+It is declared as <code>isArray(value: unknown): value is readonly unknown[]</code>.</p>
+</section>
+<section id="3T2QM9MN1J" data-kind="section">
+<h2>Binary64 conversion and formatting</h2>
+<p>The whole-string conversion and prefix parser share the decimal scanner and the VM's correctly rounded decimal conversion.
+The whole-string entry checks that the scanner exhausted the trimmed input.
+A boolean conversion selects the numeric constant directly.</p>
+<p>For a finite magnitude, the formatter finds an integer coefficient and a signed binary exponent by exact multiplication or division by two.
+With a negative exponent −k it multiplies the coefficient by 5ᵏ and records k decimal places.
+With a positive exponent k it multiplies by 2ᵏ.
+Base-10,000,000 limbs keep every product and carry exactly representable in binary64.
+The deterministic number-text primitive prints each small integer limb.
+Subsequent operations work on decimal digits, propagate a rounding carry through nines and place the decimal point after rounding.
+This covers subnormals, halfway cases, exponent changes and signed zero.</p>
+<p>Math.sumPrecise accumulates positive and negative magnitudes independently in units of 2⁻¹⁰⁷⁴.
+Each sign has 89 base-2²⁴ limbs, enough for the largest binary64 magnitude multiplied by the largest array length.
+Subtracting these integers before rounding preserves cancellation.
+The high 53 significant bits, guard bit and sticky bit select the nearest binary64 result, ties to even.
+Standard-library hypot already supplies its scaled calculation.</p>
+</section>
+<section id="7CM27CVRNP" data-kind="section">
+<h2>Strings, tasks and utility types</h2>
+<p>String replacement searches for exact non-overlapping matches and advances through UTF-8 code points for the empty pattern.
+The compiler diagnoses literal replacement directives and the runtime checks computed text.
+Locale collation and standard-error output each report which capability the profile lacks.</p>
+<p>Promise.all copies task handles at the call site.
+Its generated helper registers a reaction on each: the first failure rejects the result, and the last fulfillment collects the values in input order.
+An array-valued task carries the array element descriptor in the compiler's IR type.
+The existing task encoding and scheduler handle the emitted module.
+Set and Map storage use the nullable form of the same closed task reference for unoccupied slots.</p>
+<p>Fixed-property mapped types reuse shape lookup and access.
+Record with an unrestricted string index uses the collection library's typed Map storage.
+Reads search for membership so an explicitly stored absent value can be distinguished from a missing key.
+Assignment checks keep the value type invariant.
+A utility type can also compute a checker-only type, including the tuple returned by Parameters.
+A value annotation requiring an unavailable representation identifies the utility and its computed type.</p>
+</section>
+<section id="4K176TR7EB" data-kind="section">
+<h2>Corpus measurement</h2>
+<p>At base <code>c71c52ec</code>, word-count passed and 29 programs had recorded failures.
+On this branch, csv-report and number-formatting also produce their expected output.
+The corpus now passes 3 of 30 programs.
+The refreshed <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">first causes</a> include shape fields containing arrays, callback conversions, generic fields and a numeric-key Record.
+The runtime-library tests exercise these library operations independently of the remaining program-level failures.</p>
+</section>
+<section id="61QH1G78MG" data-kind="section">
+<h2>Verification</h2>
+<p>The shared-behaviour source fixtures use Node's type stripping for reference output.
+The sumPrecise reference uses Node 26.13.1 with <code>--js-sum-precise</code>.
+A separate profile fixture checks dense defaults, signed-zero formatting, exact fixed notation above 10²¹, replacement directives and missing dictionary keys.
+Two additional deterministic comparisons covered 464 formatted values and 32 sums with cancellation across the binary64 range.</p>
+<p>Existing diagnostic tests changed where a lookup now succeeds.
+FindLast has a positive execution test.
+An invalid Promise.all argument now fails its signature check, and assigning a number task to a void task fails the type check.
+Locale comparison, randomness and standard-error output each have a test for the reason specific to that operation.</p>
+</section>
+</article>

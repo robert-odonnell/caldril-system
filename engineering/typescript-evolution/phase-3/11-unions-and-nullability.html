@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: unions, nullability and narrowing in the backend</title>
+<article id="71MEWJQ20W" data-kind="log">
+<h1>Phase 3: unions, nullability and narrowing in the backend</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>How the new backend (<code>Caldril.Backend</code>) represents TypeScript's union and nullable types, and the runtime operations narrowing needs.
+It serves the profile (<a href="03-profile.html">03</a>): §3 (checked <code>as</code>, <code>x!</code>, checked type predicates), §5 Conditions, Absence and Equality, and Q3.
+Code: <code>Ir/Unions.cs</code>, <code>Emission/FunctionEmitter.Unions.cs</code>, <code>Emission/ModuleEmitter.Unions.cs</code>; tests: <code>Caldril.TypeScript.Frontend.Tests/Backend/UnionTests.cs</code>.
+Date: 2026-11-26.</p>
+<section id="KMPNWM7BJ8" data-kind="section">
+<h2>1. Carriers</h2>
+<p>Caldril's own representation comes first, and the VM already has one for everything here.</p>
+<table>
+<thead>
+<tr><th>TypeScript type</th><th>IR type</th><th>Slot</th><th>At run time</th></tr>
+</thead>
+<tbody>
+<tr><td><code>C | null</code>, <code>C | undefined</code>, <code>string | null</code>, <code>(() =&gt; T) | null</code></td><td><code>C</code>, <code>String</code> or <code>Function</code> with <code>IsNullable</code> (<code>IrType.Of(c).OrNull()</code>)</td><td>the type's own slot; its RMOD type marked <code>Nullable</code></td><td>the null handle, <code>0</code> (VM-VAL-003(1))</td></tr>
+<tr><td><code>number | null</code>, <code>boolean | undefined</code></td><td><code>IrType.Object.OrNull()</code></td><td><code>Reference</code>, RMOD <code>object?</code></td><td>null, or the VM's scalar box (<code>BOX_F64</code>, <code>BOX_BOOL</code>)</td></tr>
+<tr><td><code>number | string</code>, <code>string | boolean | null</code>, <code>C | number</code></td><td><code>IrType.Object</code> (with <code>.OrNull()</code> when null is a member)</td><td><code>Reference</code>, RMOD <code>object</code></td><td>a reference as itself, a number or boolean in its box</td></tr>
+<tr><td><code>A | B</code>, classes</td><td>the common base class if the frontend has one, else <code>IrType.Object</code></td><td>as above</td><td>the instance; narrowed by <code>TYPE_TEST</code> and <code>CAST</code></td></tr>
+<tr><td><code>"a" | "b"</code>, <code>1 | 2</code>, <code>true</code></td><td><code>String</code>, <code>Number</code>, <code>Boolean</code></td><td>the primitive's</td><td>the primitive</td></tr>
+<tr><td><code>unknown</code></td><td><code>IrType.Object.OrNull()</code></td><td><code>object?</code></td><td>any of the above</td></tr>
+</tbody>
+</table>
+<p>Rules:</p>
+<ul>
+<li>Only a reference-shaped type is nullable.
+<code>IrType.Number.OrNull()</code> is refused by the emitter: a nullable number is a nullable <code>Object</code> holding f64 boxes.
+This is Caldril's <code>f64?</code> (LANG-TYPE-006(3)): the same box in the same kind of slot.</li>
+<li>A union is Caldril's object carrier (LANG-SHARED-002(1)): references keep their identity, and scalars use their concrete scalar boxes.
+Absence wraps the whole union.
+RMOD slots name <code>object</code>, never a union identity, because only contracts may name a union (<code>ModuleTypeIdentity.ContainsContractIdentity</code>, RMOD-IDENTITY-003).</li>
+<li>The box is the VM's sentinel-typed scalar box (VM-VAL-008, VM-LAYOUT-007(1)): a type witness, the payload and its high half.
+<code>@to_object&lt;f64&gt;</code>, Caldril's <code>f64?</code> and this backend make the same object, so boxes cross module and language boundaries unchanged.</li>
+<li>A zero-initialized field holds null.
+An omitted optional member is therefore absent with no store, as the profile's one absent value requires.</li>
+</ul>
+<section id="Z0MFXSYZVF" data-kind="section">
+<h3>Rejected</h3>
+<ul>
+<li><strong>A flag on the scalar types</strong> (<code>Number</code> with <code>IsNullable</code>).
+Every existing <code>Kind == Number</code> check (field widths, <code>LD_FIELD64</code>, F64 slots, arithmetic) would treat a box handle as an f64.
+A separate carrier fails safe: code that does not know it refuses it.</li>
+<li><strong>A two-slot carrier</strong> (presence flag and value) for nullable scalars.
+A call has one result register, fields and array elements would need two or three slots, and no generic, capture or async carrier could hold it.
+It saves an allocation that scalar replacement can remove later for locals, without changing the IR.</li>
+<li><strong>A NaN payload as null.</strong>
+NaN is a number value, and NaN bits are not preserved through arithmetic.</li>
+<li><strong>Caldril's <code>handle?</code> slot for nullable scalars.</strong>
+It carries the same box; one <code>object</code> carrier for <code>number | null</code> and <code>number | string | null</code> makes widening between them a move.</li>
+<li><strong>An unchecked projection</strong> (a <code>MOV</code> after the frontend's narrowing).
+Neither verifier checks a register's declared type on a move (VM-VAL-007(1)), so a wrong projection out of the carrier would read one class's slots as another's, or a box as an instance.
+TypeScript's narrowing is unsound in places (property narrowing across calls, user predicates), and the profile never trusts it (§1.4, §3).</li>
+</ul>
+</section>
+</section>
+<section id="HZVY7QEVM4" data-kind="section">
+<h2>2. IR</h2>
+<table>
+<thead>
+<tr><th>Node</th><th>Meaning</th><th>Emission</th></tr>
+</thead>
+<tbody>
+<tr><td><code>IrType.IsNullable</code>, <code>OrNull()</code>, <code>NonNull()</code></td><td>null is a value of the type</td><td>the RMOD type use is <code>Nullable</code></td></tr>
+<tr><td><code>IrTypeKind.Object</code>, <code>IrType.Object</code></td><td>the union carrier</td><td><code>Reference</code> slot, RMOD <code>object</code></td></tr>
+<tr><td><code>Null(T)</code></td><td>the absent value of nullable <code>T</code></td><td><code>I32_CONST 0</code></td></tr>
+<tr><td><code>IsNull(x)</code></td><td><code>x === null</code>, <code>x === undefined</code>, <code>!o</code></td><td><code>I32_EQ</code> with 0; <code>false</code> for a raw number or boolean</td></tr>
+<tr><td><code>HasType(x, M)</code></td><td>whether <code>x</code> holds a value of member <code>M</code>: <code>Number</code>, <code>Boolean</code>, <code>String</code>, a class (or a subclass), a function type; <code>M.OrNull()</code> also accepts null</td><td><code>TYPE_TEST</code> (intrinsic 86); folded for a raw scalar</td></tr>
+<tr><td><code>TypeOf(x, kind)</code></td><td><code>typeof x === kind</code> for any carrier, <code>unknown</code> included: number, string, boolean, function, object</td><td><code>TYPE_TEST</code>s; object is "not null, not a box, not a string, not a closure"</td></tr>
+<tr><td><code>Inject(x, C)</code></td><td>union construction: a number or boolean into <code>Object</code> (boxed), a reference into <code>Object</code> or its own nullable type or a base class</td><td><code>BOX_F64</code> or <code>BOX_BOOL</code> (intrinsics 115, 54) with the exact witness; otherwise <code>MOV</code></td></tr>
+<tr><td><code>Narrow(x, T)</code></td><td>the checked narrowing: <code>x!</code>, <code>as T</code>, a checked predicate, and every read of a narrowed value</td><td>null test and trap unless <code>T</code> is nullable, then <code>CAST</code> (intrinsic 85) or <code>MOV</code> when only nullability narrows</td></tr>
+<tr><td><code>Let(t, v, body)</code></td><td>evaluate <code>v</code> once into local <code>t</code>, then <code>body</code></td><td><code>ST_LOCAL</code>, then the body</td></tr>
+<tr><td><code>Binary(Equal or NotEqual, a, b)</code></td><td><code>===</code> across representations (section 4)</td><td>see section 4</td></tr>
+</tbody>
+</table>
+<p>Any other operator on a nullable or <code>Object</code> operand is refused.
+<code>Inject</code> refuses a narrowing and <code>Narrow</code> a widening.
+<code>HasType</code> refuses <code>Object</code> as the member.
+Every refusal is a <code>NotSupportedException</code> from the emitter, tested in <code>UnrepresentableUnionOperationsAreRefused</code>.</p>
+</section>
+<section id="Y9T6TTXG8X" data-kind="section">
+<h2>3. Traps</h2>
+<table>
+<thead>
+<tr><th>Failure</th><th>Code</th><th>Message</th><th>Raised by</th></tr>
+</thead>
+<tbody>
+<tr><td><code>x as Circle</code> on a <code>Square</code></td><td><code>TypeMismatch</code></td><td><code>object is not assignable to 'program.Circle'</code></td><td>the VM's <code>CAST</code>, a hard trap (VM-TRAP-002)</td></tr>
+<tr><td><code>x as number</code> on a string</td><td><code>TypeMismatch</code></td><td><code>object is not assignable to 'f64'</code></td><td>the same</td></tr>
+<tr><td><code>x!</code> or <code>as T</code> on null, <code>T</code> non-nullable</td><td><code>NullDeref</code></td><td><code>null is not assignable to 'Circle'</code> (or <code>'number'</code>)</td><td><code>@trap_set_message</code> (138), then <code>THROW 9</code></td></tr>
+</tbody>
+</table>
+<p>Both end the program with exit 1 and <code>trap &lt;Code&gt;: &lt;message&gt;</code> on stderr, identically on the native and WASM VMs.
+The <code>CAST</code> message uses the VM's display names: a module-qualified class name, and <code>f64</code>.
+The null message uses TypeScript's names.</p>
+<p><code>CAST</code> and the unbox intrinsics pass null through (VM-LAYOUT-008(3); <code>UNBOX_F64</code> returns 0.0), so <code>Narrow</code> tests for null first.
+It does so even from a carrier typed non-null, because a field reads null before its constructor stores it.</p>
+</section>
+<section id="E2K9MJ8HXG" data-kind="section">
+<h2>4. Equality</h2>
+<p><code>Binary(Equal or NotEqual)</code> takes over when an operand is nullable or <code>Object</code>, or the operands' kinds differ.
+Otherwise the existing path is unchanged.</p>
+<ul>
+<li>If either side is the literal <code>Null</code>, the result is <code>IsNull</code> of the other side.</li>
+<li><strong>A raw number or boolean against a carrier.</strong>
+False if the carrier is not <code>Object</code>, or is null, or holds another member.
+Otherwise the payload, read by <code>CAST</code>, is compared: <code>F64_EQ</code> (IEEE: <code>NaN !== NaN</code>, <code>0 === -0</code>) or <code>I32_EQ</code>.</li>
+<li><strong>Two references.</strong>
+Identity first, which decides null (null equals only null) and every class, closure and array pair.
+If both sides may hold boxes, the boxed numbers and booleans are compared by value.
+If both may hold strings, <code>STR_EQ</code> compares them, after the null tests, since <code>STR_EQ</code> traps on null.</li>
+</ul>
+<p>This is the profile's §5 rule: identity for objects and value equality for primitives.
+It agrees with Node on every case in <code>StrictEqualityComparesAcrossRepresentations</code>.</p>
+</section>
+<section id="VBN8J0G1R2" data-kind="section">
+<h2>5. The frontend's recipe</h2>
+<p>Given the checker's type for each expression:</p>
+<ol>
+<li><strong>The carrier.</strong>
+Remove <code>null</code> and <code>undefined</code> from the type, and note whether either was there.
+<ul>
+<li>No members remain: the type is <code>null</code>.
+Use any nullable carrier the context needs, usually <code>IrType.Object.OrNull()</code>.</li>
+<li>Literals of one primitive: that primitive.</li>
+<li>One class, or <code>string</code>, or one function type: that type.</li>
+<li>Several classes with a common base the frontend chooses to use: the base class.</li>
+<li>Anything else, any <code>number</code> or <code>boolean</code> member with another member, or <code>unknown</code>: <code>IrType.Object</code>.</li>
+<li>Then <code>.OrNull()</code> if null or undefined was a member.
+If that would make a number or boolean nullable, use <code>IrType.Object.OrNull()</code> instead.</li>
+</ul>
+</li>
+<li><strong>Entering a carrier.</strong>
+Where a value of type <code>S</code> flows into a slot whose carrier differs (assignment, argument, return, field store, array element, conditional branch), emit <code>Inject(value, carrier)</code>.
+<code>null</code> and <code>undefined</code> literals, an omitted optional argument and an unassigned <code>let</code> are <code>Null(carrier)</code>.
+The backend does not insert conversions at those boundaries.
+A missing <code>Inject</code> moves raw bits (section 7).</li>
+<li><strong>Narrowing.</strong>
+At every read of a narrowed reference, emit <code>Narrow(read, narrowedCarrier)</code> with the carrier of the checker's narrowed type.
+A narrowed member access is <code>GetField(Narrow(x, C), field, …)</code>.
+A narrowed scalar is <code>Narrow(x, IrType.Number)</code>, which unboxes.
+For a <code>const</code> binding, or one not reassigned in the narrowed region, the frontend may store <code>Narrow(x, T)</code> once in a fresh local and read that.</li>
+<li><strong>Tests.</strong>
+<ul>
+<li><code>x === null</code>, <code>x === undefined</code>, <code>x == null</code> (if admitted): <code>IsNull(x)</code>.</li>
+<li><code>if (o)</code> and <code>!o</code> on a nullable object (§5's one exception): <code>!IsNull(o)</code> and <code>IsNull(o)</code>.</li>
+<li><code>typeof x === "number" | "string" | "boolean"</code>: <code>HasType(x, Number | String | Boolean)</code>.</li>
+<li><code>"function"</code> and <code>"object"</code>: <code>HasType</code> over the union's function or class members, or <code>TypeOf(x, Function | Object)</code> when the members are not known (<code>unknown</code>).</li>
+<li><code>typeof x === "undefined"</code>: <code>IsNull(x)</code>.</li>
+<li><code>x instanceof C</code>: <code>InstanceOf(x, c)</code> or <code>HasType(x, IrType.Of(c))</code>.</li>
+<li><code>typeof x</code> as a value: <code>Let(t, x, Conditional(IsNull(t), "undefined", Conditional(HasType(t, Number), "number", …)))</code>.</li>
+</ul>
+</li>
+<li><strong>Assertions.</strong>
+<ul>
+<li><code>x!</code>: <code>Narrow(x, carrier.NonNull())</code>.</li>
+<li><code>x as T</code> to a narrower type: <code>Narrow(x, carrierOf(T))</code>.
+To a wider type: <code>Inject</code>, or nothing when the carrier is the same.</li>
+<li>A type predicate <code>isT(x): x is T</code>, and an assertion function <code>asserts x is T</code>: the call is ordinary.
+In the narrowed region every read of <code>x</code> is <code>Narrow(x, carrierOf(T))</code>, so the VM verifies the predicate's claim at the first use (Q3).
+A wrong predicate traps there.</li>
+</ul>
+</li>
+<li><strong><code>??</code> and <code>?.</code>.</strong>
+<ul>
+<li><code>a ?? b</code>: <code>Let(t, a, Conditional(IsNull(t), b′, Narrow(t, R)))</code>, where <code>R</code> is the result carrier and <code>b′</code> is <code>b</code> injected into <code>R</code>. If <code>a</code> is a local, <code>Let</code> is not needed.</li>
+<li><code>a?.f.g</code>: <code>Let(t, a, Conditional(IsNull(t), Null(R), Inject(GetField(GetField(Narrow(t, A), f), g), R)))</code>, with one nested <code>Let</code> per further <code>?.</code> link.
+The chain short-circuits as a whole.</li>
+<li><code>f?.()</code>: <code>Let(t, f, Conditional(IsNull(t), Null(R), CallValue(Narrow(t, F), …)))</code>.</li>
+<li>A <code>?.</code> call whose result is unused: an <code>If(!IsNull(t), …)</code> statement.</li>
+</ul>
+</li>
+<li><strong>Equality.</strong>
+<code>a === b</code> and <code>a !== b</code> between any carriers: <code>Binary(Equal or NotEqual, a, b, IrType.Boolean)</code>, with no conversion.
+The backend compares across representations (section 4).</li>
+<li><strong>Defaults.</strong>
+A parameter default is <code>p′ = Conditional(IsNull(p), default, Narrow(p, T))</code> into a local of the non-null carrier, and the body reads <code>p′</code>.</li>
+</ol>
+</section>
+<section id="QMR7TH7FWM" data-kind="section">
+<h2>6. Compatibility with a generic carrier</h2>
+<p>A uniform carrier for type parameters can be <code>IrType.Object.OrNull()</code>.
+<code>Inject(v, Object?)</code> converts any representation into it, and <code>Narrow(c, T)</code> converts back, checked.
+The boxes are the VM's own, the ones <code>@to_object&lt;T&gt;</code> makes, so a value boxed for a type parameter and one boxed for a union are the same object, and tests and casts work on both.
+If the VM's template storage is used instead, every carrier here is one reference.
+A <code>GenericAbi</code> handle slot accepts it (VM-GEN-008(2)), and it fits the low, reference slot of a type-parameter field (VM-LAYOUT-003(5)).
+Instantiating a template over a union instantiates it over <code>object</code>, as Caldril's template erasure already does (LANG-SHARED-002(3)).</p>
+</section>
+<section id="5NF37BP28K" data-kind="section">
+<h2>7. Deferred</h2>
+<ul>
+<li><strong>Contracts.</strong>
+An exported signature names <code>object?</code> for <code>number | null</code>, not Caldril's <code>f64?</code> or the union identity.
+The new compiler exports nothing yet.
+When it does, an exact contract type per parameter is needed beside the carrier.</li>
+<li><strong>Discriminant and <code>in</code> narrowing on unrelated classes</strong>, and field reads on an unnarrowed union (LANG-SHARED-002(2)).
+The frontend can lower them as a <code>HasType</code> chain per member.
+Structural views (P-1) are another agent's.</li>
+<li><strong>Arrays in unions.</strong>
+These wait for the array slice.
+<code>TypeOf(x, Object)</code> already counts an array as an object.</li>
+<li><strong><code>TypeOf(x, Function)</code> and closures of another module's function type.</strong>
+It tested the program's own function types, so a closure of a type only Std declares read as <code>"object"</code>. Closed: it is one <code>@is_closure</code> call (23-safety-revisits.html).</li>
+<li><strong>Optimisations.</strong>
+Proven narrowings without <code>CAST</code>, and scalar replacement of boxes in locals.</li>
+<li><strong>A representation check at assignment boundaries.</strong>
+<code>Assign</code>, <code>Return</code>, <code>SetField</code>, arguments and <code>Conditional</code> do not check that the value's representation matches the target's. That is shared code, and it predates this slice.</li>
+</ul>
+</section>
+<section id="0T7PB03EVJ" data-kind="section">
+<h2>8. VM and spec gaps</h2>
+<ul>
+<li><strong>No instruction raises a hard trap with a chosen code</strong> (VM-TRAP-002 lists only VM-raised faults; VM-TRAP-003 makes <code>THROW</code> catchable).
+A failed <code>x!</code> therefore <code>THROW</code>s <code>NullDeref</code>.
+It is caught only by a handler declared for <code>NullDeref</code>, which the TypeScript frontend must never declare, and <code>finally</code> handlers run while it unwinds.
+Profile Q6 wants an uncatchable trap.
+A <code>trap code</code> opcode or intrinsic would close the gap.
+It is one helper (<code>FunctionEmitter.EmitTrap</code>), to unify with the exceptions slice's IR trap at merge.</li>
+<li><strong>No "is any closure" runtime test.</strong>
+<code>TYPE_TEST</code> matches one exposed function type (VM-LAYOUT-010(3)), so <code>TypeOf(x, Function)</code> tested each of the program's function types.
+Closed: <code>Function.is_closure</code>, intrinsic 168 (VM-LAYOUT-010(4)).</li>
+<li><strong>The cast message's names</strong> are the VM's (<code>program.Circle</code>, <code>f64</code>), not the source's. This is cosmetic.</li>
+</ul>
+</section>
+<section id="Y22QP7Y06M" data-kind="section">
+<h2>9. Decisions for the owner</h2>
+<ol>
+<li><strong><code>typeof</code> of the absent value.</strong>
+JavaScript gives <code>"object"</code> for null and <code>"undefined"</code> for undefined.
+The profile has one absent value.
+Proposed: <code>"undefined"</code> for both, so <code>TypeOf(x, Object)</code> is false for null.
+This differs from JavaScript for <code>typeof null</code>.
+Both choices are safe, because any read the checker would trust is <code>Narrow</code>ed.
+The backend leaves the choice to the frontend.</li>
+<li><strong>Every narrowing is checked.</strong>
+A narrowed read out of the object carrier costs one <code>CAST</code>, and a nullable read costs one null test.
+Hoisting per binding is the frontend's optimisation.</li>
+<li><strong>A failed <code>x!</code> is a <code>THROW</code></strong> until the VM gains a hard trap with a code (section 8).</li>
+</ol>
+</section>
+</article>

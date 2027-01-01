@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Host natives</title>
+<article id="VM-NATIVE" data-kind="specification">
+<h1>Host natives</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Host natives</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-LOADING</li><li>VM-TRAPS</li></ul></td></tr>
+</table>
+<section id="53AVNVE65G" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter owns how the machine binds the natives a program names to what its host registered, runs them, and keeps host objects.
+The host's side of the boundary is <code>CONTRACT-HOST-NATIVES</code>; the module encoding is <code>RMOD-NATIVE</code>.</p>
+</section>
+<section id="F955PBQG8Y" data-kind="section">
+<h2>Terminology</h2>
+<ul>
+<li><strong>Binding.</strong>
+A registered implementation a Native import resolves to.</li>
+<li><strong>Witness.</strong>
+A machine-wide number standing for one type as the program declared it.</li>
+<li><strong>Host object.</strong>
+A heap cell of a built-in type holding the library, the native interface it was made as, and the host's 64-bit id; it holds no reference.</li>
+</ul>
+</section>
+<section id="N7DWATEQQ9" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-NATIVE-001" data-kind="rule">
+<h3>VM-NATIVE-001 — Binding at load, with one refusal</h3>
+<ol>
+<li id="VM-NATIVE-001(1)" data-kind="clause">
+<p>Before any code runs, the machine resolves every Native import of every module against the libraries the host registered: the library by name and version, the interface by name, the method by symbol or the interface's factory, and the slot kinds when the host states them.</p>
+</li>
+<li id="VM-NATIVE-001(2)" data-kind="clause">
+<p>Every right an import declares must be in its library's rights, every right the host requires of the method or interface must be among those the import declares, and every declared right must be granted.</p>
+</li>
+<li id="VM-NATIVE-001(3)" data-kind="clause">
+<p>Anything missing refuses the program with one diagnostic that names every problem, grants grouped by right with every native that needs each.
+Nothing is resolved lazily and nothing is checked at a call.</p>
+</li>
+<li id="VM-NATIVE-001(4)" data-kind="clause">
+<p>When the program imports natives, each registered library's bind callback runs once after binding and may refuse the program with its own text (<code>CONTRACT-NATIVES-002(2)</code>).</p>
+</li>
+<li id="VM-NATIVE-001(5)" data-kind="clause">
+<p>Imports of the same library, interface, symbol and flags share one binding only when their full signatures are structurally identical: arity, result witness and ordered argument witnesses (including nullability and nested type shape).
+Conflicting signatures refuse loading with <code>NativeSignatureMismatch</code>, naming the symbol and both signatures, in either module order.</p>
+</li>
+<li id="VM-NATIVE-001(6)" data-kind="clause">
+<p>Entry selection resolves native imports and runs bind callbacks for a fresh machine.
+Preparation resolves the imports against the contracts supplied through <code>rill_program_native_register</code> and runs the bind callbacks once for the program.
+Each machine created from it has its own implementation table and userdata.
+The VM checks all declared rights against that machine's grants before starting its drive (<code>CONTRACT-HOST-011(3)</code>).</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The host binds a program before running any guest instruction.
+A conditional call is still a real import, so accepting the program promises that the native exists with the right signature and that both parties agree on its required rights.
+Binding eagerly lets the host report every missing operation or grant before any guest side effect, and removes runtime lookup from the direct call path.
+A native that is declared but never used produces no import.</p>
+</section>
+<section id="VM-NATIVE-002" data-kind="rule">
+<h3>VM-NATIVE-002 — Witnesses</h3>
+<ol>
+<li id="VM-NATIVE-002(1)" data-kind="clause">Binding builds one witness table from the natives' signatures, the modules' type witnesses and interface bases.
+A record, class or native interface has one witness per program and nullability, whichever module names it; a union, array, string choice or tuple has one per module use.</li>
+<li id="VM-NATIVE-002(2)" data-kind="clause">A record's or class's witness lists its fields in layout order with their names and declared types, from its module's type witness, else from its export, leaving out a field the compiler added, whose name begins <code>&lt;&gt;</code>; a union's lists its members, a choice its texts.</li>
+<li id="VM-NATIVE-002(3)" data-kind="clause">Every record, class and native interface in the table is found by its runtime type, so a value's exact type has a witness: a union's arm, a class's exact subclass, the interface a host object was made as.</li>
+<li id="VM-NATIVE-002(4)" data-kind="clause">A class a template stamps at load (a generic dictionary, say) has a witness whose fields are the stamped class's, by name and slot, reached from the witnesses of the types that use it.
+A stamped class of the role <code>Map</code> is a map witness whose items are <code>K</code> and <code>V</code>; its entries are read and built through the map verbs, and a map built that way has no index until the map's first lookup builds one.</li>
+</ol>
+</section>
+<section id="VM-NATIVE-003" data-kind="rule">
+<h3>VM-NATIVE-003 — <code>CALL_NATIVE</code></h3>
+<ol>
+<li id="VM-NATIVE-003(1)" data-kind="clause"><code>CALL_NATIVE import, argc</code> calls the import's binding with <code>argc</code> arguments in registers 1 to <code>argc</code>, a method's receiver first, and writes the result to register 0.</li>
+<li id="VM-NATIVE-003(2)" data-kind="clause">No collection runs during the call; the collector is offered a safe point only after the result is written.</li>
+<li id="VM-NATIVE-003(3)" data-kind="clause">A binding that reports failure, throws, or returns no value for a non-void native traps <code>NativeFailed</code> with the native's name and the host's message.</li>
+<li id="VM-NATIVE-003(4)" data-kind="clause">Hosts may return a string array through the typed result verb in <code>CONTRACT-NATIVES-008</code>.
+Its copy is charged before the work and the array is published only after the allocations succeed.</li>
+</ol>
+</section>
+<section id="VM-NATIVE-004" data-kind="rule">
+<h3>VM-NATIVE-004 — Native authority and host objects belong to an isolate</h3>
+<ol>
+<li id="VM-NATIVE-004(1)" data-kind="clause">
+<p>The root's native rights are the host's grants (<code>CONTRACT-NATIVES-001(3)</code>).
+A child holds only the native grants its spawn manifest names (<code>VM-CAP-003</code>): each names one registered library and a rights mask contained by the spawner's grant for that library.
+A spawn naming a library the spawner holds no explicit grant for traps <code>GrantMissing</code>; a mask with rights the spawner lacks traps <code>CapabilityWidening</code>.
+A child's <code>CALL_NATIVE</code> checks that its grant for the library is present and contains every right the import requires, a library whose required mask is zero included, and traps <code>GrantMissing</code> otherwise.
+The root keeps its eager check of every imported native's rights, and may reach a rights-free native by registration alone when its library has no instance opener.</p>
+<p>A native runs in the calling isolate's execution context, and a registered library may be called concurrently from several contexts (<code>CONTRACT-NATIVES-001(4)</code>).
+The native call context names the calling isolate (<code>CONTRACT-NATIVES-004(2)</code>).</p>
+<p>A library that supplies <code>isolate_open</code> has one instance for each isolate that holds an explicit grant for it, a zero mask included.
+The root opens its granted libraries once its grants are fixed and before initialization or entry execution; a child opens its granted libraries on its own execution context after its manifest resolves and before it reports ready or runs a guest instruction.
+A refused open keeps the guest from running: at a spawn the spawning fiber traps <code>NativeFailed</code>; at root start the drive returns <code>RILL_E_MODULE</code>, naming the refusing library.
+A library with an opener is never called without an opened instance.</p>
+</li>
+<li id="VM-NATIVE-004(2)" data-kind="clause">
+<p>A host object reachable from a value sent to another isolate makes the transfer trap <code>InvalidTransfer</code>.</p>
+<p>Each isolate creates and owns its host objects: its heap keeps their identity and finalizes them when they are collected or the heap is torn down, on a trap and on cancellation too, and a child releases its heap before it reports completion.
+A successful open is paired with exactly one close when the library has a close hook; the close runs on the owning isolate's context after that isolate's finalizers, in every ending: normal end, trap, cancellation, startup abandoned because another library refused, and machine teardown.
+A refused open leaves its resources with the callback.
+A host object kept as a root result keeps its library instance until machine destruction finalizes the result.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The root isolate is no better placed than a child to judge whether a native call is safe: the library's own contract is what makes it safe, so the contract requires thread safety and the VM requires an explicit, non-widening grant per isolate, as it does for world services.
+Host objects stay with the isolate that made them, so no two heaps govern one object's lifetime, and a per-isolate library instance lets a host keep each isolate's native state apart, so one plugin isolate cannot reach another's.</p>
+</section>
+<section id="VM-NATIVE-005" data-kind="rule">
+<h3>VM-NATIVE-005 — Host objects</h3>
+<ol>
+<li id="VM-NATIVE-005(1)" data-kind="clause">A host object is allocated in the calling isolate's heap, so it outlives the fiber that made it.</li>
+<li id="VM-NATIVE-005(2)" data-kind="clause">An isolate keeps at most one live host object per library and host id: making one for an id whose object is alive in that isolate returns that object, as the interface it was made as or a base of it.</li>
+<li id="VM-NATIVE-005(3)" data-kind="clause">A host object is an instance of the interface it was made as and of every base of that interface; type tests, casts, union membership and widening follow the bases, and widening never boxes it.</li>
+<li id="VM-NATIVE-005(4)" data-kind="clause">The library's finaliser runs once for each host object: when its isolate's collector frees it, or when its isolate's heap is released with it alive (<code>VM-NATIVE-004(2)</code>).
+The host's id is free again after it.</li>
+</ol>
+</section>
+<section id="VM-NATIVE-006" data-kind="rule">
+<h3>VM-NATIVE-006 — The run's result</h3>
+<ol>
+<li id="VM-NATIVE-006(1)" data-kind="clause">When the entry returns, the machine keeps its whole return cell, and, when the entry is declared to return a reference and returned a host object, that object's library, id and interface, read before the heap goes.</li>
+<li id="VM-NATIVE-006(2)" data-kind="clause">An exit record's value remains the cell's low 32 bits.</li>
+</ol>
+</section>
+</section>
+<section id="82XMP51N5P" data-kind="section">
+<h2>Failure behavior</h2>
+<p>Refusal happens at load (<code>VM-NATIVE-001</code>); a failing native traps <code>NativeFailed</code> (<code>VM-TRAP-001</code>); a native call without its isolate's grant traps <code>GrantMissing</code> (<code>VM-NATIVE-004(1)</code>); host objects never cross isolates.</p>
+</section>
+<section id="9M6WBRJVK2" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="9T0EJPR3NZ" data-kind="table-row"><td>VM-NATIVE-001(1)</td><td><code>abi_fault_tests::rill_native_fail contains allocation failure inside the C ABI</code>, <code>abi_fault_tests::rill_native_fail keeps the host's message when it can be stored</code>, <code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>module_loader_tests::conflicting native signatures are refused in either module order</code>, <code>native_interface_tests::natives: refusal at load names everything missing</code>, <code>native_interface_tests::natives: registration refuses a second library, rights outside the domain, and other slot kinds</code>, <code>NativeStringArrayTests.AnArrayOfAnotherElementTypeIsRefusedAtLoad</code></td><td>structural</td></tr>
+<tr id="0NFB23AR9J" data-kind="table-row"><td>VM-NATIVE-001(2)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>native_interface_tests::natives: the same module is refused without a grant it needs</code>, <code>NativeInterfaceTests.AMissingGrantRefusesTheProgramBeforeItRuns</code>, <code>NativeLibraryTests.AGrantTheLibrarysCallNeedsIsTheProgramsToHave</code></td><td>structural</td></tr>
+<tr id="QPJ7TGPSW1" data-kind="table-row"><td>VM-NATIVE-001(3)</td><td><code>native_interface_tests::natives: refusal at load names everything missing</code>, <code>native_interface_tests::natives: the same module is refused without a grant it needs</code>, <code>NativeInterfaceTests.AMissingGrantRefusesTheProgramBeforeItRuns</code>, <code>NativeLibraryTests.AGrantTheLibrarysCallNeedsIsTheProgramsToHave</code>, <code>NativeLibraryTests.AnIsolateGrantedOneLibraryLoadsAModuleThatDeclaresTwo</code></td><td>structural</td></tr>
+<tr id="WMJRB951B5" data-kind="table-row"><td>VM-NATIVE-001(4)</td><td><code>native_interface_tests::natives: a bind callback refuses the program with its own text</code></td><td>structural</td></tr>
+<tr id="Z5C3BFWZYA" data-kind="table-row"><td>VM-NATIVE-001(5)</td><td><code>module_loader_tests::conflicting native signatures are refused in either module order</code></td><td>structural</td></tr>
+<tr id="K1FMN6CZ9M" data-kind="table-row"><td>VM-NATIVE-001(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="SBP31608VX" data-kind="table-row"><td>VM-NATIVE-002(1)</td><td><code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code></td><td>structural</td></tr>
+<tr id="900EPFGH9G" data-kind="table-row"><td>VM-NATIVE-002(2)</td><td><code>native_interface_tests::natives: the bind callback reads every witness from the module, exported or not</code>, <code>NativeLibraryTests.AnObjectMadeInTheProgramIsDescribedForALibrarysNative</code></td><td>structural</td></tr>
+<tr id="5DYYMK35KR" data-kind="table-row"><td>VM-NATIVE-002(3)</td><td><code>native_interface_tests::natives: a union's arms and a class's exact subclass, none of them exported</code></td><td>structural</td></tr>
+<tr id="AS3A4B0S0D" data-kind="table-row"><td>VM-NATIVE-002(4)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/natives/natives.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="RQ815P9RAQ" data-kind="table-row"><td>VM-NATIVE-003(1)</td><td><code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="5YVKZFN3TB" data-kind="table-row"><td>VM-NATIVE-003(2)</td><td><code>native_interface_tests::natives: host objects nothing reaches are finalised during the run</code></td><td>structural</td></tr>
+<tr id="MJVDGBGZ86" data-kind="table-row"><td>VM-NATIVE-003(3)</td><td><code>native_interface_tests::natives: a failing native traps NativeFailed with its message</code>, <code>NativeObjectTests.AHostsRefusalEndsTheRunWithItsMessage</code></td><td>structural</td></tr>
+<tr id="MKQYA03VDN" data-kind="table-row"><td>VM-NATIVE-003(4)</td><td><code>NativeStringArrayTests.RillReadsTheStringArrayReturnedByDotNet</code></td><td>structural</td></tr>
+<tr id="RE7XKSGPZT" data-kind="table-row"><td>VM-NATIVE-004(1)</td><td><code>isolate_tests::a native grant with a negated name length carries the rights the spawner holds</code>, <code>native_interface_tests::natives: a child calls its granted native</code>, <code>native_interface_tests::natives: a child needs a grant with enough rights</code>, <code>native_interface_tests::natives: a host object cannot be sent to another isolate</code>, <code>native_interface_tests::natives: a refused plugin open terminates startup before guest code runs</code>, <code>native_interface_tests::natives: each child closes its own plugin after finalization</code>, <code>native_interface_tests::natives: two children overlap in one native library and have distinct call contexts</code>, <code>NativesTests.NativeCallbacksReportTheCallingIsolate</code>, <code>NativesTests.NativeIsolatesOwnAndFinalizeTheirLibraryInstances</code></td><td>structural</td></tr>
+<tr id="KP16PQ8R3V" data-kind="table-row"><td>VM-NATIVE-004(2)</td><td><code>native_interface_tests::natives: a child calls its granted native</code>, <code>native_interface_tests::natives: a child's host objects are finalized on traps and cancellation</code>, <code>native_interface_tests::natives: a host object cannot be sent to another isolate</code>, <code>native_interface_tests::natives: a returned root object keeps its plugin until destruction</code>, <code>native_interface_tests::natives: each child closes its own plugin after finalization</code>, <code>NativesTests.NativeIsolatesOwnAndFinalizeTheirLibraryInstances</code></td><td>structural</td></tr>
+<tr id="N0HT2RREHM" data-kind="table-row"><td>VM-NATIVE-005</td><td><code>abi_fault_tests::host objects are finalised when allocation is unavailable during destruction</code></td><td>unattributed</td></tr>
+<tr id="K14D84V22J" data-kind="table-row"><td>VM-NATIVE-005(1)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/natives/natives.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="P8YJ386MSQ" data-kind="table-row"><td>VM-NATIVE-005(2)</td><td><code>native_interface_tests::natives: a host id handed out twice is the same reference</code></td><td>structural</td></tr>
+<tr id="7X5Q832Q08" data-kind="table-row"><td>VM-NATIVE-005(3)</td><td><code>native_interface_tests::natives: a native interface extends another</code>, <code>NativeMetadataTests.ANativeInterfaceExtendsNativeInterfaces</code></td><td>structural</td></tr>
+<tr id="X8YVDTH97F" data-kind="table-row"><td>VM-NATIVE-005(4)</td><td><code>native_interface_tests::natives: host objects nothing reaches are finalised during the run</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+<tr id="KZY4BNXXTE" data-kind="table-row"><td>VM-NATIVE-006(1)</td><td><code>native_interface_tests::natives: an entry's host object is the run's result</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code>, <code>resource_budget_tests::host results use the declared return type's reference storage</code></td><td>structural</td></tr>
+<tr id="JYB1SJFZGB" data-kind="table-row"><td>VM-NATIVE-006(2)</td><td><code>native_interface_tests::natives: a returned root object keeps its plugin until destruction</code>, <code>native_interface_tests::natives: scalar, record in and out, host objects and their finaliser</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

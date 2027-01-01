@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Compound carriers in generic code</title>
+<article id="VKMRX6VYT1" data-kind="log">
+<h1>Compound carriers in generic code</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Owner item 77 extends the tuple witness to each compound type a project template names.
+For example, an instantiation of <code>Parser&lt;T&gt;.optional</code> at <code>string</code> creates a <code>Parser&lt;string | undefined&gt;</code>.
+Its function, object members and type arguments must use the same storage as a parser constructed directly at that type.
+An alias of its array, map or class instance must continue to observe mutations.
+<a href="14-owner-decisions-2026-11-26.html">Owner decisions</a> · <a href="03-profile.html">Profile section 3</a></p>
+<section id="D0ZQB1ZCT2" data-kind="section">
+<h2>Where the caller makes the choice</h2>
+<p>The backend already substitutes type arguments recursively in arrays, classes, collections and function signatures.
+The frontend loses information if it chooses a common carrier <em>before</em> substituting.
+In <code>[number, T]</code> that common carrier can be an unboxed number, an object holding either member, or a nullable object.
+In <code>(T | undefined)[]</code> the argument that must survive is the nullable element type.
+A shape member has its existing checked interface slot.
+Its reader must also agree on the layout of the value inside it.</p>
+<p>The checker records the type expression and the join that selects its storage.
+For a tuple the expression is the tuple and the join is its number-index type.
+For an ordinary union the expression is the union itself.
+Declarations keep distinct checker joins, including the distinction between explicitly allowing absence and admitting a type argument that could itself be absent.
+Arrays and nominal instances in tuple positions can also converge after substitution, as in <code>[T[], number[]]</code> at <code>number</code>.</p>
+<p>Uses of a template propagate its carrier requirements to callers while the checker's substitution is available.
+Class arguments travel with the instance and its receiver.
+A method with binders of its own can take additional arguments at application.
+A forwarded join uses the caller's corresponding slot.
+At a closed site the checker substitutes first and lowering supplies the resulting type.
+Thus the original allocation, its writes and the callee's view of its contents agree.
+The VM stamps its existing template instructions.
+This uses the same RMOD format on both targets.
+<a href="51-generic-carriers.html">Tuple witnesses in wave 15</a></p>
+<p>Positional reads and conversions through a witness use checked box and unbox operations.
+A discriminated union held in a witness is exposed as a reference before a shape test.
+Equality can compare a parameter narrowed to its present values with the original parameter through the union carrier.
+Zero and false remain present values.</p>
+</section>
+<section id="5RG2DRSHJS" data-kind="section">
+<h2>Boundaries</h2>
+<ul>
+<li>Files in one TypeScript project share the checker declarations, including imported types and functions.
+A separately compiled library has a published module contract.
+It cannot publish a dependency that tells an importer to recompute a structural join.
+A signature that requires this receives a diagnostic at the export.</li>
+<li>A stored generic callable can obtain class witnesses from its bound receiver.
+Its public application slot accepts its declared arguments.
+An additional carrier required of an unknown caller would give the slot two incompatible signatures.
+Passing the compound as a declared type argument makes that dependency expressible.
+A local generic arrow used solely as a direct callee has a private application signature and can use the existing one-through-four-argument binding protocol.</li>
+<li>A virtual method must agree with its inherited dispatch slot on the additional arguments after binder substitution.
+A recursively expanding requirement that the enclosing vector cannot forward is diagnosed at the application.
+The existing finite-instantiation check still applies.
+A recursive call can permute nested carrier arguments.
+An expanding cycle names the declarations that require it.</li>
+<li>The invariant-container check compares the stamped declaration and the consumer's representation, including containers inside structural fields and function signatures.
+It reports both carriers if they disagree.
+The corpus test rejects a VM TypeMismatch before recording any expectation.</li>
+</ul>
+</section>
+<section id="DXDEM9B30M" data-kind="section">
+<h2>Executable evidence</h2>
+<p><code>CompoundCarrierTests</code> runs the following forms through a field, a result, a parameter, callback input and output, and a nested generic class across a source-module import.
+Every row instantiates at <code>number</code> (including zero), <code>number | string</code> and a class.</p>
+<table>
+<thead>
+<tr><th>Form</th><th>Observation</th></tr>
+</thead>
+<tbody>
+<tr><td>Mutable and readonly arrays of <code>T | undefined</code></td><td>Element and absence survive the call</td></tr>
+<tr><td><code>[number, T]</code>, <code>[number, T | undefined]</code></td><td>The number and the second position can both be read</td></tr>
+<tr><td><code>[T[], number[]]</code>, <code>[Cell&lt;T&gt;, Cell&lt;number&gt;]</code></td><td>A nested position can become identical to its neighbour</td></tr>
+<tr><td>Object member and class argument of <code>T | undefined</code></td><td>The consumer reads the original member</td></tr>
+<tr><td>Function taking <code>T</code> or absence, with a required or nullable result</td><td>The consumer calls the original closure with both arguments</td></tr>
+<tr><td>Map and Set of nullable elements, Map of arrays or tuples, Set of class instances</td><td>Lookups, membership, absent keys and nested array reads agree</td></tr>
+</tbody>
+</table>
+<p>Each caller also checks reference equality after a parameter round trip, storage in a generic class and passage to a callback.
+Node strip-only execution of the same generated sources printed six true values on each of 45 lines.
+Earlier tuple-only expectations for class fields, overloads, constructors, inherited methods and arrays now execute against their expected output.
+Stored generic and published-contract refusal tests check the reason.
+Five additional source programs match Node for optional calls and returns, a capturing generic arrow, a generic override, union membership tests and a finite recursive permutation.</p>
+</section>
+<section id="SHQRSM69DN" data-kind="section">
+<h2>Corpus on the carriers2 branch</h2>
+<p>The base passed 165 of 180 programs.
+This branch passes 168.
+<code>async-circuit-breaker</code> constructs its generic callback, <code>codec-combinators</code> constructs its optional codec, and <code>collection-kit</code> runs its bidirectional map, counter and deque.
+Each prints its complete expected output.
+The remaining programs stop during compilation.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>First location</th><th>First cause</th></tr>
+</thead>
+<tbody>
+<tr><td>approval-workflow</td><td>machine.ts:85:35</td><td>Conversion of a constrained <code>S</code> to <code>string</code></td></tr>
+<tr><td>fp-toolkit</td><td>ordering.ts:47:48</td><td>Conversion of a constrained <code>K</code> to <code>string | number</code></td></tr>
+<tr><td>hindley-milner</td><td>syntax.ts:67:10</td><td><code>reduceRight</code> on a readonly array</td></tr>
+<tr><td>interval-tree</td><td>tree.ts:226:19</td><td>The initializer of a local generic recursive closure captures the closure</td></tr>
+<tr><td>order-book</td><td>book.ts:152:11</td><td>Destructuring a union value</td></tr>
+<tr><td>parser-combinators</td><td>config.ts:105:51</td><td>A closure captures the later local <code>number</code>. The other five captures are <code>text</code>, <code>bool</code>, <code>list</code>, <code>section</code> and <code>entry</code> at lines 105–106</td></tr>
+<tr><td>payment-errors</td><td>errors.ts:4:3</td><td>A derived class overrides <code>cause</code> on <code>Error</code></td></tr>
+<tr><td>pivot-tables</td><td>columns.ts:84:17</td><td>Indexing a union of readonly arrays</td></tr>
+<tr><td>poker-hands</td><td>combinatorics.ts:22:3</td><td>A local function declaration inside a generic body</td></tr>
+<tr><td>skip-list</td><td>skiplist.ts:166:5</td><td>A generic class lacks the declared interface slots for <code>Entry&lt;K, V&gt;</code></td></tr>
+<tr><td>std-password-audit</td><td>rules.ts:172:1</td><td>The structural method slot requires an optional result</td></tr>
+<tr><td>std-pendulum-lab</td><td>main.ts:43:28</td><td>The structural method slot supplies two arguments to a one-parameter implementation</td></tr>
+</tbody>
+</table>
+<p>The parser diagnostics begin after the construction at line 87. The mixed tuple at line 126 also passes lowering.
+Section 12 of the profile describes captures of later locals.
+The counts above measure the carrier branch before integration with the classes-unions and generic-functions streams.</p>
+</section>
+<section id="QXE5N7N6YJ" data-kind="section">
+<h2>Verification</h2>
+<table>
+<thead>
+<tr><th>Check</th><th align="right">Result</th></tr>
+</thead>
+<tbody>
+<tr><td>Compiler build</td><td align="right">0 warnings, 0 errors</td></tr>
+<tr><td>TypeScript frontend</td><td align="right">1,808 / 1,808</td></tr>
+<tr><td>Compiler</td><td align="right">2,334 / 2,334</td></tr>
+<tr><td>RMOD fragments</td><td align="right">362 / 362</td></tr>
+<tr><td>Index</td><td align="right">58 / 58</td></tr>
+<tr><td>Native VM suite</td><td align="right">8 / 8</td></tr>
+<tr><td>WASM portable suite</td><td align="right">180 / 180, with 3,088,479 assertions</td></tr>
+<tr><td>Native and WASM replay</td><td align="right">933 / 933 identical outputs and exit codes</td></tr>
+<tr><td>Corpus tests in record mode</td><td align="right">181 / 181</td></tr>
+</tbody>
+</table>
+<p>The 122 matching nonzero exits belong to tests outside the corpus.
+Each of the 168 emitted corpus modules exited successfully on both VMs.
+The 12 compile diagnostics in the table above are the complete recorded failure list.</p>
+</section>
+</article>

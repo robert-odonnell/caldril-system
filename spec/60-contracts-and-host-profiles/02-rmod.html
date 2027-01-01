@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>RMOD v7 contract</title>
+<article id="CONTRACT-RMOD" data-kind="specification">
+<h1>RMOD v7 contract</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>RMOD v7 contract</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>7.0</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-DISCIPLINE</li><li>CONTRACT-OPCODES</li></ul></td></tr>
+</table>
+<p>This chapter specifies RMOD format version 10 and its principal invariants.
+It is not a complete independent-reader specification: exact header and directory layouts, numeric and reserved section tags, payload records, encodings, and limits require additional neutral tables.</p>
+<p>These omissions remain specification-completeness limitations.
+Interoperability evidence does not supply missing normative definitions.</p>
+<section id="5H5PASTEDK" data-kind="section">
+<h2>Purpose</h2>
+<p>RMOD is the portable module boundary between producers using the assembler library and the Caldril VM loader.
+The assembler owns module construction and serialization.
+The VM independently reads, links, verifies, instantiates, and executes the resulting bytes.</p>
+<p>Heap references at execution time use VM-VAL-003's positive 32-bit tag/index/generation encoding.
+RMOD stores types, layouts, reference maps and allocation instructions, not serialized live heap handles; allocation generation tagging preserves the serialized widths and section schemas.
+Producers must not synthesize heap handles from slot indices.</p>
+</section>
+<section id="6HKTEQANTX" data-kind="section">
+<h2>Envelope</h2>
+<section id="RMOD-ENVELOPE-001" data-kind="rule">
+<h3>RMOD-ENVELOPE-001 — format selection</h3>
+<ol>
+<li id="RMOD-ENVELOPE-001(1)" data-kind="clause">
+<p>The 16-byte header is little-endian: magic <code>RMOD</code>, u16 version 10, u16 flags, u32 section count and u32 directory offset 16. Directory entries are 12 bytes (u32 kind, u32 offset, u32 size), sorted by increasing kind.
+Payloads start immediately after the directory and are contiguous in directory order through the end of the file.</p>
+</li>
+<li id="RMOD-ENVELOPE-001(2)" data-kind="clause">
+<p>Header flags require <code>0x0003</code> (little-endian structured records) exactly, including for capture cells and asynchronous functions.
+Readers reject every other combination and every other file version before decoding sections.</p>
+</li>
+<li id="RMOD-ENVELOPE-001(3)" data-kind="clause">The section count is at most 37. Every tag must be assigned in version 10. A duplicate tag is invalid.</li>
+</ol>
+</section>
+<section id="RMOD-ENVELOPE-002" data-kind="rule">
+<h3>RMOD-ENVELOPE-002 — integer encoding</h3>
+<ol>
+<li id="RMOD-ENVELOPE-002(1)" data-kind="clause">
+<p>Fixed-width integers are little-endian.
+In <code>FUNCTIONS</code> and in the callable template bodies of <code>TEMPLATES</code>, every <code>u32</code> field is written as a <code>varu</code> whose value fits 32 bits; <code>u8</code> and <code>u16</code> fields and bytecode keep their fixed width.</p>
+</li>
+<li id="RMOD-ENVELOPE-002(2)" data-kind="clause">
+<p><code>varu</code> values use the shortest unsigned LEB128 representation.</p>
+</li>
+<li id="RMOD-ENVELOPE-002(3)" data-kind="clause">
+<p>Section decoders consume exactly their bounded payload.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="F9RN8EN46A" data-kind="section">
+<h2>Sections</h2>
+<table>
+<thead>
+<tr><th>Section</th><th>Presence</th><th align="right">Schema</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>STRINGS</code></td><td>required</td><td align="right">unversioned</td><td>strict UTF-8 string pool, beginning with the varuint string count</td></tr>
+<tr><td><code>DEPENDENCY_DIGESTS</code> (23)</td><td>required when importing an RMOD</td><td align="right">1</td><td>direct module content pins</td></tr>
+<tr><td><code>MODULE_REFERENCES</code></td><td>required</td><td align="right">1</td><td>ordered module identities</td></tr>
+<tr><td><code>TYPES</code></td><td>required</td><td align="right">1 or 2</td><td>structural type identities; 2 when the table holds a union, string choice, tuple, shape or shape back-reference</td></tr>
+<tr><td><code>RUNTIME</code></td><td>required</td><td align="right">1</td><td>module identity and built-in type mapping</td></tr>
+<tr><td><code>FUNCTIONS</code></td><td>required</td><td align="right">3</td><td>closed functions, bodies, and call evidence</td></tr>
+<tr><td><code>CODE</code></td><td>when non-empty</td><td align="right">1</td><td>ordinary-function bytecode</td></tr>
+<tr><td><code>IMPORTS</code></td><td>when non-empty</td><td align="right">1 or 2</td><td>callable, type, token, and native requirements; 2 when a token import carries a kind (<code>RMOD-SECTIONS-010</code>)</td></tr>
+<tr><td><code>TOKENS</code></td><td>when non-empty</td><td align="right">2</td><td>token definitions, each with its kind (<code>RMOD-SECTIONS-010</code>)</td></tr>
+<tr><td><code>EXPORTS</code></td><td>when non-empty</td><td align="right">2 through 5</td><td>portable callable, type, and token contracts; schema 4 adds shape obligations (<code>RMOD-IDENTITY-005(4)</code>), schema 5 adds verified type re-exports (<code>RMOD-IDENTITY-001(4)</code>)</td></tr>
+<tr><td><code>TEMPLATES</code></td><td>when non-empty</td><td align="right">2</td><td>open bodies, evidence, and construction recipes</td></tr>
+<tr><td><code>INSTANTIATIONS</code></td><td>when non-empty</td><td align="right">1</td><td>closed callable and type requests</td></tr>
+<tr><td><code>CLOSURES</code></td><td>when non-empty</td><td align="right">1</td><td>closure environment and invocation metadata</td></tr>
+<tr><td><code>CLASSES</code></td><td>when non-empty</td><td align="right">1</td><td>aggregate layouts and reference maps</td></tr>
+<tr><td><code>VTABLES</code> and <code>ITABLES</code></td><td>paired when non-empty</td><td align="right">1</td><td>class and interface dispatch</td></tr>
+<tr><td><code>GENERIC_DISPATCH</code> (29)</td><td>when a class has generic slots</td><td align="right">1</td><td>each class's generic slots, for virtual generic calls (<code>RMOD-TEMPLATE-006</code>)</td></tr>
+<tr><td><code>CUSTOM_SECTIONS</code> (25), <code>EXTENSIONS</code> (26), <code>SOURCE_ENTRIES</code> (27)</td><td>never</td><td align="right">none</td><td>retired; refused (<code>RMOD-CUSTOM-001</code>)</td></tr>
+<tr><td><code>EXPORT_CONFORMANCE</code> (24)</td><td>when exported classes implement interfaces</td><td align="right">2</td><td>generic nominal interface-conformance witnesses</td></tr>
+<tr><td><code>PROVISIONS</code> (32)</td><td>when the module provides</td><td align="right">1</td><td>provision rows, each a provision token and a conformance witness (<code>RMOD-PROVISIONS-001</code>)</td></tr>
+<tr><td><code>NATIVE_TYPES</code> (22)</td><td>when the module calls a native or declares a native interface with bases</td><td align="right">1</td><td>type witnesses and native interface bases</td></tr>
+<tr><td><code>ERROR_CODES</code> (28)</td><td>when the module defines or imports an error code</td><td align="right">1</td><td>module-defined error codes and imported ones (<code>RMOD-ERRORS-001</code>)</td></tr>
+<tr><td><code>MODULE_INIT</code> (<code>RmodSectionKind::ModuleInit</code>)</td><td>when the module has module state</td><td align="right">1</td><td>the module's initializer, the class of its per-isolate state, whether its initialization is effectful, and the modules whose initialization precedes it (<code>RMOD-SECTIONS-008</code>)</td></tr>
+<tr><td><code>DECLARATIONS</code> (<code>RmodSectionKind::Declarations</code>)</td><td>when the module is a library whose importers read its source-language declarations</td><td align="right">1</td><td>per export scope, the scope's declarations in the module's source language, for importing compilers (<code>RMOD-SECTIONS-009</code>)</td></tr>
+<tr><td><code>SITES</code> (33)</td><td>when non-empty</td><td align="right">1 or 2</td><td>check sites; 2 when at least one row is short (<code>RMOD-SECTIONS-012</code>)</td></tr>
+<tr><td><code>ORIGINS</code> (34)</td><td>when linking source libraries</td><td align="right">1</td><td>library names, digests, effects and file scopes (<code>RMOD-ORIGINS-001</code>)</td></tr>
+</tbody>
+</table>
+<section id="RMOD-SECTIONS-001" data-kind="rule">
+<h3>RMOD-SECTIONS-001 — exact schema ownership</h3>
+<ol>
+<li id="RMOD-SECTIONS-001(1)" data-kind="clause">
+<p>The section set and schema versions in this table select the accepted profile.</p>
+</li>
+<li id="RMOD-SECTIONS-001(2)" data-kind="clause">
+<p>Reference: Exact record layouts not stated here remain unspecified by this chapter.</p>
+</li>
+<li id="RMOD-SECTIONS-001(3)" data-kind="clause">
+<p>A reader does not infer a schema from record shape or fill missing semantic identities from runtime layout records.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-DEPENDENCY-001" data-kind="rule">
+<h3>RMOD-DEPENDENCY-001 — content pins</h3>
+<ol>
+<li id="RMOD-DEPENDENCY-001(1)" data-kind="clause">
+<p><code>DEPENDENCY_DIGESTS</code> is required for modules with direct dependencies, with tag <code>23</code> and schema <code>1</code>; the directory admits at most 37 sections (<code>RMOD-ENVELOPE-001(3)</code>).
+Its payload is <code>u16 schema = 1</code>, <code>u32 count</code>, then <code>count</code> records of <code>u32 moduleReferenceOrdinal</code> and 32 raw SHA-256 bytes.
+Count is nonzero; ordinals are in range, strictly increasing, and unique.
+No trailing bytes are accepted.
+Every direct RMOD dependency has exactly one record.</p>
+</li>
+<li id="RMOD-DEPENDENCY-001(2)" data-kind="clause">
+<p>A direct dependency is a non-self <code>MODULE_REFERENCES</code> identity, whatever its name, its ordinal or what the module imports from it.
+The host supplies every one, and a reference without its digest is refused (<code>VM-LOAD-012</code>).
+Every non-native import's owning module must also have a digest.
+Native imports (kind 3) retain their library <code>u32</code> version and have no module digest.</p>
+</li>
+<li id="RMOD-DEPENDENCY-001(3)" data-kind="clause">
+<p>Module import cycles are permitted.
+The content digest is SHA-256 of the exact serialized file bytes, with only the 32-byte digest fields in its own <code>DEPENDENCY_DIGESTS</code> payload replaced by zero bytes.
+The section header, count, ordinals, directory, all other content, and any padding remain covered.
+A file without that section is hashed whole.
+Producers in a cycle first serialize the complete files with zero digest placeholders, compute their hashes, then fill the placeholders.
+No recursive hash or fixed point is needed.</p>
+</li>
+<li id="RMOD-DEPENDENCY-001(4)" data-kind="clause">
+<p>The digest covers bodies as well as contracts.
+A program or library body change requires rebuilding its direct dependents.
+Each module validates only its direct pins; validation of every loaded module covers the whole chain.</p>
+</li>
+<li id="RMOD-DEPENDENCY-001(5)" data-kind="clause">
+<p>Old modules without required digests are refused when importing modules (<code>VM-LOAD-012</code>).
+All artefacts are rebuilt in-house; compatibility with modules built before this addition is not required.
+Import-free files may omit the section.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A matching export fingerprint confirms that the provider presents the contract the importer expects.
+The content pin also identifies the provider body the importer was built against.
+Requiring each direct dependent to rebuild when that body changes, even if every signature stays the same, makes a mixed set of artefacts fail at load.</p>
+</section>
+<section id="RMOD-SECTIONS-002" data-kind="rule">
+<h3>RMOD-SECTIONS-002 — capability encodings</h3>
+<p>The listed section schemas define the following capability encodings:</p>
+<ul>
+<li>value kind <code>7</code> (<code>Capability</code>) for register, local, parameter, and field storage, valid only with a nominal or constructed semantic type bound to the capability role;</li>
+<li>exported intrinsic type role <code>6</code> (<code>Capability</code>);</li>
+<li><code>CLASSES</code> field slot kind <code>2</code> (<code>capability</code>) beside <code>0</code> (value) and <code>1</code> (traced reference).
+A capability field is exactly one payload slot, never a reference, and marks the slots closure transfer re-mints instead of copying (<code>CONTRACT-DELEGATE-002</code>).</li>
+</ul>
+</section>
+<section id="RMOD-SECTIONS-003" data-kind="rule">
+<h3>RMOD-SECTIONS-003 — numeric encodings</h3>
+<p>The listed section schemas define these <code>u8</code> and <code>f32</code> encodings:</p>
+<ul>
+<li>built-in type kinds <code>8</code> (<code>UInt8</code>) and <code>9</code> (<code>Float32</code>) in <code>TYPES</code>;</li>
+<li>value kinds <code>8</code> (<code>U8</code>) and <code>9</code> (<code>F32</code>) for register, local, parameter, and field storage, each valid only with its own built-in semantic type;</li>
+<li>opcode <code>77</code>, <code>U8_WRAP</code> (<code>CONTRACT-OPCODES</code>, <code>VM-VER-012</code>).
+No instruction computes on an <code>f32</code>: <code>63..76</code> are removed (<code>OPCODE-003(1)</code>).</li>
+</ul>
+<p>An <code>f32</code> constant has no constant form of its own: it is an <code>I32_CONST</code> of its bit pattern into an <code>F32</code> register.</p>
+<p>A serialized value kind names what a storage location holds, not how wide that location is; physical width belongs to the runtime (<code>VM-LAYOUT-003</code>).
+A <code>U8</code> or <code>F32</code> class, record, or closure-template field is one payload slot, and later fields' slots follow it, exactly as an <code>I32</code> field is — unlike <code>I64</code> and <code>F64</code>, which the loader projects onto two (<code>RMOD-SECTIONS-005</code>).
+An array element is not a payload slot at all: its width is fixed at allocation from its element type, one byte for a <code>u8</code> element and four bytes for an <code>f32</code> element (<code>VM-LAYOUT-003(2)</code>).</p>
+</section>
+<section id="RMOD-SECTIONS-004" data-kind="rule">
+<h3>RMOD-SECTIONS-004 — byte-wide elements</h3>
+<ol>
+<li id="RMOD-SECTIONS-004(1)" data-kind="clause">A packed <code>u8</code> array element (<code>VM-LAYOUT-003</code>) is read and written by the array operations alone.
+Opcodes <code>78</code> (<code>LDIND_U8</code>) and <code>79</code> (<code>STIND_U8</code>), which reached one through an address, are removed (<code>OPCODE-003(1)</code>).</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-005" data-kind="rule">
+<h3>RMOD-SECTIONS-005 — 64-bit encodings</h3>
+<p>The listed section schemas define these <code>i64</code> and <code>f64</code> encodings:</p>
+<ul>
+<li>built-in type kinds <code>10</code> (<code>Int64</code>) and <code>11</code> (<code>Float64</code>) in <code>TYPES</code>;</li>
+<li>value kinds <code>10</code> (<code>I64</code>) and <code>11</code> (<code>F64</code>), each valid only with its own built-in semantic type.
+A class, record, or closure-template field with one of these storages is one field that the loader projects onto two consecutive scalar slots, and later fields' slots follow it;</li>
+<li>operand layout <code>U16_I64</code>: a register and a little-endian 64-bit immediate;</li>
+<li>opcodes <code>99..109</code>, the <code>F64_*</code> arithmetic, <code>NEG</code> and comparisons; the conversions <code>I64_TO_F64</code> (<code>111</code>), <code>I32_TO_F64</code> (<code>112</code>) and <code>F64_TO_I32</code> (<code>115</code>); and <code>LD_FIELD64</code> and <code>ST_FIELD64</code> (<code>122</code>, <code>123</code>) (<code>VM-VER-012</code>).
+The other opcodes of <code>80..123</code> are removed (<code>OPCODE-003(1)</code>).</li>
+</ul>
+<p>An <code>F64_CONST</code> carries a little-endian binary64 bit pattern and writes an <code>F64</code> register.
+It preserves signed zero and canonicalizes NaN.</p>
+</section>
+<section id="RMOD-SECTIONS-006" data-kind="rule">
+<h3>RMOD-SECTIONS-006 — Wide generic fields</h3>
+<ol>
+<li id="RMOD-SECTIONS-006(1)" data-kind="clause">
+<p>Opcodes <code>124</code> (<code>LD_FIELD_WIDE</code>) and <code>125</code> (<code>ST_FIELD_WIDE</code>), with operand layout <code>U16_U16_U16</code> like <code>LD_FIELD</code>/<code>ST_FIELD</code>, load and store a whole cell through a field typed by a template parameter, which spans two slots in every instantiation (<code>VM-GEN-008</code>).</p>
+</li>
+<li id="RMOD-SECTIONS-006(2)" data-kind="clause">
+<p>The loader gives such a class field a second, scalar slot.</p>
+</li>
+<li id="RMOD-SECTIONS-006(3)" data-kind="clause">
+<p>A generated closure environment's template omits a type-parameter capture's high field, since that field is the loader's second slot.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-007" data-kind="rule">
+<h3>RMOD-SECTIONS-007 — structural layout facts</h3>
+<ol>
+<li id="RMOD-SECTIONS-007(1)" data-kind="clause">
+<p>Each <code>CLASSES</code> field record ends with a <code>u32</code> field type: the module type index of the type the field was declared with, or <code>0xFFFFFFFF</code> for a field whose writer recorded none.
+Only a name, its presence record and its write prefix (clause 7) may follow it.</p>
+</li>
+<li id="RMOD-SECTIONS-007(2)" data-kind="clause">
+<p>Layout kind <code>3</code> (<code>record</code>) is a heap object whose value compares structurally; a reader treats it as kind <code>1</code> (heap object) in every other respect.</p>
+</li>
+<li id="RMOD-SECTIONS-007(3)" data-kind="clause">
+<p>The VM builds structural equality and hashing from a struct's and a record's field types (<code>INTRINSIC-CORE-009</code>), and a debugger reads any aggregate's, so that a stopped object's fields are reported as the types they are rather than as raw slots (<code>VM-DIAG-013</code>).</p>
+</li>
+<li id="RMOD-SECTIONS-007(4)" data-kind="clause">
+<p>A reader accepts <code>0xFFFFFFFF</code> wherever a writer left it: the debugger must report the exact field type as unavailable when that sentinel is present.</p>
+</li>
+<li id="RMOD-SECTIONS-007(5)" data-kind="clause">
+<p>That <code>u32</code> is a mandatory part of the one <code>CLASSES</code> field record this profile accepts, not an optional suffix.
+A writer emits it for every field, writing the sentinel when it recorded no type; a reader requires it for every field and rejects a field record that does not carry it.
+The sentinel is the only encoding of an absent field type; an absent <code>u32</code> is not one.</p>
+</li>
+<li id="RMOD-SECTIONS-007(6)" data-kind="clause">
+<p><code>CLASSES</code> keeps schema version <code>1</code> because this profile admits exactly one field-record shape and defines no earlier one.
+There is consequently no compatibility rule for a payload written to a shorter shape, and none is needed: a reader does not infer a schema from record shape (<code>RMOD-SECTIONS-001(3)</code>), so such a payload does not match the accepted profile and must not be read as a shorter record or have its field types defaulted to the sentinel.</p>
+</li>
+<li id="RMOD-SECTIONS-007(7)" data-kind="clause">The low four bits of a field's slot kind are its storage kind, and the others announce records that follow the field type in this order: a name, a presence record, a write prefix.
+<code>0x80</code> marks an output name, which JSON, printing and lookup may use, and <code>0x20</code> a name that never takes part in output.
+A field has at most one of them, and one <code>u32</code> <code>STRINGS</code> index follows.
+Both kinds take part in the layout's order of names, and <code>0x20</code> needs the access byte below.
+With <code>0x40</code>, a named reference field is optional, and a <code>u32</code> field ordinal and a <code>u32</code> mask follow the name: the ordinal names an unnamed, aligned <code>i32</code> field, and the mask has exactly one bit, which no other field of the layout uses in that word.
+Such a field is present when its reference is nonzero or its bit is set; a field without <code>0x40</code> is always present.
+The low four bits of a layout's kind are the kind, and only a heap class may set the others.
+Layout bit <code>0x80</code> says that JSON may write the class's output fields as data.
+With <code>0x40</code>, a <code>u32</code> <code>STRINGS</code> index follows the layout header, naming the prefix its display starts with; with <code>0x20</code>, a <code>u32</code> field ordinal follows, naming the field that holds the object's stored order.
+They come in that order, before the access byte.
+Bit <code>0x10</code> of a heap class's layout kind says that one access byte follows the optional header words: <code>1</code> read, <code>2</code> own, <code>4</code> membership, <code>8</code> that membership also answers for the names of the ordinary object prototype, and <code>16</code> optional writes.
+The byte is never zero, has no other bits, and has <code>8</code> only with <code>4</code>. Each permission is absent unless given: neither a name nor a lookup permits a write, and a write permits no lookup.
+Bit <code>0x10</code> of a slot kind permits an optional write of that field.
+It needs <code>0x40</code>, a traced reference whose exact type is the built-in <code>object</code>, and access bit <code>16</code>, which is set exactly when some field has it.
+A <code>u32</code> write prefix follows the mask: the number of named fields, counted in layout order, that the object's initial order lists.
+It is at least the field's own number among the named fields and at most their count.
+A layout that permits writes carries the order ordinal (layout bit <code>0x20</code>), which names an unnamed, aligned reference field of type <code>string[]</code>; without writes, that ordinal needs an output name, as the JSON and display bits always do.
+Only a local, non-generic heap class may name fields or permit access, never a record, a capture cell or a capability field.
+A name must be nonempty and unique in its layout, and its field must record its exact type: a reference or a boolean of 4 bytes, or an <code>f64</code> of 8. The fields of a class that names any, or permits access, must cover its payload in slot order without gap or overlap and agree with its reference map.
+A reader rejects a module that breaks any of these, on unused fields too.</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-008" data-kind="rule">
+<h3>RMOD-SECTIONS-008 — Module initialization</h3>
+<ol>
+<li id="RMOD-SECTIONS-008(1)" data-kind="clause">
+<p><code>MODULE_INIT</code> (<code>RmodSectionKind::ModuleInit</code>) holds <code>u16</code> schema 1, <code>u16</code> flags 0, then a <code>u32</code> <code>FUNCTIONS</code> index, the module's initializer; a <code>u32</code> <code>TYPES</code> index, the class of the module's state object; a <code>u8</code> effect, <code>0</code> inert or <code>1</code> effectful; a <code>u32</code> <code>STRINGS</code> index, the reason the module is effectful, written for a person (the statement that made it so); a <code>varu</code> dependency count; and that many <code>u32</code> <code>MODULE_REFERENCES</code> ordinals, the modules whose initialization precedes this one's. The section has no trailing bytes.
+A module with no module state writes none, and its bytes are unchanged by this rule.</p>
+</li>
+<li id="RMOD-SECTIONS-008(2)" data-kind="clause">
+<p>A reader refuses the section when an index is out of range, the effect is neither <code>0</code> nor <code>1</code>, the reason is empty for an effectful module or not empty for an inert one, the ordinals are not strictly ascending, or an ordinal names the module's own identity.
+The reader reads it before it verifies function bodies, so the verifier can check the module state intrinsics and calls of the initializer against it (<code>VM-VER-018</code>).
+What the indices must name, and the order itself, are the loader's (<code>VM-LOAD-018</code>).</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-009" data-kind="rule">
+<h3>RMOD-SECTIONS-009 — Declarations</h3>
+<ol>
+<li id="RMOD-SECTIONS-009(1)" data-kind="clause">
+<p><code>DECLARATIONS</code> (<code>RmodSectionKind::Declarations</code>) holds <code>u16</code> schema 1, <code>u16</code> flags 0, a <code>u8</code> language (<code>1</code>, TypeScript), a <code>varu</code> scope count of at least one, then per scope a <code>u32</code> <code>STRINGS</code> index naming the scope and a <code>u32</code> <code>STRINGS</code> index holding the scope's declarations, as text in that language; a text may be empty.
+Scope names are non-empty and strictly ascending by their UTF-8 bytes.
+The section has no trailing bytes.
+A module without declarations writes none, and its bytes are unchanged by this rule.
+A TypeScript library project writes one, a scope per file, named by the file's project-relative path.
+A scope whose name begins with <code>&lt;caldril:</code> is a compiler record, not a file: <code>&lt;caldril:types&gt;</code> holds the number of the type rules a TypeScript library was built with (<code>CMP-OWNERSHIP-002(4)</code>), <code>&lt;caldril:composition-eligibility&gt;</code> holds a TypeScript library's reasons why exported classes are not eligible generators (profile section 8.6), and no other such name is defined.
+<code>&lt;caldril:named-types&gt;</code> is retired: a compiler refuses a library that has it.
+A source file's project-relative path never begins with <code>&lt;</code>.</p>
+</li>
+<li id="RMOD-SECTIONS-009(2)" data-kind="clause">
+<p>A reader refuses the section when the language is unknown, there is no scope, an index is out of range, a scope name is empty, or the names are not strictly ascending.</p>
+</li>
+<li id="RMOD-SECTIONS-009(3)" data-kind="clause">
+<p>The section is for importing compilers: the loader reads no declaration, and nothing it loads, links or runs depends on one.
+The content digest covers the section (<code>RMOD-DEPENDENCY-001(3)</code>), so an importer's pin of the module covers its declarations, which a file beside the module could not: it could be lost, swapped or left stale on its own.
+Every import an importer's code makes is still matched against the module's <code>EXPORTS</code> (<code>VM-LOAD-006</code>), so declarations that disagree with the contract are refused, never run.</p>
+</li>
+<li id="RMOD-SECTIONS-009(4)" data-kind="clause">
+<p>Both writer and reader reject language <code>2</code>.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A native method has no body to import, so a module calling another module's native must emit the Native import and <code>CALL_NATIVE</code> itself, and needs the symbol, library, version and rights that <code>EXPORTS</code> does not record.
+The declarations carry them as tags, which puts them under the module's digest; the VM still binds each Native import against the host's registration and the caller's grants (<code>VM-NATIVE-001</code>), so wrong metadata cannot widen a call's authority.</p>
+</section>
+<section id="RMOD-SECTIONS-010" data-kind="rule">
+<h3>RMOD-SECTIONS-010 — Token kinds</h3>
+<ol>
+<li id="RMOD-SECTIONS-010(1)" data-kind="clause">
+<p>TOKENS uses schema 2. Each row carries a u8 kind after its service type use.
+Kind 1 declares a provision token and kind 2 an ordinary symbol.
+Reject all other kinds, implicit service tokens, other schemas and trailing bytes.</p>
+</li>
+<li id="RMOD-SECTIONS-010(2)" data-kind="clause">
+<p>IMPORTS uses schema 2 exactly when there is a token import.
+Otherwise it uses schema 1. Each token import gives a u8 kind after its expected service type use.
+Match the pinned export's identity, kind, type use and nullability against the definition named by EXPORTS.</p>
+</li>
+<li id="RMOD-SECTIONS-010(3)" data-kind="clause">
+<p>A provision token names a closed non-generic, non-null nominal interface.
+A symbol declaration or import uses built-in void with oblivious nullability in this position.
+A symbol establishes identity only.
+Provider discovery and registration reject it.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-011" data-kind="rule">
+<h3>RMOD-SECTIONS-011 — Provision declaration operand</h3>
+<ol>
+<li id="RMOD-SECTIONS-011(1)" data-kind="clause">
+<p>The token operand of <code>PROVIDERS</code> is a zero-based local token index or a zero placeholder at a token-index relocation bound to a matching token import.
+The relocation names operand ordinal 1, using the existing relocation encoding.</p>
+</li>
+<li id="RMOD-SECTIONS-011(2)" data-kind="clause">
+<p>The operand and import must resolve to a provision token.
+No other instruction accepts this relocation.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-SECTIONS-012" data-kind="rule">
+<h3>RMOD-SECTIONS-012 — Check sites</h3>
+<ol>
+<li id="RMOD-SECTIONS-012(1)" data-kind="clause">Section 33, SITES, is absent when empty.
+Its little-endian header is u16 schema, u16 flags 0 and u32 count from 1 through 65,536.
+The schema is 2 exactly when at least one row is short, and 1 otherwise.
+Each row starts with its u32 payload length.
+A full payload is 26 bytes: six u32 values in order, file string index, start line, start column, end line, end column and reason string index, then the u16 trap code.
+A short payload is 6 bytes, for a failure with no known source position, neither in its message nor from the span of the code that checks it: a u32 string index of the complete message, then the u16 trap code.
+Every string must exist and be nonempty.
+Coordinates start at one.
+The end cannot precede the start.
+Check every row, unused ones too, and reject other schemas and lengths, truncation and trailing bytes.
+The module digest covers this section.</li>
+<li id="RMOD-SECTIONS-012(2)" data-kind="clause">A site operand is a zero-based local row index.
+GUARD admits only InvalidArray, NullDeref, TypeMismatch and FellOffEnd, in a full or a short row.
+ELEM_AT and SET_OR_APPEND require a full row with InvalidArray.
+A failed check raises the row's hard trap at the current instruction: a full row with its file, start line, start column and reason, a short row with its message as it stands and nothing added.
+It stages no exception payload, and the instruction keeps its debug span.</li>
+</ol>
+</section>
+</section>
+<section id="8HCAP20JAC" data-kind="section">
+<h2>Generator export conformance</h2>
+<section id="RMOD-GENERATOR-001" data-kind="rule">
+<h3>RMOD-GENERATOR-001 — Retired product schema</h3>
+<ol>
+<li id="RMOD-GENERATOR-001(1)" data-kind="clause">Schema 1 of EXPORT_CONFORMANCE is retired and refused.
+An RMOD carries no product generator contract, digest, naming rules or entry convention.</li>
+<li id="RMOD-GENERATOR-001(2)" data-kind="clause">Generic nominal witnesses use RMOD-CONFORMANCE-001, schema 2.</li>
+<li id="RMOD-GENERATOR-001(3)" data-kind="clause">A module carries no product metadata (<code>RMOD-CUSTOM-001</code>).</li>
+<li id="RMOD-GENERATOR-001(4)" data-kind="clause">The directory limit is that of <code>RMOD-ENVELOPE-001(3)</code>; each accepted tag occurs at most once.</li>
+</ol>
+</section>
+</section>
+<section id="RZCQNNZ26N" data-kind="section">
+<h2>Natives</h2>
+<section id="RMOD-NATIVE-001" data-kind="rule">
+<h3>RMOD-NATIVE-001 — The Native import</h3>
+<ol>
+<li id="RMOD-NATIVE-001(1)" data-kind="clause">An <code>IMPORTS</code> entry of kind 3 is a Native import: the library (string), version (<code>u32</code>), interface name (string), the interface's closed type (a type reference), the symbol (string, empty for a factory), flags (<code>u8</code>: 0 a method, 1 a factory, 2 a static method), the rights (a count, then strings), and the declared signature without the receiver.</li>
+<li id="RMOD-NATIVE-001(2)" data-kind="clause">A Native import names no module symbol and is never a link target: only <code>CALL_NATIVE</code> (opcode 126) names it, and its argument count is the signature's parameters plus one for a method's receiver.</li>
+<li id="RMOD-NATIVE-001(3)" data-kind="clause">A factory has an empty symbol and only a factory has one; flags above 2 and an interface type that is not closed are malformed.</li>
+</ol>
+</section>
+<section id="RMOD-NATIVE-002" data-kind="rule">
+<h3>RMOD-NATIVE-002 — The <code>NATIVE_TYPES</code> section</h3>
+<ol>
+<li id="RMOD-NATIVE-002(1)" data-kind="clause">Section 22 holds the contract header, a count, then per witness in strictly increasing type order a <code>TYPES</code> index and its fields: a count, then each field's name (a non-empty string) and declared type (a type reference).</li>
+<li id="RMOD-NATIVE-002(2)" data-kind="clause">A witnessed type has a heap layout in <code>CLASSES</code>, and its witness names exactly as many fields as the layout holds, in the layout's order.</li>
+<li id="RMOD-NATIVE-002(3)" data-kind="clause">When some local native interface has bases, a second list follows: a count, then per interface in strictly increasing type order its <code>TYPES</code> index, a non-zero base count and the bases' <code>TYPES</code> indexes.
+Otherwise the section ends after the witnesses.</li>
+<li id="RMOD-NATIVE-002(4)" data-kind="clause">A module that calls no native and declares no native interface with bases writes no <code>NATIVE_TYPES</code> section.</li>
+</ol>
+</section>
+</section>
+<section id="T40TXC9GVV" data-kind="section">
+<h2>Error codes</h2>
+<section id="RMOD-ERRORS-001" data-kind="rule">
+<h3>RMOD-ERRORS-001 — The <code>ERROR_CODES</code> section</h3>
+<ol>
+<li id="RMOD-ERRORS-001(1)" data-kind="clause">
+<p>Section 28 holds <code>u16</code> schema 1, a <code>varu</code> count from 1 to <code>0x8000</code>, then <code>count</code> entries, each a <code>u8</code> kind: <code>0</code>, a definition — a symbol identity owned by a namespace of this module, of declaration kind <code>ErrorCode</code> (6) with generic arity 0, then <code>u8</code> flags (bit 0 exported, bit 1 a payload type follows; other bits 0), then the payload type, a closed non-nullable nominal <code>TYPES</code> use; or <code>1</code>, an import — a <code>varu</code> ordinal of an <code>IMPORTS</code> entry of kind 4, <code>ErrorCode</code>.
+The section is present only when the module names an error code, and has no trailing bytes.</p>
+</li>
+<li id="RMOD-ERRORS-001(2)" data-kind="clause">
+<p>An <code>IMPORTS</code> entry of kind 4 is an <code>ErrorCode</code> import: the code's identity, then <code>u8</code> flags (only bit 1, a payload type follows) and the expected payload type.
+Each is named by exactly one <code>ERROR_CODES</code> import entry.</p>
+</li>
+<li id="RMOD-ERRORS-001(3)" data-kind="clause">
+<p>Definitions are unique by identity (<code>VM-LOAD-004(4)</code>).
+A code operand <code>0x8000 + i</code> (<code>VM-TRAP-016</code>) names entry <code>i</code>; the loader links the entries program-wide (<code>VM-LOAD-017</code>).</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="GJAAVTG28C" data-kind="section">
+<h2>Identity</h2>
+<section id="RMOD-IDENTITY-001" data-kind="rule">
+<h3>RMOD-IDENTITY-001 — structural type identity</h3>
+<ol>
+<li id="RMOD-IDENTITY-001(1)" data-kind="clause">
+<p>Serialized type identities are structural and portable.
+They are not compiler arena indexes or VM-global runtime type identifiers.
+A nominal type's identity names its defining module and declaration, never a row number, a load order or a path, so the VM verifier and an importing compiler read the same type facts, and type equality across modules does not depend on how the modules were found or loaded.</p>
+</li>
+<li id="RMOD-IDENTITY-001(2)" data-kind="clause">
+<p>Closed forms cover built-ins, module-qualified nominal definitions, constructed nominal types, arrays, and structural function types, and in <code>TYPES</code> schema 2 also unions and string choices (<code>RMOD-IDENTITY-003</code>), fixed tuples (<code>RMOD-IDENTITY-004</code>) and shapes (<code>RMOD-IDENTITY-005</code>).</p>
+</li>
+<li id="RMOD-IDENTITY-001(3)" data-kind="clause">
+<p>Open template forms name their owner domain and parameter ordinal explicitly.</p>
+</li>
+<li id="RMOD-IDENTITY-001(4)" data-kind="clause">
+<p>EXPORTS schema 5 may forward an imported type under its defining nominal identity, so the type stays the defining module's type wherever it is re-exported.
+Its descriptor and fingerprint come from the pinned defining export.
+A forwarded row creates no run-time definition.
+After the section header, schema 5 writes a nonzero varuint count of providers in strictly increasing MODULE_REFERENCES ordinal order.
+Each provider is its original RMOD prefixed by its varuint byte length; a content pin alone cannot authenticate one export's descriptor, so the provider's bytes travel as evidence that a reader given only this module can verify.
+The ordinary tables follow.
+After the type symbol and nominal TYPES index, body tag 2 carries two zero-based little-endian u32 indexes into the provider table and the provider’s type exports.
+The descriptor and fingerprint are derived from that export, which must be a definition.
+Every evidence image must be used.
+At most eight provider tables may nest along a path.
+Schema 5 includes both the field-default and shape-obligation counts, including zero counts.
+A field default cannot amend a forwarded descriptor.</p>
+</li>
+<li id="RMOD-IDENTITY-001(5)" data-kind="clause">
+<p>Each field and method name in an exported type descriptor begins with the member key word of <code>RMOD-IDENTITY-005(1)</code>.
+For kind <code>0</code>, its SID also supplies the executable member name.
+For kinds <code>1</code> and <code>2</code>, a further <code>u32</code> SID supplies the executable member name.
+Immediately before the executable-name atom, the descriptor fingerprint writes ASCII <code>S</code> and the declaration-reference atom for kind <code>1</code>, or ASCII <code>W</code> and the name atom specified by <code>RMOD-IDENTITY-005(2)</code> for kind <code>2</code>. A reader rejects an unresolved declaration key, an unadmitted well-known ID, or a repeated symbol key in one descriptor.</p>
+</li>
+<li id="RMOD-IDENTITY-001(6)" data-kind="clause">
+<p>Built-in type discriminator <code>12</code> denotes <code>Settlement</code>.
+Its runtime representation is one untraced capability slot.
+A register or local with this identity must be an ordinary, non-null capability slot.
+The identity carries no service or host rights.</p>
+</li>
+<li id="RMOD-IDENTITY-001(7)" data-kind="clause">Built-in type discriminator <code>13</code> denotes <code>bigint</code>.
+Its runtime representation is one traced object-reference slot.
+A present value names a heap object with the reserved bigint sentinel (<code>VM-VAL-008(2)</code>).</li>
+</ol>
+</section>
+<section id="RMOD-IDENTITY-002" data-kind="rule">
+<h3>RMOD-IDENTITY-002 — complete closure</h3>
+<ol>
+<li id="RMOD-IDENTITY-002(1)" data-kind="clause">
+<p>Every referenced structural component appears in the type table.</p>
+</li>
+<li id="RMOD-IDENTITY-002(2)" data-kind="clause">
+<p>Missing components, duplicate identities, invalid ownership, unbound parameters, and out-of-range indexes are invalid modules.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-IDENTITY-003" data-kind="rule">
+<h3>RMOD-IDENTITY-003 — Unions and string choices</h3>
+<ol>
+<li id="RMOD-IDENTITY-003(1)" data-kind="clause">
+<p>Identity kind <code>5</code> is a union: a <code>varu</code> member count, then that many closed type uses.
+It has at least two members; each member has oblivious nullability, since a union's nullability belongs to its use; no member is a union, at most one is a string choice, and none is built-in <code>void</code>, <code>never</code>, <code>object</code>, <code>handle</code> or a runtime type id.
+Members are distinct and in ascending ordinal order of their canonical fingerprint encodings.</p>
+</li>
+<li id="RMOD-IDENTITY-003(2)" data-kind="clause">
+<p>Identity kind <code>6</code> is a string choice: a <code>varu</code> value count, then that many string-pool indexes.
+It has at least one value; the values are distinct and in ascending ordinal order of their UTF-8 text.</p>
+</li>
+<li id="RMOD-IDENTITY-003(3)" data-kind="clause">
+<p>A writer emits <code>TYPES</code> schema 2 exactly when the table holds a kind <code>5</code>, <code>6</code>, <code>7</code>, <code>8</code> or <code>9</code> identity, and schema 1 otherwise.
+A reader accepts either, rejects kinds <code>5</code>, <code>6</code>, <code>7</code>, <code>8</code> and <code>9</code> in schema 1, and rejects rather than re-sorts an identity that breaks clause 1 or 2. A producer verifies the same rules before serialization.</p>
+</li>
+<li id="RMOD-IDENTITY-003(4)" data-kind="clause">
+<p>The VM does not trust the compiler, so a contract keeps a union's or a string choice's full identity, which the loader checks at load and link, while its runtime form is erased and adds no check on the data path.
+At run time a union is its carrier <code>object</code>, a string choice its carrier <code>string</code>, and a structural identity containing either is that identity with the carriers in place; a shape (<code>RMOD-IDENTITY-005</code>) erases to <code>object</code> in the same way.
+Contract references in <code>IMPORTS</code>, <code>EXPORTS</code> and <code>TOKENS</code> keep the full identities; an exported callable's or method's contract signature may differ from its executable body's signature only by naming a union or a shape where the body names <code>object</code> or a string choice where it names <code>string</code>.
+Fingerprints encode a union as <code>UI[</code> with its members' encodings, comma-separated, then <code>]</code>, and a string choice as <code>QI[</code> with its values' atoms, comma-separated, then <code>]</code>.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-IDENTITY-004" data-kind="rule">
+<h3>RMOD-IDENTITY-004 — Fixed tuples</h3>
+<ol>
+<li id="RMOD-IDENTITY-004(1)" data-kind="clause">
+<p>Identity kind <code>7</code> is a fixed tuple: a <code>varu</code> element count, then that many closed type uses in position order, each with its own nullability.
+It has at least one element, and no element is built-in <code>void</code> or <code>never</code>.</p>
+</li>
+<li id="RMOD-IDENTITY-004(2)" data-kind="clause">
+<p>A tuple is its own runtime form, with each element in its runtime form (<code>RMOD-IDENTITY-003(4)</code>).
+A module that constructs or reads one records a heap-object layout for it in <code>CLASSES</code> holding one field per element, in position order, whose field type is that element's type.
+Fingerprints encode a tuple as <code>TI[</code> with its elements' encodings, comma-separated, then <code>]</code>.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-IDENTITY-005" data-kind="rule">
+<h3>RMOD-IDENTITY-005 — Shapes</h3>
+<ol>
+<li id="RMOD-IDENTITY-005(1)" data-kind="clause">
+<p>Identity kind <code>8</code> is a shape, a structural object type: a <code>varu</code> member count, at least 1, then per member a <code>u32</code> member key, a <code>u8</code> kind (<code>0</code> a property, <code>1</code> a method), a <code>u8</code> of flags (bit 0 optional, bit 1 readonly; the other bits are 0), and, for a property, one closed type use, its declared type, or, for a method, a <code>varu</code> parameter count, that many closed type uses and a closed type use for its result.
+The high two bits of a member key select its kind.
+Kind <code>0</code> uses the low 30 bits as the SID of a non-empty string name.
+Kind <code>1</code> uses them as the SID of a symbol declaration reference: the defining module identity, each namespace path segment in order, and the declaration name, each written as its decimal UTF-8 byte length without leading zeros, <code>:</code>, and its UTF-8 bytes.
+The reference must identify exactly one namespace-owned, zero-arity ordinary symbol definition or ordinary symbol import in the module.
+Kind <code>2</code> uses the low 30 bits as an unsigned well-known symbol ID.
+IDs <code>1</code>, <code>2</code>, <code>3</code> and <code>4</code> identify <code>Symbol.iterator</code>, <code>Symbol.asyncIterator</code>, <code>Symbol.dispose</code> and <code>Symbol.asyncDispose</code> respectively.
+A reader rejects every other kind-2 ID and rejects kind <code>3</code>. Keys are distinct and strictly ascending by kind, then by referenced UTF-8 bytes for kinds <code>0</code> and <code>1</code>, or by unsigned ID for kind <code>2</code>; readonly is valid only on a property; no member type is <code>never</code>, <code>handle</code> or a runtime type id, and <code>void</code> is valid only as a method's result; the derived slots (clause 2) number at most 65535; and the table lists the built-ins the derived slots carry (<code>object</code>, <code>void</code> for a property's setter, <code>bool</code> for an optional method's test).
+A reader rejects rather than re-sorts a shape that breaks these rules, and a producer verifies them before serialization.</p>
+</li>
+<li id="RMOD-IDENTITY-005(2)" data-kind="clause">
+<p>A shape's contract keeps each member's exact type and flags.
+Its runtime form reduces each member to its carrier: a non-nullable built-in <code>bool</code>, <code>i32</code>, <code>u8</code>, <code>f32</code>, <code>i64</code>, <code>f64</code> or <code>string</code> (or a non-nullable string choice) is its own; <code>void</code> stays <code>void</code>; every other use, and every optional property, is <code>object?</code>.
+Its derived slots follow member order: a property <code>x</code> with carrier <code>c</code> has <code>get:x(): c</code> then <code>set:x(c): void</code>; a method has one slot over its parameters' carriers returning its result's; an optional method has <code>has:m(): bool</code> first.
+Every parameter is passed by value, immutable; the <code>object</code> carrier is nullable and every other carrier non-nullable.
+The runtime form and contract fingerprint encode a string key as its name atom, a declaration key as ASCII <code>S</code> followed by its complete declaration-reference atom, and a well-known symbol as ASCII <code>W</code> followed by its name atom: <code>8:iterator</code> for ID <code>1</code>, <code>13:asyncIterator</code> for ID <code>2</code>, <code>7:dispose</code> for ID <code>3</code>, or <code>12:asyncDispose</code> for ID <code>4</code>. Slot derivation uses the tagged member order of clause 1. A shape has no owning module: its runtime facts follow from its identity alone, never from whichever module the loader read first, so equal shapes from different modules are one type and an exported contract can name it.</p>
+</li>
+<li id="RMOD-IDENTITY-005(3)" data-kind="clause">
+<p>A shape may appear anywhere in a contract (<code>IMPORTS</code>, <code>EXPORTS</code>, <code>TOKENS</code>), as an interface in <code>ITABLES</code>, a class template's interface list or dispatch recipes, a <code>ConstTid</code> operand and the dispatch type of indirect-call evidence; inside another identity it is <code>object</code> (clause 4 of <code>RMOD-IDENTITY-003</code>).
+It is never the type of a register, local, parameter slot or field, never in a <code>FUNCTIONS</code>, <code>TEMPLATES</code>, <code>VTABLES</code> or <code>ITABLES</code> signature, never an instantiation's type argument, a closure environment, a layout, a class, an interface's base, a native interface, a Type import's target, an exported type's own definition or an <code>EXPORT_CONFORMANCE</code> row.
+Fingerprints encode a shape as <code>HI[</code> with its members comma-separated, then <code>]</code>, each member as its key's atom (clause 2), <code>:kind:flags:</code>, and its use, or a method's <code>(params)-&gt;result</code>.</p>
+</li>
+<li id="RMOD-IDENTITY-005(4)" data-kind="clause">
+<p><code>EXPORTS</code> schema 4 is schema 3 followed by a shape-obligation table: a <code>varu</code> row count, at least 1, then per row a <code>u32</code> source and a <code>u32</code> target <code>TYPES</code> index, both shapes with distinct runtime forms, the rows strictly ascending by their runtime-form encodings (the source's, then the target's, in UTF-8 bytes).
+A writer emits schema 4 when the module has obligations and no type re-exports.
+Readers check the table's structure only: an occupant of the source that does not list the target traps <code>TypeMismatch</code> at its first access as the target.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A shape says which members a consumer may call, and the instance remains an ordinary object of its concrete class.
+Storing the object handle preserves identity, while the dispatch site supplies the shape needed to select and verify the call.
+RMOD retains shapes where their identity matters, including contracts, witnesses and dispatch evidence.
+Using a shape in another position requires a defined identity, carrier and verification rule for that position across producer and consumer.</p>
+</section>
+<section id="RMOD-IDENTITY-006" data-kind="rule">
+<h3>RMOD-IDENTITY-006 — Shape back-references</h3>
+<ol>
+<li id="RMOD-IDENTITY-006(1)" data-kind="clause">
+<p>Identity kind <code>9</code> is a shape back-reference: a <code>varu</code> depth, at most 65535.
+It names the shape that many levels out among the shapes enclosing its use, <code>0</code> the innermost, so a recursive shape keeps its members' exact types (<code>{next?: HR(0); value: f64}</code> for <code>interface Link { value: number; next?: Link }</code>).
+It appears only as a component of another identity inside a shape's member types; a use with fewer enclosing shapes names nothing and is its contract atom alone.
+A recursive shape is written this way, not as a cycle in <code>TYPES</code>, because both readers rely on an acyclic table for keys, budgets and depth limits.</p>
+</li>
+<li id="RMOD-IDENTITY-006(2)" data-kind="clause">
+<p>Its runtime form is built-in <code>object</code>, as a shape inside another identity is (<code>RMOD-IDENTITY-003(4)</code>): a shape whose member names one keeps the runtime form, the runtime interface and the slot contract it would have with <code>object</code> there.
+Contract references compare it exactly, so an importer links only to the same identity.
+A producer writes a shape's own identity as its cycle of shapes unfolded from it: a shape already on the path is a back-reference to its innermost occurrence, a shape of the same cycle is spelled in place, and a shape of another cycle is its own identity.</p>
+</li>
+<li id="RMOD-IDENTITY-006(3)" data-kind="clause">
+<p>Fingerprints encode a back-reference as <code>HR(</code> followed by its depth and <code>)</code>.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="47D0WQER80" data-kind="section">
+<h2>Functions, templates, and publication</h2>
+<section id="RMOD-TEMPLATE-001" data-kind="rule">
+<h3>RMOD-TEMPLATE-001 — one instantiation mechanism</h3>
+<ol>
+<li id="RMOD-TEMPLATE-001(1)" data-kind="clause">
+<p>Templates carry complete executable metadata, symbolic type recipes, typed patches, and structural call targets.</p>
+</li>
+<li id="RMOD-TEMPLATE-001(2)" data-kind="clause">
+<p>The VM loader closes requests, validates patch sites, stamps concrete bodies, and caches them by closed structural key.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-002" data-kind="rule">
+<h3>RMOD-TEMPLATE-002 — transactional publication</h3>
+<ol>
+<li id="RMOD-TEMPLATE-002(1)" data-kind="clause">
+<p>Recursively related instantiations may use provisional slots.
+They become visible atomically only after every member verifies.</p>
+</li>
+<li id="RMOD-TEMPLATE-002(2)" data-kind="clause">
+<p>Failure publishes none of the transaction.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-003" data-kind="rule">
+<h3>RMOD-TEMPLATE-003 — bounded expansion</h3>
+<ol>
+<li id="RMOD-TEMPLATE-003(1)" data-kind="clause">
+<p>Depth, key, code, and patch-work budgets bound structurally expanding request chains.</p>
+</li>
+<li id="RMOD-TEMPLATE-003(2)" data-kind="clause">
+<p>Exhaustion reports a load diagnostic with the request chain.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-004" data-kind="rule">
+<h3>RMOD-TEMPLATE-004 — callable-binding recipe kinds</h3>
+<ol>
+<li id="RMOD-TEMPLATE-004(1)" data-kind="clause">
+<p>A callable-binding recipe in <code>TEMPLATES</code> is a <code>u8</code> kind and its payload: kind <code>0</code>, closed, a symbol identity; kind <code>1</code>, template, a <code>u32</code> instantiation-request index; kind <code>2</code>, inherited, no payload.
+Kind <code>2</code> is valid only in a class template's v-table and interface-dispatch entries (<code>VM-GEN-010(5)</code>, <code>CMP-GENERICS-014(4)</code>); a reader rejects it in a closure body or a body relocation, and any other kind everywhere.</p>
+</li>
+<li id="RMOD-TEMPLATE-004(2)" data-kind="clause">
+<p><code>TEMPLATES</code> keeps schema 2. A writer emits kind <code>2</code> only for a class template over a constructed base, so a module without one is byte-identical to before, and a reader that predates kind <code>2</code> rejects it as an invalid recipe kind.
+A type contract fingerprint encodes an inherited recipe as the atom <code>I</code>, beside <code>0</code> and <code>1</code> for the other kinds.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-005" data-kind="rule">
+<h3>RMOD-TEMPLATE-005 — the Inherited dispatch target</h3>
+<ol>
+<li id="RMOD-TEMPLATE-005(1)" data-kind="clause">
+<p>A <code>VTABLES</code> or <code>ITABLES</code> method target whose <code>u32</code> is <code>0xFFFFFFFF</code> is Inherited: the base's implementation of the same slot, or of the same interface's slot.
+It lets a closed class over a closed constructed class type (<code>VM-GEN-010(9)</code>), and a closed class below one, bind a slot no closed function of its hierarchy implements.
+A reader rejects it in a table with no base; its signature row is the base slot's.</p>
+</li>
+<li id="RMOD-TEMPLATE-005(2)" data-kind="clause">
+<p><code>VTABLES</code> keeps schema 1. A writer emits the target only where a slot has no closed implementation, so a module without one is byte-identical to before, and a reader that predates it rejects it as an import index out of range.
+A type contract fingerprint encodes it as the atom <code>I</code>.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-006" data-kind="rule">
+<h3>RMOD-TEMPLATE-006 — generic slots and virtual generic calls</h3>
+<ol>
+<li id="RMOD-TEMPLATE-006(1)" data-kind="clause">
+<p><code>GENERIC_DISPATCH</code> (29, schema 1) lists each class's generic slots (<code>VM-GEN-011</code>): a <code>varu</code> class count, at least 1; per class in ascending <code>TYPES</code> order a <code>u32</code> class type index (a closed class, or a class type template's identity), a <code>varu</code> slot count, at least 1, and per slot a <code>u8</code> kind, <code>0</code> with a <code>u32</code> <code>TEMPLATES</code> index of a method template of the class with type parameters of its own, or <code>2</code> (Inherited) with no payload.
+The base's generic slots come first.</p>
+</li>
+<li id="RMOD-TEMPLATE-006(2)" data-kind="clause">
+<p>Body patch kind <code>2</code>, <code>VirtualTemplate</code>, has <code>CallTemplate</code>'s payload: the instruction offset and an instantiation-request index.
+It targets a <code>CALL_VIRT_WINDOW</code> with flags <code>1</code>, and every such instruction has exactly one; its request names the method template that introduces the call's generic slot, at the dispatch class's arguments, then the call's own.</p>
+</li>
+<li id="RMOD-TEMPLATE-006(3)" data-kind="clause">
+<p>A writer emits the section and the patch kind only for a module with a virtual generic call or a class with generic slots, so a module without them is byte-identical to before; a reader that predates them rejects them.
+A closed root class may export its generic slots under <code>RMOD-TEMPLATE-007</code>.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-TEMPLATE-007" data-kind="rule">
+<h3>RMOD-TEMPLATE-007 — exported generic dispatch roots</h3>
+<ol>
+<li id="RMOD-TEMPLATE-007(1)" data-kind="clause">A closed root class may export its generic slots.
+When the class provides a generic dispatch row, for an instance method with type parameters of its own the optional virtual slot in its <code>EXPORTS</code> method descriptor names a <code>GENERIC_DISPATCH</code> slot.
+Each such descriptor names one distinct slot.
+Each slot binds a local template of this class with exactly the descriptor's symbol identity, type parameter declarations and signature.
+The descriptors cover the entire row.
+An inherited binding or a row on an exported derived class or class template fails verification.
+Without a row the slot remains descriptive metadata.
+A virtual call that needs its binding fails at load.
+Each module supplies rows only for its own nominal classes.
+The type contract fingerprint already covers the method identity, signature and slot.</li>
+</ol>
+</section>
+</section>
+<section id="YVCTZQJ7RE" data-kind="section">
+<h2>Verification boundary</h2>
+<p>The producer verifies module construction before serialization.
+Managed and native readers validate schemas, bounds, identity closure, frames, bytecode, handlers, evidence, patches, relocations, layouts, dispatch, imports, exports, and fingerprints.
+The loader repeats concrete checks after linking and template instantiation before executable publication.
+In particular both readers check indirect-call evidence structurally (one record per <code>CALL_VIRT_WINDOW</code>, <code>CALL_IFACE_WINDOW</code> or <code>CALL_CLOSURE_WINDOW</code>, of the matching kind and slot), and the loader holds every <code>CALL_IFACE_WINDOW</code> site's evidence signature to its interface's program-wide contract (<code>VM-LOAD-015</code>).
+An evidence record's kind is a <code>u8</code>: <code>0</code> Virtual, <code>1</code> Interface, or <code>2</code> Closure, which names a <code>CALL_CLOSURE_WINDOW</code>'s site signature: its dispatch type is the function type the site calls through, its slot is 0 and its signature is that function type's (VM-VER-019).
+A reader that predates kind 2 refuses a module that has it, and a module without a Closure record for every <code>CALL_CLOSURE_WINDOW</code> is refused (the owner's item 64 of note 14): it is recompiled.</p>
+</section>
+<section id="X71N76ZB2W" data-kind="section">
+<h2>Generic interface conformance</h2>
+<section id="RMOD-CONFORMANCE-001" data-kind="rule">
+<h3>RMOD-CONFORMANCE-001 — Nominal implementation witnesses</h3>
+<ol>
+<li id="RMOD-CONFORMANCE-001(1)" data-kind="clause"><code>EXPORT_CONFORMANCE</code> (24), schema 2, is little-endian <code>u16 schema=2</code>, <code>u32 rowCount</code> (1..65536), followed by rows.
+Each row is exactly five <code>u32</code> values: exported-type index, class TYPES index, interface TYPES index, constructor FUNCTIONS index, member count (0..65536).
+Each member is <code>u8 kind</code> (0 local function, 1 callable import), <code>u32 index</code>.
+All indexes are zero-based.
+Rows are strictly ordered by export, interface, constructor; members follow interface dispatch-slot order.
+Truncation, duplicates, unknown kinds, padding and leftover bytes are refused.</li>
+<li id="RMOD-CONFORMANCE-001(2)" data-kind="clause">The export denotes a closed, nongeneric nominal class, directly or through an exported alias.
+It has a non-record heap-object layout and class dispatch table.
+The interface is a closed nongeneric nominal interface, with exactly one matching entry in that table.
+Its members match the dispatch entry exactly; ordinary dispatch signature verification still applies.
+The constructor is a local constructor owned by the class, returning void.
+No consumer identity, contract version or generator convention is encoded.</li>
+<li id="RMOD-CONFORMANCE-001(3)" data-kind="clause">Both readers verify all references and nominal evidence before metadata publication or initialization.
+Producers derive witnesses from exported class contracts, constructors and checked dispatch; they do not establish conformance from matching method names alone.
+Schema 1 is retired and refused.</li>
+</ol>
+</section>
+</section>
+<section id="9JYW8S8Z09" data-kind="section">
+<h2>Provisions and retired sections</h2>
+<section id="RMOD-ORIGINS-001" data-kind="rule">
+<h3>RMOD-ORIGINS-001 — Linked source libraries</h3>
+<ol>
+<li id="RMOD-ORIGINS-001(1)" data-kind="clause">
+<p><code>ORIGINS</code> (34) records the libraries linked into one image.
+Its little-endian header is <code>u32 schema = 1</code> and <code>u32 libraryCount</code> (1..65536).
+Each row carries a <code>u32</code> library name in <code>STRINGS</code>, <code>u32</code> initialization effect (0 inert, 1 effectful), 32 raw SHA-256 bytes over the exact <code>.rhil</code> file, <code>u32 fileCount</code> and that many <code>u32</code> file scopes in <code>STRINGS</code>.
+Each library has at least one file, with at most 65536 files in all.
+No trailing bytes are accepted.</p>
+</li>
+<li id="RMOD-ORIGINS-001(2)" data-kind="clause">
+<p>Library names are nonblank and distinct from one another and from the containing module's external references.
+A host image may share its source library's name.
+A file scope is the library name followed by <code>/</code> and a nonblank relative file name.
+File scopes are unique across the table.
+Readers reject NUL in names and scopes.
+Names and scopes compare by value.</p>
+</li>
+<li id="RMOD-ORIGINS-001(3)" data-kind="clause">
+<p>A local declaration belongs to that library when its first namespace segment exactly matches a file scope.
+A method follows its owning type.
+The library and the relative file name give the source identity for diagnostics, debugging, native names, entries and provider keys.
+A linked error's public name consists of the library, any declared namespace after the file scope and the error name.</p>
+</li>
+<li id="RMOD-ORIGINS-001(4)" data-kind="clause">
+<p>Symbols retain the containing module and the full file scope for linking.
+The origin digest is covered by that module's content digest.
+A source library requires no module reference, dependency digest or further file at load time.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-PROVISIONS-001" data-kind="rule">
+<h3>RMOD-PROVISIONS-001 — Verified provider declarations</h3>
+<ol>
+<li id="RMOD-PROVISIONS-001(1)" data-kind="clause">
+<p><code>PROVISIONS</code> (32) is little-endian <code>u16 schema=1</code>, <code>u32 rowCount</code> (1..65536), then that many rows of <code>u32 tokenReference</code>, <code>u32 witnessRow</code>.
+A token reference indexes the module's <code>TOKENS</code> rows followed by its token imports, in their relative <code>IMPORTS</code> order; a witness row indexes <code>EXPORT_CONFORMANCE</code>.
+Indexes are zero-based.
+Rows are strictly ascending by the pair.
+Truncation, duplicates, padding and trailing bytes are refused.
+The content digest covers the section.</p>
+</li>
+<li id="RMOD-PROVISIONS-001(2)" data-kind="clause">
+<p>Each row names a provision token (<code>RMOD-SECTIONS-010</code>) and a verified witness (<code>RMOD-CONFORMANCE-001</code>) whose interface is exactly the token's interface, and whose class is this module's own exported concrete class, with a local constructor taking no argument but the receiver.
+A concrete class here is one with an object layout of its own, not a capture cell; RMOD records no abstract classes, so a source language's abstract classes are refused by its compiler (<code>CMP-TOKEN-004</code>).
+The declaring library of each providing class must be inert (<code>RMOD-ORIGINS-001</code>).
+For a class without a linked origin, the containing module must have no effectful <code>MODULE_INIT</code> (<code>VM-LOAD-018(5)</code>).
+Both readers refuse invalid evidence with <code>provision-invalid</code> before they publish metadata or initialize.</p>
+</li>
+<li id="RMOD-PROVISIONS-001(3)" data-kind="clause">
+<p>The section records what <code>provide</code> declared (<code>CMP-TOKEN-004</code>) and nothing else: the class, its constructor and its members come from the witness, so a row cannot name an implementation the verified conformance evidence does not.</p>
+</li>
+</ol>
+</section>
+<section id="RMOD-CUSTOM-001" data-kind="rule">
+<h3>RMOD-CUSTOM-001 — Retired sections</h3>
+<ol>
+<li id="RMOD-CUSTOM-001(1)" data-kind="clause">Sections <code>CUSTOM_SECTIONS</code> (25), <code>EXTENSIONS</code> (26) and <code>SOURCE_ENTRIES</code> (27) are retired.
+Their numbers stay reserved, and a module that holds any of them is refused by name, before the contents of any section are read.</li>
+</ol>
+</section>
+</section>
+<section id="28F7Z12ZC5" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="24E7PC6YFP" data-kind="table-row"><td>RMOD-ENVELOPE-001(1)</td><td><code>module_format_tests::Module format - v7 directory is canonical</code>, <code>RmodV6CatalogTests.RmodV6RuleHeaderConstantsArePinned</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleEnvelopeIsAccepted</code>, <code>RmodV6EnvelopeDecoderTests.TheV7DirectoryIsOrderedContiguousAndAccountsForEveryByte</code>, <code>RmodV6WriterTests.WriterEmitsOnlyTheSupportedProfileAndSectionSet</code></td><td>structural</td></tr>
+<tr id="A58FSSCQ1K" data-kind="table-row"><td>RMOD-ENVELOPE-001(2)</td><td><code>module_format_tests::Module format - rejects unsupported flags</code>, <code>module_format_tests::Module format - the relocating stores flag is read</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleOnlyRequiredFlagsAreAccepted</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleTheRelocatingStoresFlagIsAcceptedBesideTheRequiredFlags</code></td><td>structural</td></tr>
+<tr id="6M3Y211VG5" data-kind="table-row"><td>RMOD-ENVELOPE-002(1)</td><td><code>BytecodeAssemblerTests.RmodV6RuleInstructionOperandsAreLittleEndian</code></td><td>structural</td></tr>
+<tr id="AVZVPBC25C" data-kind="table-row"><td>RMOD-ENVELOPE-002(2)</td><td><code>module_format_tests::Module format - rejects malformed identity payloads</code>, <code>RmodV6CodecTests.DecoderRejectsCyclicTypesAndNonMinimalVarUInts</code></td><td>structural</td></tr>
+<tr id="2A5QVHGC9J" data-kind="table-row"><td>RMOD-ENVELOPE-002(3)</td><td><code>module_format_tests::Module format - rejects malformed identity payloads</code>, <code>RmodV6CodecTests.DecoderRejectsPayloadVersionMismatchAndTrailingBytes</code>, <code>RmodV6CodecTests.RichSectionsRejectBadHeadersRootsAndTrailingPayload</code></td><td>structural</td></tr>
+<tr id="FYM1NBRKFS" data-kind="table-row"><td>RMOD-SECTIONS-001(1)</td><td><code>DamagedSectionTests.EverySectionIsRefusedWhenItsSchemaOrLengthIsWrong</code>, <code>ExportedFieldDefaultTests.DecoderRejectsMalformedDefaultTables</code>, <code>ExportedFieldDefaultTests.EmptyRecordDefaultRoundTripsInSchemaThreeAndChangesOnlyItsContractFingerprint</code>, <code>ExportedFieldDefaultTests.ProducerRejectsDefaultTargetsThatAreNotEmptyRecords</code>, <code>module_format_tests::Module format - contract sections reject malformed closed schemas</code>, <code>module_format_tests::Module format - rejects malformed function records</code>, <code>module_format_tests::Module format - rmod rich sections retain templates and runtime metadata</code>, <code>module_format_tests::Module format - seventeen section source profile verifies natively</code>, <code>module_loader_tests::Module loader - portable field defaults require empty record providers</code>, <code>RmodV6CodecTests.ContractSectionsRejectUnknownSchemasFlagsAndKinds</code>, <code>RmodV6CodecTests.DecoderRejectsLegacyFunctionSchemas</code>, <code>RmodV6CodecTests.DecoderRejectsPayloadVersionMismatchAndTrailingBytes</code>, <code>RmodV6CodecTests.FunctionsRejectUnknownSchemaAndNonlocalOrGenericOwners</code>, <code>RmodV6CodecTests.ModuleReaderRejectsReservedSectionsExplicitly</code>, <code>RmodV6CodecTests.RichSectionsRejectBadHeadersRootsAndTrailingPayload</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleObsoleteSectionsAreReserved</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleRequiredSectionsMustBePresent</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleSectionKindsAreKnownAndUnique</code>, <code>RmodV6WriterTests.WriterEmitsOnlyTheSupportedProfileAndSectionSet</code>, <code>SectionDirectoryProfileTests.SeventeenSectionsVerifyAndRoundTripWithTemplates</code>, <code>SectionDirectoryProfileTests.ThirtyThreeSectionsRetainTheExistingOverflowRefusal</code></td><td>structural</td></tr>
+<tr id="0KRD9Z7SVQ" data-kind="table-row"><td>RMOD-SECTIONS-001(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="RNZR8GCJXR" data-kind="table-row"><td>RMOD-SECTIONS-001(3)</td><td><code>module_format_tests::Module format - rejects malformed function records</code>, <code>RmodV6CodecTests.DecoderRejectsLegacyFunctionSchemas</code></td><td>structural</td></tr>
+<tr id="V0YEWCZH42" data-kind="table-row"><td>RMOD-DEPENDENCY-001(1)</td><td><code>ImportDigestCodecTests.DigestsRoundTripAndOnlyTheirBytesAreZeroedForHashing</code>, <code>ImportDigestCodecTests.MalformedDigestTablesAreRefused</code>, <code>module_format_tests::Module format - dependency digest schema and bounds are exact</code></td><td>structural</td></tr>
+<tr id="1WZEET1N7N" data-kind="table-row"><td>RMOD-DEPENDENCY-001(2)</td><td><code>ImportHashTests.MatchingDirectAndTransitiveImportsRun</code></td><td>structural</td></tr>
+<tr id="1ATZZE5AQ0" data-kind="table-row"><td>RMOD-DEPENDENCY-001(3)</td><td><code>ImportDigestCodecTests.DigestsRoundTripAndOnlyTheirBytesAreZeroedForHashing</code>, <code>module_format_tests::Module format - dependency digest schema and bounds are exact</code>, <code>module_format_tests::Module loader - import content pins cover chains and cycles</code></td><td>structural</td></tr>
+<tr id="8088A45N4D" data-kind="table-row"><td>RMOD-DEPENDENCY-001(4)</td><td><code>ImportHashTests.ChangedProviderRefusesUnchangedImporter</code>, <code>ImportHashTests.ChangedStdBodyWithTheSameExportContractIsRefused</code>, <code>ImportHashTests.MatchingDirectAndTransitiveImportsRun</code>, <code>ImportHashTests.RecompiledTransitiveBodyRefusesStaleImporter</code></td><td>structural</td></tr>
+<tr id="MEJ4BE0ZYN" data-kind="table-row"><td>RMOD-DEPENDENCY-001(5)</td><td><code>ImportHashTests.MissingDigestsRefuseImporter</code>, <code>module_format_tests::Module loader - import content pins cover chains and cycles</code></td><td>structural</td></tr>
+<tr id="Q1PW6RAYTM" data-kind="table-row"><td>RMOD-SECTIONS-002</td><td><code>StructuralLayoutClauseConformanceTests.CapabilityValueAndFieldStorageHaveTheirDedicatedWireTags</code></td><td>structural</td></tr>
+<tr id="RWVMBB251V" data-kind="table-row"><td>RMOD-SECTIONS-003</td><td><code>ModuleImageModelTests.ModuleRuleBuiltInTypeSetMatchesTheNormativeSemanticModel</code></td><td>structural</td></tr>
+<tr id="78856CQ2RV" data-kind="table-row"><td>RMOD-SECTIONS-004</td><td><code>RmodV6CatalogTests.RmodV6RuleOpcodeOrdinalsAreContiguousAndDescribed</code></td><td>structural</td></tr>
+<tr id="9BRR74FZXX" data-kind="table-row"><td>RMOD-SECTIONS-005</td><td><code>ModuleImageModelTests.ModuleRuleBuiltInTypeSetMatchesTheNormativeSemanticModel</code></td><td>structural</td></tr>
+<tr id="D6GZ5HG33H" data-kind="table-row"><td>RMOD-SECTIONS-006(1)</td><td><code>RmodV6CatalogTests.RmodV6RuleOpcodeOrdinalsAreContiguousAndDescribed</code>, <code>vm_exec_tests::vm_exec wide field access moves a whole cell across a field's two slots</code></td><td>structural</td></tr>
+<tr id="VPVZ7RQB22" data-kind="table-row"><td>RMOD-SECTIONS-006(2)</td><td><code>module_loader_tests::a following class field starts after the generic field's synthesized scalar high slot</code></td><td>structural</td></tr>
+<tr id="07GCMTYJS2" data-kind="table-row"><td>RMOD-SECTIONS-006(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="T13P63RWBP" data-kind="table-row"><td>RMOD-SECTIONS-007(1)</td><td><code>RmodV6CodecTests.RecordLayoutCarriesItsMarkerAndFieldTypes</code></td><td>structural</td></tr>
+<tr id="778RJPHWJY" data-kind="table-row"><td>RMOD-SECTIONS-007(2)</td><td><code>RmodV6CodecTests.RecordLayoutCarriesItsMarkerAndFieldTypes</code></td><td>structural</td></tr>
+<tr id="HB3D7A800N" data-kind="table-row"><td>RMOD-SECTIONS-007(3)</td><td><code>HostAbiConformanceTests.NestedDebugReferencesAreHandlesAndCollectedValuesAreNotReadable</code></td><td>executable</td></tr>
+<tr id="ETNTF9H5YZ" data-kind="table-row"><td>RMOD-SECTIONS-007(4)</td><td><code>HostAbiConformanceTests.NestedDebugReferencesAreHandlesAndCollectedValuesAreNotReadable</code>, <code>StructuralLayoutClauseConformanceTests.MissingFieldTypesHaveAnExplicitSentinelAndShorterRecordsAreRejected</code></td><td>structural and executable</td></tr>
+<tr id="MDAPZ1MCM6" data-kind="table-row"><td>RMOD-SECTIONS-007(5)</td><td><code>StructuralLayoutClauseConformanceTests.MissingFieldTypesHaveAnExplicitSentinelAndShorterRecordsAreRejected</code></td><td>structural</td></tr>
+<tr id="S38G29RP39" data-kind="table-row"><td>RMOD-SECTIONS-007(6)</td><td><code>StructuralLayoutClauseConformanceTests.MissingFieldTypesHaveAnExplicitSentinelAndShorterRecordsAreRejected</code></td><td>structural</td></tr>
+<tr id="WRAW0YNK33" data-kind="table-row"><td>RMOD-SECTIONS-008(1)</td><td><code>ModuleInitializationTests.AModuleWithoutModuleStateWritesNoSection</code>, <code>ModuleInitializationTests.ModuleInitRoundTripsByteForByte</code>, <code>ProjectTests.AProjectWritesItsInitializerStateAndReason</code>, <code>StaticStateTests.StaticFieldsAreFieldsOfTheFilesModuleObject</code></td><td>structural</td></tr>
+<tr id="8J2WJ6X4XM" data-kind="table-row"><td>RMOD-SECTIONS-008(2)</td><td><code>ModuleInitializationTests.ModuleInitRoundTripsByteForByte</code>, <code>ModuleInitializationTests.TheVerifierRefusesWhatTheVmRefuses</code></td><td>structural</td></tr>
+<tr id="4ECSE8Q0PJ" data-kind="table-row"><td>RMOD-SECTIONS-009(1)</td><td><code>declarations_format_tests::DECLARATIONS is read, and runs nothing</code>, <code>DeclarationsSectionTests.AModuleWithoutDeclarationsWritesNoSection</code>, <code>DeclarationsSectionTests.DeclarationsRoundTripByteForByte</code>, <code>NativeLibraryTests.TheDeclarationsCarryTheTagsAndTheContractOnlyTheTypes</code>, <code>ProjectExportTests.ALibraryWritesItsContractAndDeclarations</code>, <code>ProjectExportTests.InferredDeclarationsAndDefaultExportsCrossProjects</code>, <code>TypeRulesTests.AnImporterCannotNameTheReservedScope</code>, <code>TypeRulesTests.TheNumberTakesItsPlaceInByteOrder</code></td><td>structural</td></tr>
+<tr id="E4M310BPMK" data-kind="table-row"><td>RMOD-SECTIONS-009(2)</td><td><code>declarations_format_tests::malformed DECLARATIONS sections are refused</code>, <code>DeclarationsSectionTests.TheVerifierAndTheWriterRefuseMalformedDeclarations</code></td><td>structural</td></tr>
+<tr id="9BVD4RGRN7" data-kind="table-row"><td>RMOD-SECTIONS-009(3)</td><td><code>declarations_format_tests::The VM reads the Caldril declaration envelope without interpreting its text</code>, <code>ProjectExportTests.AProgramCallsALibrarysFunctionsClassesAndBindings</code></td><td>structural</td></tr>
+<tr id="F1GG2J9R37" data-kind="table-row"><td>RMOD-SECTIONS-009(4)</td><td><code>declarations_format_tests::The VM reads the Caldril declaration envelope without interpreting its text</code></td><td>structural</td></tr>
+<tr id="VDYKHRG3P1" data-kind="table-row"><td>RMOD-SECTIONS-010(1)</td><td><code>ProvisionTests.ReadersRefuseNoncanonicalTokenKindsAndRuntimeValues</code>, <code>ProvisionTests.ReadersRefuseNonInterfaceProvisionTypes</code></td><td>structural</td></tr>
+<tr id="H81B4K1TPK" data-kind="table-row"><td>RMOD-SECTIONS-010(2)</td><td><code>ProvisionTests.ReadersRefuseNoncanonicalTokenKindsAndRuntimeValues</code></td><td>structural</td></tr>
+<tr id="84752G2SPK" data-kind="table-row"><td>RMOD-SECTIONS-010(3)</td><td><code>module_loader_tests::a token relocation binds its exact pinned export alongside local token zero</code>, <code>ProvisionTests.ReadersRefuseNoncanonicalTokenKindsAndRuntimeValues</code>, <code>ProvisionTests.ReadersRefuseNonInterfaceProvisionTypes</code>, <code>vm_exec_tests::token_id traps on a provision token id</code>, <code>vm_verifier_tests::VM verifier refuses a local provision token constant</code></td><td>structural</td></tr>
+<tr id="CB6084NQYK" data-kind="table-row"><td>RMOD-SECTIONS-011(1)</td><td><code>ProvisionTests.RelocatedProvidersDiscoversProvidersForTheImportedProvision</code></td><td>structural</td></tr>
+<tr id="BT9ZWT0A0V" data-kind="table-row"><td>RMOD-SECTIONS-011(2)</td><td><code>ProvisionTests.BothReadersRefuseARelocatedServiceTokenOnProviders</code>, <code>ProvisionTests.BothReadersRefuseForgedProviderOperands</code>, <code>vm_verifier_tests::VM verifier only discovers providers for an in-range provision declaration</code></td><td>structural</td></tr>
+<tr id="KFAJ6R76ER" data-kind="table-row"><td>RMOD-GENERATOR-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TJFS2NMT5G" data-kind="table-row"><td>RMOD-GENERATOR-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CX6B0NB0DG" data-kind="table-row"><td>RMOD-GENERATOR-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="FVB5HMHZNP" data-kind="table-row"><td>RMOD-GENERATOR-001(4)</td><td><code>module_format_tests::Module format - rejects invalid directory bounds and section count</code>, <code>RmodV6EnvelopeDecoderTests.RmodV6RuleTheDirectoryIsBoundedBeforeItsEntriesAreRead</code></td><td>structural</td></tr>
+<tr id="A31182H751" data-kind="table-row"><td>RMOD-NATIVE-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AF48698TFS" data-kind="table-row"><td>RMOD-NATIVE-001(2)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code></td><td>structural</td></tr>
+<tr id="G6YCP7T30K" data-kind="table-row"><td>RMOD-NATIVE-001(3)</td><td><code>NativeMetadataTests.AMalformedNativeImportFailsVerification</code></td><td>structural</td></tr>
+<tr id="9WE5NDBMJP" data-kind="table-row"><td>RMOD-NATIVE-002(1)</td><td><code>NativeMetadataTests.NativeTypesWitnessUnexportedRecordsUnionArmsAndSubclasses</code></td><td>structural</td></tr>
+<tr id="1AX2FFABCW" data-kind="table-row"><td>RMOD-NATIVE-002(2)</td><td><code>NativeMetadataTests.NativeTypesWitnessUnexportedRecordsUnionArmsAndSubclasses</code></td><td>structural</td></tr>
+<tr id="BJTZG21S24" data-kind="table-row"><td>RMOD-NATIVE-002(3)</td><td><code>NativeMetadataTests.ANativeInterfaceExtendsNativeInterfaces</code></td><td>structural</td></tr>
+<tr id="9YR1ZTC3JY" data-kind="table-row"><td>RMOD-NATIVE-002(4)</td><td><code>NativeMetadataTests.DerivedNativeInterfaceWithoutCallsStillEmitsItsBases</code></td><td>structural</td></tr>
+<tr id="JSKS9FF6SA" data-kind="table-row"><td>RMOD-ERRORS-001(1)</td><td><code>error_code_format_tests::ERROR_CODES definitions and imports survive the wire</code>, <code>error_code_format_tests::malformed ERROR_CODES sections are refused</code>, <code>ErrorCodeTests.AModuleWithoutErrorCodesWritesNoSection</code>, <code>ErrorCodeTests.ErrorCodesRoundTripByteForByte</code>, <code>ErrorCodeTests.TheVerifierRefusesMalformedErrorCodeTables</code></td><td>structural</td></tr>
+<tr id="8Y8380B5KM" data-kind="table-row"><td>RMOD-ERRORS-001(2)</td><td><code>error_code_format_tests::ERROR_CODES definitions and imports survive the wire</code>, <code>error_code_format_tests::malformed ERROR_CODES sections are refused</code></td><td>structural</td></tr>
+<tr id="QK4JKH89VH" data-kind="table-row"><td>RMOD-ERRORS-001(3)</td><td><code>error_code_format_tests::malformed ERROR_CODES sections are refused</code></td><td>structural</td></tr>
+<tr id="XC8CXDNRKC" data-kind="table-row"><td>RMOD-IDENTITY-001(1)</td><td><code>ModuleImageModelTests.ModuleRuleTypeInterningUsesStructuralIdentityAcrossDistinctArrays</code></td><td>structural</td></tr>
+<tr id="25561GDJHD" data-kind="table-row"><td>RMOD-IDENTITY-001(2)</td><td><code>ContractIdentityTests.UnionsAndStringChoicesRoundTripOnlyInTypesSchemaTwo</code>, <code>module_format_tests::Module format - a shape is a TYPES schema 2 identity of kind 8</code>, <code>module_format_tests::Module format - accepts v7 envelope</code>, <code>module_format_tests::Module format - unions and string choices are TYPES schema 2 identities</code>, <code>RmodV6CodecTests.WriterRoundTripsTheCompleteStructuralIdentityGraph</code></td><td>structural</td></tr>
+<tr id="MRXF79Q5H9" data-kind="table-row"><td>RMOD-IDENTITY-001(3)</td><td><code>RmodV6CodecTests.WriterRoundTripsTheCompleteStructuralIdentityGraph</code></td><td>structural</td></tr>
+<tr id="MDTHHEPSZ4" data-kind="table-row"><td>RMOD-IDENTITY-001(4)</td><td><code>TypeReExportTests.BothVerifiersRefuseInvalidEvidence</code>, <code>TypeReExportTests.ReExportRetainsProviderIdentityAndRoundTripsByteForByte</code></td><td>structural and executable</td></tr>
+<tr id="7P7S79VCM2" data-kind="table-row"><td>RMOD-IDENTITY-001(5)</td><td>implemented at <code>components/caldril-vm/src/runtime/vm/module_format.cpp</code>; no test cites this clause</td><td>missing</td></tr>
+<tr id="YVQCGH31DN" data-kind="table-row"><td>RMOD-IDENTITY-001(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="H0TYGT8YVD" data-kind="table-row"><td>RMOD-IDENTITY-001(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3TN1WQZ18S" data-kind="table-row"><td>RMOD-IDENTITY-002(1)</td><td><code>module_format_tests::Module format - rejects malformed identity payloads</code>, <code>RmodV6CodecTests.WriterRequiresEveryStructuralComponentInTheTypeTable</code></td><td>structural</td></tr>
+<tr id="0FZXGN3TWD" data-kind="table-row"><td>RMOD-IDENTITY-002(2)</td><td><code>module_format_tests::Module format - rejects malformed identity payloads</code>, <code>ModuleVerifierTests.RmodV6RuleClosedClosureReferencesMustBeInRange</code>, <code>ModuleVerifierTests.RmodV6RuleDispatchTablesRejectMalformedReferencesAndArrays</code>, <code>ModuleVerifierTests.RmodV6RuleDispatchTablesRejectNonCallableGenericAndUnknownImports</code>, <code>ModuleVerifierTests.RmodV6RuleInstantiationRootsMustReferenceExistingRequests</code>, <code>RmodV6CodecTests.DecoderRejectsOutOfRangeForwardTypeReferences</code></td><td>structural</td></tr>
+<tr id="WQW6N3SY0S" data-kind="table-row"><td>RMOD-IDENTITY-003(1)</td><td><code>ContractIdentityTests.ProducersRejectContractIdentitiesThatBreakTheirRules</code>, <code>ContractIdentityTests.ReadersRejectContractIdentitiesThatBreakTheirRules</code>, <code>ContractIdentityTests.UnionMembersTakeTheOrderOfTheirFingerprintEncodings</code>, <code>ContractIdentityTests.UnionsAndStringChoicesRoundTripOnlyInTypesSchemaTwo</code>, <code>module_format_tests::Module format - unions and string choices are TYPES schema 2 identities</code></td><td>structural</td></tr>
+<tr id="ZDZZ6ADPTH" data-kind="table-row"><td>RMOD-IDENTITY-003(2)</td><td><code>ContractIdentityTests.ProducersRejectContractIdentitiesThatBreakTheirRules</code>, <code>ContractIdentityTests.ReadersRejectContractIdentitiesThatBreakTheirRules</code>, <code>ContractIdentityTests.UnionsAndStringChoicesRoundTripOnlyInTypesSchemaTwo</code>, <code>module_format_tests::Module format - unions and string choices are TYPES schema 2 identities</code></td><td>structural</td></tr>
+<tr id="3GHTCAF565" data-kind="table-row"><td>RMOD-IDENTITY-003(3)</td><td><code>ContractIdentityTests.ReadersRejectContractIdentitiesThatBreakTheirRules</code>, <code>ContractIdentityTests.UnionsAndStringChoicesRoundTripOnlyInTypesSchemaTwo</code>, <code>module_format_tests::Module format - unions and string choices are TYPES schema 2 identities</code></td><td>structural</td></tr>
+<tr id="J2YKZW4WBX" data-kind="table-row"><td>RMOD-IDENTITY-003(4)</td><td><code>ContractIdentityTests.AContractSignatureMayRefineItsBodyOnlyByUnionsAndChoices</code>, <code>ContractIdentityTests.ContractIdentityFingerprintMatchesTheNativeEvidenceVector</code>, <code>ContractIdentityTests.UnionMembersTakeTheOrderOfTheirFingerprintEncodings</code>, <code>module_format_tests::Module format - a shape is a TYPES schema 2 identity of kind 8</code>, <code>module_loader_tests::Module loader - union, string-choice and tuple fingerprints match the compiler vector</code>, <code>PortableContractTypeTests.ImportersSeeTheExportedUnionsChoicesAndAliases</code></td><td>structural</td></tr>
+<tr id="SCPR9XPK1G" data-kind="table-row"><td>RMOD-IDENTITY-004(1)</td><td><code>ContractIdentityTests.ProducersRejectEmptyTuplesAndValuelessElements</code>, <code>ContractIdentityTests.TuplesAreStructuralIdentitiesInTypesSchemaTwo</code>, <code>module_format_tests::Module format - a tuple is one runtime type laid out by its elements</code>, <code>PortableContractTypeTests.ATupleIsOneTypeInEveryModule</code></td><td>structural</td></tr>
+<tr id="K83ZTPQBSN" data-kind="table-row"><td>RMOD-IDENTITY-004(2)</td><td><code>ContractIdentityTests.ContractIdentityFingerprintMatchesTheNativeEvidenceVector</code>, <code>ContractIdentityTests.TuplesAreStructuralIdentitiesInTypesSchemaTwo</code>, <code>module_loader_tests::Module loader - union, string-choice and tuple fingerprints match the compiler vector</code></td><td>structural</td></tr>
+<tr id="VCDRQ4BMS1" data-kind="table-row"><td>RMOD-IDENTITY-005(1)</td><td><code>module_format_tests::Module format - a non-nullable string choice is its own shape carrier</code>, <code>module_format_tests::Module format - a shape holds at most 65535 derived slots</code>, <code>module_format_tests::Module format - a shape is a TYPES schema 2 identity of kind 8</code>, <code>shape_identity_tests::two modules spelling one shape intern to one interface in either order</code>, <code>ShapeIdentityTests.ReadersAndTheVerifierRefuseAShapeThatBreaksItsRules</code>, <code>ShapeIdentityTests.ShapesAreKindEightIdentitiesInTypesSchemaTwo</code></td><td>structural</td></tr>
+<tr id="VYAZ97A9Y4" data-kind="table-row"><td>RMOD-IDENTITY-005(2)</td><td><code>module_format_tests::Module format - a non-nullable string choice is its own shape carrier</code>, <code>module_format_tests::Module format - a shape is a TYPES schema 2 identity of kind 8</code>, <code>module_format_tests::Module format - a table of many shapes is validated in one pass over TYPES</code>, <code>ShapeIdentityTests.ShapesAreKindEightIdentitiesInTypesSchemaTwo</code></td><td>structural</td></tr>
+<tr id="PEMQHE6C7B" data-kind="table-row"><td>RMOD-IDENTITY-005(3)</td><td><code>CrossModuleShapeTests.AShapeFromAnotherModuleIsOneInterfaceAndOneIdentity</code>, <code>shape_identity_tests::a contract may name a shape where its body names object</code>, <code>shape_identity_tests::an importer that expects a different exact shape fails to link</code>, <code>shape_identity_tests::the shape fingerprint vector is shared with the managed builder</code>, <code>ShapeIdentityTests.ShapesShareTheLoadersFingerprintVector</code></td><td>structural</td></tr>
+<tr id="ZHCK8RGMF8" data-kind="table-row"><td>RMOD-IDENTITY-005(4)</td><td><code>module_format_tests::Module format - a long shape-obligation table spells each shape's runtime form once</code>, <code>module_format_tests::Module format - EXPORTS schema 4 holds a checked shape-obligation table</code>, <code>ShapeIdentityTests.ObligationsRoundTripInExportsSchemaFourInRuntimeFormOrder</code></td><td>structural</td></tr>
+<tr id="9F610K52A8" data-kind="table-row"><td>RMOD-IDENTITY-006(1)</td><td><code>generics_completeness_tests::a shape back-reference is object at run time, and the shape keeps its runtime form</code>, <code>RecursiveShapeContractTests.ARecursiveShapeKeepsItsExactMemberTypesThroughBackReferences</code></td><td>structural</td></tr>
+<tr id="DTDB9KYHGN" data-kind="table-row"><td>RMOD-IDENTITY-006(2)</td><td><code>generics_completeness_tests::a shape back-reference is object at run time, and the shape keeps its runtime form</code>, <code>generics_completeness_tests::an importer of a recursive shape's contract links only to the same exact identity</code>, <code>RecursiveShapeContractTests.ARecursiveShapeKeepsItsExactMemberTypesThroughBackReferences</code>, <code>RecursiveShapeContractTests.RecursiveShapesRunAsBefore</code></td><td>structural and executable</td></tr>
+<tr id="PGF2F0M68H" data-kind="table-row"><td>RMOD-IDENTITY-006(3)</td><td><code>generics_completeness_tests::the shape back-reference fingerprint vector is shared with the managed builder</code>, <code>RecursiveShapeContractTests.TheBackReferenceFingerprintIsSharedWithTheLoader</code></td><td>structural</td></tr>
+<tr id="WZAG71HC42" data-kind="table-row"><td>RMOD-TEMPLATE-001(1)</td><td><code>module_format_tests::Module format - a capture cell type template needs relocating stores</code>, <code>module_format_tests::Module format - rmod rich sections retain templates and runtime metadata</code></td><td>structural</td></tr>
+<tr id="PD5B4VF7HC" data-kind="table-row"><td>RMOD-TEMPLATE-001(2)</td><td><code>RmodV6ExecutionTests.RichSectionsLoadStampAndExecuteThroughThePinnedVm</code></td><td>executable</td></tr>
+<tr id="0DTQR6Z02H" data-kind="table-row"><td>RMOD-TEMPLATE-002(1)</td><td><code>module_loader_tests::Module loader - repeated template roots reuse the concrete body and preserve its metadata</code></td><td>structural</td></tr>
+<tr id="KCCE8Q6FW4" data-kind="table-row"><td>RMOD-TEMPLATE-002(2)</td><td><code>module_loader_tests::Module loader - each callable expansion budget rejects and rolls back independently</code></td><td>structural</td></tr>
+<tr id="0M6ZH25VA1" data-kind="table-row"><td>RMOD-TEMPLATE-003(1)</td><td><code>module_loader_tests::Module loader - each callable expansion budget rejects and rolls back independently</code></td><td>structural</td></tr>
+<tr id="NZ0E7PVPV6" data-kind="table-row"><td>RMOD-TEMPLATE-003(2)</td><td><code>module_loader_tests::Module loader - each callable expansion budget rejects and rolls back independently</code></td><td>structural</td></tr>
+<tr id="61P0SMNNAT" data-kind="table-row"><td>RMOD-TEMPLATE-004(1)</td><td><code>GenericBasesTests.TheVerifierMirrorsTheLoadersGenericBaseRules</code>, <code>module_format_tests::Module format - an Inherited recipe is refused outside a class template's dispatch</code></td><td>structural</td></tr>
+<tr id="YE9SZ4XJGF" data-kind="table-row"><td>RMOD-TEMPLATE-004(2)</td><td><code>generic_base_tests::an exported Leaf's fingerprint matches the compiler vector</code>, <code>GenericBaseContractTests.AnInheritedRecipesFingerprintMatchesTheNativeVector</code></td><td>structural</td></tr>
+<tr id="D2DGCQY10H" data-kind="table-row"><td>RMOD-TEMPLATE-005(1)</td><td><code>generics_completeness_tests::a closed class over a constructed base binds the stamped base's slots and inherits its field table</code>, <code>GenericsCompletenessTests.AClosedClassOverAnInstantiationIsAClosedClassWithInheritedTargets</code></td><td>structural</td></tr>
+<tr id="26HKDAP667" data-kind="table-row"><td>RMOD-TEMPLATE-005(2)</td><td><code>GenericsCompletenessTests.AClosedClassOverAnInstantiationIsAClosedClassWithInheritedTargets</code></td><td>structural</td></tr>
+<tr id="4VMEX931JS" data-kind="table-row"><td>RMOD-TEMPLATE-006(1)</td><td><code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural</td></tr>
+<tr id="FKVJB38Z9C" data-kind="table-row"><td>RMOD-TEMPLATE-006(2)</td><td><code>generics_completeness_tests::a virtual generic call reaches the receiver's class's implementation, stamped at the call's arguments</code>, <code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural</td></tr>
+<tr id="8AE01VQ4W2" data-kind="table-row"><td>RMOD-TEMPLATE-006(3)</td><td><code>GenericsCompletenessTests.VirtualGenericMethodsAreGenericSlotsAndVirtualTemplateCalls</code></td><td>structural</td></tr>
+<tr id="RDRHTR0AV1" data-kind="table-row"><td>RMOD-TEMPLATE-007</td><td><code>ExportedGenericSlotTests.AnExportedGenericSlotMustMatchItsMethodDescriptor</code>, <code>generics_completeness_tests::an exported generic dispatch root binds every fingerprinted slot to its declared template</code></td><td>structural</td></tr>
+<tr id="KR7E17826N" data-kind="table-row"><td>RMOD-CONFORMANCE-001(1)</td><td><code>InterfaceConformanceTests.GenericWitnessIsDerivedAndVerified</code>, <code>InterfaceConformanceTests.WitnessCodecAccountsForEveryByte</code></td><td>structural</td></tr>
+<tr id="HTZPWQXC9P" data-kind="table-row"><td>RMOD-CONFORMANCE-001(2)</td><td><code>InterfaceConformanceTests.ForgedConstructionMembersAndNominalIdentityFail</code>, <code>InterfaceConformanceTests.GenericWitnessIsDerivedAndVerified</code></td><td>structural</td></tr>
+<tr id="0YXJAWDP6G" data-kind="table-row"><td>RMOD-CONFORMANCE-001(3)</td><td><code>InterfaceConformanceTests.ForgedConstructionMembersAndNominalIdentityFail</code>, <code>InterfaceConformanceTests.GenericWitnessIsDerivedAndVerified</code>, <code>InterfaceConformanceTests.TheVmVerifiesTheGenericWitnessAtLoad</code>, <code>InterfaceConformanceTests.WitnessCodecAccountsForEveryByte</code>, <code>module_format_tests::Module format - generic conformance rejects retired schemas and truncation</code></td><td>structural and executable</td></tr>
+<tr id="QMY59XV4RB" data-kind="table-row"><td>RMOD-PROVISIONS-001(1)</td><td><code>ProviderTests.TheNativeReaderChecksProvisionRowsBeforePreparation</code>, <code>ProvisionTests.ReadersRefuseMalformedProvisionPayloads</code>, <code>ProvisionTests.TwoProvidersRoundTripAndUseTheTokenContractAcrossProjects</code>, <code>ProvisionTests.VerifierRefusesInvalidProvisionRows</code>, <code>TypeScriptProvisionTests.AStaleProviderIsRefusedAtLoad</code></td><td>structural</td></tr>
+<tr id="7WVCCSC76Z" data-kind="table-row"><td>RMOD-PROVISIONS-001(2)</td><td><code>ProviderTests.TheNativeReaderChecksProvisionRowsBeforePreparation</code>, <code>ProvisionTests.ReadersRefuseCaptureCellProvisionWitnesses</code>, <code>ProvisionTests.ReadersRefuseMalformedProvisionPayloads</code>, <code>ProvisionTests.ReadersRefuseParameterfulAndAliasWitnesses</code>, <code>ProvisionTests.TwoProvidersRoundTripAndUseTheTokenContractAcrossProjects</code>, <code>ProvisionTests.VerifierRefusesInvalidProvisionRows</code></td><td>structural</td></tr>
+<tr id="44Z83MNH12" data-kind="table-row"><td>RMOD-PROVISIONS-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3MM0QCTKDW" data-kind="table-row"><td>RMOD-CUSTOM-001</td><td><code>module_format_tests::Module format - refuses the retired sections 25, 26 and 27 by name</code>, <code>SectionDirectoryProfileTests.ARemovedSectionIsRefused</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

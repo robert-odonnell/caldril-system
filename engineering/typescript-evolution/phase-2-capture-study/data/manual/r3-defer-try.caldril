@@ -1,0 +1,15 @@
+// defer, try/finally and switch reading a reference-capture local that a closure writes.
+// Reference mode prints 7, 1107, 1107, 1108; value capture prints 0, 1100, 1100, 1100.
+fn work() -> void {
+  let mut n: i32 = 0;
+  let add = fn(d: i32) -> void { n = n + d; };
+  defer @print_i32(n);
+  {
+    defer @print_i32(n);
+    try { add(7); @print_i32(n); n = n + 100; throw AssertFail; }
+    catch (AssertFail) { n = n + 1000; }
+    finally { @print_i32(n); }
+  }
+  add(1);
+}
+fn main() -> i32 { work(); return 0; }

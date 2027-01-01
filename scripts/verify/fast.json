@@ -1,0 +1,23 @@
+[
+  {"id":"caldril", "project":"Caldril.Compiler.Tests", "tests":[
+    ["FullyQualifiedName=Caldril.Compiler.Tests.Vm.ToolOutputTests.TheThreeToolsReportOneProgramOfControlFlowAndDirectCalls", "Run a saved module of branches and calls under caldril-run, caldril-trace and caldril-disassemble."]
+  ]},
+  {"id":"typescript", "project":"Caldril.TypeScript.Frontend.Tests", "tests":[
+    ["FullyQualifiedName=Caldril.TypeScript.Frontend.Tests.RuntimeLibraryTests.ParseIntAndReduceThrowTheirOwnClassAndMessage", "Catch runtime library errors across compiled TypeScript calls."],
+    ["DisplayName~ProgramPrintsItsExpectedOutput&DisplayName~async-pipeline", "Compile a multi-file generic pipeline and exercise retries and Promise.all."],
+    ["DisplayName~ProgramPrintsItsExpectedOutput&DisplayName~state-machine", "Execute tagged-union transitions and generic table lookup."],
+    ["DisplayName~ProgramPrintsItsExpectedOutput&DisplayName~std-statistics", "Group and summarize records with the runtime library's arrays and maps."]
+  ]},
+  {"id":"backend", "project":"Caldril.Backend.Tests", "tests":[
+    ["FullyQualifiedName=Caldril.Backend.Tests.DebugInformationTests.EachInstructionMapsToTheSpanOfTheInnermostNodeThatEmittedIt", "Verify, emit and run a program built in IR, with its debug spans."]
+  ]},
+  {"id":"rmod", "project":"Caldril.Rmod.FragmentTests", "tests":[
+    ["FullyQualifiedName=Caldril.Rmod.FragmentTests.ModuleInitializationTests.ModuleInitRoundTripsByteForByte", "Assemble, serialize, decode and re-encode module initialization metadata."],
+    ["FullyQualifiedName=Caldril.Rmod.FragmentTests.ModuleVerifierTests.RmodV6RuleBranchesMustTargetInstructionBoundaries", "Reject bytecode with an invalid branch target."]
+  ]},
+  {"id":"native-vm", "argv":["rl","run","vm.test","--no-build","--filter","^runtime-smoke$"], "reason":"Exercise the native runtime through its CTest smoke case."},
+  {"id":"browser-parity", "argv":["node","--test","scripts/verify/browser-parity.test.mjs"], "reason":"Load the packaged WASM VM and compare closure and initialization output byte for byte with native and the expected text."},
+  {"id":"registry", "argv":["rl","validate"], "reason":"Validate script contracts and wrappers."},
+  {"id":"ids", "argv":["rl","run","ids.check"], "reason":"Check register ordering and provisional references, including pre-merge reservations."},
+  {"id":"intrinsics", "argv":["rl","run","intrinsics.check"], "reason":"Hold every copy of the intrinsic table to caldril-contracts/intrinsics.json."}
+]

@@ -1,0 +1,519 @@
+// Capture study prototype (disposable): a shared binding as a Caldril class.
+//
+// A Capture<T> is one variable shared by the function that declared it and the
+// closures that captured it. It has exactly one OWNER: the task (fiber) that
+// created it. Only the owner ever writes the value.
+//
+// The file has two parts with a narrow interface between them.
+//
+// STORAGE (class Capture<T>: the `value` field and the owner branch of get and
+// set). This is the cell: one heap object holding the value, read and written
+// directly by its owner. It is what the compiler-generated one-field cell of
+// the earlier prototype already is.
+//
+// SYNCHRONISATION (everything else: CaptureOwner, BindingHost, BindingWire,
+// Bindings, and the non-owner branches of get and set). It answers "am I the
+// owner?", and when the answer is no it turns an access into a request of the
+// BINDING SERVICE (std/binding_service.caldril, generated from a contract):
+//
+//     update(binding: i32, value: bytes) -> ()        op 1
+//     read(binding: i32)                 -> value     op 2
+//     sync()                             -> ()        op 3
+//     errors: unknownBinding 1, typeMismatch 2, bindingGone 3, badRequest 4
+//     VM outcomes: busy -2, cancelled -4, deadlineExceeded -5
+//
+// The server of that service is the owner task. Here it is reached through a
+// mailbox and Port.request / Port.serve; that use of mailboxes stands in for a
+// service the VM would deliver. The interface the storage part needs from the
+// synchronisation part is three things: the owner test, `request update`, and
+// `request read`; the interface the synchronisation part needs from storage is
+// two closures per binding, accept(value) and boxed().
+//
+//   - Inside the owner's task, get and set touch the value directly.
+//   - In another task, set is an `update` request to the owner, sent through
+//     the send capability the Capture carries and answered when the owner next
+//     serves. The writer waits for the answer, so when set returns the owner's
+//     value is the new one. A failed request traps ServiceFailed with a message.
+//   - In another task of the owner's isolate, get reads the owner's value once
+//     no request is waiting in the owner's mailbox (a `sync` request waits for
+//     them). In another isolate, get is a `read` request and the holder's copy
+//     is brought up to date from the answer.
+//
+// The owner serves where it gives up control: at `await` (the compiler emits
+// Std.drainBindings() in the poll loop), in Fib.yield (through the task's idle
+// hook), in awaitTask, and in Bindings.joinIsolate.
+namespace Std;
+
+// ---- SYNCHRONISATION ---------------------------------------------------------
+
+// What a holder needs to reach the owner: who it is, and a capability that can
+// send to its mailbox and be passed on (send | delegate), never receive or
+// close. Scalars and one capability, so it crosses an isolate transfer, where
+// the capability is re-minted for the child.
+export class CaptureOwner {
+  mut isolate: i32;
+  mut fiber: i32;
+  // Empty until the owner opens its mailbox; then one sender.
+  mut inbox: array<Cap<Mailbox>>;
+  mut retired: bool;
+}
+
+// One registered binding, as the owner's untyped registry sees it. The two
+// closures are made where T is known.
+export class BindingEntry {
+  mut apply: fn(object) -> i32;
+  mut read: fn() -> object;
+}
+
+// The owner side: one per task that owns a Capture. Its mailbox is created the
+// first time the task serves (or by Bindings.open), not when a binding is.
+export class BindingHost {
+  mut owner: CaptureOwner;
+  mut box: array<Cap<Mailbox>>;
+  mut entries: array<BindingEntry>;
+  mut count: i32;
+  mut handler: fn(i32, array<u8>) -> result;
+  mut served: i32;
+
+  fn add(entry: BindingEntry) -> i32 {
+    if (this.count == this.entries.length()) {
+      let mut capacity = this.entries.length() * 2;
+      if (capacity < 4) { capacity = 4; }
+      this.entries = this.entries.resize(capacity);
+    }
+    this.entries[this.count] = entry;
+    this.count = this.count + 1;
+    return this.count;
+  }
+
+  fn open() -> void {
+    if (this.box.length() != 0 || this.owner.retired) {
+      return;
+    }
+    let box = Port.create(16);
+    this.box = this.box.push(box);
+    this.owner.inbox = this.owner.inbox.push(Port.sender(box));
+  }
+
+  // The binding service, served by this task: validate, apply, answer.
+  fn handle(op: i32, request: array<u8>) -> result {
+    if (op == 3) {
+      // sync: answered once everything queued before it has been applied.
+      return @ok<array<u8> >(new array<u8>(0));
+    }
+    if (request.length() < 4) {
+      return @fail(BindingService.errorBadRequest());
+    }
+    let binding = ServiceWire.i32At(request, 0);
+    if (binding < 1 || binding > this.count) {
+      return @fail(BindingService.errorUnknownBinding());
+    }
+    if (this.owner.retired) {
+      return @fail(BindingService.errorBindingGone());
+    }
+    let entry = this.entries[binding - 1];
+    if (op == 1) {
+      if (request.length() < 8) {
+        return @fail(BindingService.errorBadRequest());
+      }
+      let mut code: i32 = 0;
+      try {
+        let apply = entry.apply;
+        code = apply(BindingWire.decode(ServiceWire.bytesAt(request, 4)));
+      } catch (ServiceFailed) {
+        code = BindingService.errorBadRequest();
+      } catch (InvalidTransfer) {
+        code = BindingService.errorBadRequest();
+      }
+      if (code != 0) {
+        return @fail(code);
+      }
+      return @ok<array<u8> >(new array<u8>(0));
+    }
+    if (op == 2) {
+      let read = entry.read;
+      let value = BindingWire.encode(read());
+      let response = new array<u8>(4 + value.length());
+      ServiceWire.putBytes(response, 0, value);
+      return @ok<array<u8> >(response);
+    }
+    return @fail(BindingService.errorBadRequest());
+  }
+}
+
+// A binding value on the wire: [kind: i32][value]. Numbers, booleans, strings
+// and byte arrays are ServiceWire fields. Everything else travels as the
+// isolate transfer encoding of its object graph (VM-ISO-002), so a class
+// instance, an array, a shared or cyclic structure arrives as a copy with its
+// shape intact. Identity does not cross.
+export class BindingWire {
+  static fn kindNull() -> i32 { return 0; }
+  static fn kindI32() -> i32 { return 1; }
+  static fn kindI64() -> i32 { return 2; }
+  static fn kindF64() -> i32 { return 3; }
+  static fn kindBool() -> i32 { return 4; }
+  static fn kindString() -> i32 { return 5; }
+  static fn kindBytes() -> i32 { return 6; }
+  static fn kindGraph() -> i32 { return 9; }
+
+  static fn encode(value: object) -> array<u8> {
+    if (value == null) {
+      return new array<u8>(4);
+    }
+    if (@type_test<f64>(value)) {
+      let bytes = new array<u8>(12);
+      ServiceWire.putI32(bytes, 0, 3);
+      ServiceWire.putF64(bytes, 4, @cast<f64>(value));
+      return bytes;
+    }
+    if (@type_test<string>(value)) {
+      let text = @string_to_bytes_utf8(@cast<string>(value));
+      let bytes = new array<u8>(4 + text.length());
+      ServiceWire.putI32(bytes, 0, 5);
+      ServiceWire.copyBytes(bytes, 4, text);
+      return bytes;
+    }
+    if (@type_test<bool>(value)) {
+      let bytes = new array<u8>(8);
+      ServiceWire.putI32(bytes, 0, 4);
+      if (@cast<bool>(value)) { ServiceWire.putI32(bytes, 4, 1); }
+      return bytes;
+    }
+    if (@type_test<i32>(value)) {
+      let bytes = new array<u8>(8);
+      ServiceWire.putI32(bytes, 0, 1);
+      ServiceWire.putI32(bytes, 4, @cast<i32>(value));
+      return bytes;
+    }
+    if (@type_test<i64>(value)) {
+      let bytes = new array<u8>(12);
+      ServiceWire.putI32(bytes, 0, 2);
+      ServiceWire.putI64(bytes, 4, @cast<i64>(value));
+      return bytes;
+    }
+    if (@type_test<array<u8> >(value)) {
+      let raw = @cast<array<u8> >(value);
+      let bytes = new array<u8>(4 + raw.length());
+      ServiceWire.putI32(bytes, 0, 6);
+      ServiceWire.copyBytes(bytes, 4, raw);
+      return bytes;
+    }
+    let graph = @transfer_encode(value);
+    let bytes = new array<u8>(4 + graph.length());
+    ServiceWire.putI32(bytes, 0, 9);
+    ServiceWire.copyBytes(bytes, 4, graph);
+    return bytes;
+  }
+
+  // Allocates the value in the caller's current store. Traps ServiceFailed for
+  // a malformed scalar field and InvalidTransfer for a malformed graph.
+  static fn decode(bytes: array<u8>) -> object {
+    if (bytes.length() < 4) {
+      throw ServiceFailed;
+    }
+    let kind = ServiceWire.i32At(bytes, 0);
+    let size = bytes.length() - 4;
+    if (kind == 0 && size == 0) {
+      return null;
+    }
+    if (kind == 3 && size == 8) {
+      return @to_object<f64>(ServiceWire.f64At(bytes, 4));
+    }
+    if (kind == 5) {
+      return @to_object<string>(@string_from_bytes_utf8(bytes.slice(4, size)));
+    }
+    if (kind == 4 && size == 4) {
+      return @to_object<bool>(ServiceWire.i32At(bytes, 4) != 0);
+    }
+    if (kind == 1 && size == 4) {
+      return @to_object<i32>(ServiceWire.i32At(bytes, 4));
+    }
+    if (kind == 2 && size == 8) {
+      return @to_object<i64>(ServiceWire.i64At(bytes, 4));
+    }
+    if (kind == 6) {
+      return @to_object<array<u8> >(bytes.slice(4, size));
+    }
+    if (kind == 9) {
+      return @transfer_decode(bytes.slice(4, size));
+    }
+    throw ServiceFailed;
+  }
+}
+
+// ---- STORAGE -------------------------------------------------------------------
+
+// The shared binding: the cell (value) and its link to the synchronisation part
+// (owner, id).
+export class Capture<T> {
+  mut value: T;
+  mut owner: CaptureOwner;
+  mut id: i32;
+
+  fn get() -> T {
+    let owner = this.owner;
+    if (owner.fiber == @fiber_current_id() && owner.isolate == @isolate_current_id()) {
+      return this.value;
+    }
+    if (owner.isolate == @isolate_current_id()) {
+      // Another task of the owner's isolate reads the owner's value. It is
+      // current unless a request is still waiting in the owner's mailbox; then
+      // the reader lets the owner answer everything sent so far (a `sync`
+      // request, ordered after them) and looks again.
+      while (owner.inbox.length() != 0 && @mailbox_pending(owner.inbox[0]) > 0) {
+        Bindings.expect(Bindings.client(owner).sync(), "sync");
+      }
+      return this.value;
+    }
+    // Another isolate holds a copy; ask the owner and refresh the copy.
+    let response = Bindings.expect(Bindings.client(owner).read(this.id), "read");
+    let value = BindingWire.decode(BindingService.decodeRead(response));
+    this.value = @cast<T>(value);
+    return this.value;
+  }
+
+  fn set(value: T) -> T {
+    let owner = this.owner;
+    if (owner.fiber == @fiber_current_id() && owner.isolate == @isolate_current_id()) {
+      this.value = value;
+      return value;
+    }
+    // Not the owner: ask it to apply the value, and wait until it has.
+    Bindings.expect(
+      Bindings.client(owner).update(this.id, BindingWire.encode(@to_object<T>(value))),
+      "update");
+    if (owner.isolate != @isolate_current_id()) {
+      // This isolate's copy is its own; keep it in step with what was applied.
+      this.value = value;
+    }
+    return value;
+  }
+
+  // Owner side of `update`: the value must have the binding's type.
+  fn accept(value: object) -> i32 {
+    if (value != null && !@type_test<T>(value)) {
+      return BindingService.errorTypeMismatch();
+    }
+    this.value = @cast<T>(value);
+    return 0;
+  }
+
+  fn boxed() -> object {
+    return @to_object<T>(this.value);
+  }
+}
+
+// ---- SYNCHRONISATION, continued ------------------------------------------------
+
+// Creates a shared binding owned by the calling task.
+export fn capture<T>(value: T) -> Capture<T> {
+  let binding = new Capture<T>();
+  binding.value = value;
+  enlistCapture<T>(binding);
+  return binding;
+}
+
+// A shared binding declared without an initial value.
+export fn captureUnset<T>() -> Capture<T> {
+  let binding = new Capture<T>();
+  enlistCapture<T>(binding);
+  return binding;
+}
+
+export fn enlistCapture<T>(binding: Capture<T>) -> void {
+  let host = Bindings.host();
+  binding.owner = host.owner;
+  let entry = new BindingEntry();
+  entry.apply = fn(value: object) -> i32 { return binding.accept(value); };
+  entry.read = fn() -> object { return binding.boxed(); };
+  binding.id = host.add(entry);
+}
+
+// What the compiler emits in the poll loop of every `await`.
+export fn drainBindings() -> void {
+  Bindings.drain();
+}
+
+// Waits for a task the way `await` does, for code that is not in an async
+// function: the caller keeps serving its bindings while the task runs.
+export fn awaitTask<T>(task: Task<T>) -> T {
+  while (!task.done) {
+    Bindings.drain();
+    @fiber_yield();
+  }
+  return task.get();
+}
+
+export class Bindings {
+  // The calling task's binding host, created with its first Capture.
+  static fn host() -> BindingHost {
+    let state = Fib.state();
+    if (state.bindings != null) {
+      return @cast<BindingHost>(state.bindings);
+    }
+    let owner = new CaptureOwner();
+    owner.isolate = @isolate_current_id();
+    owner.fiber = @fiber_current_id();
+    owner.inbox = new array<Cap<Mailbox>>(0);
+    owner.retired = false;
+    let host = new BindingHost();
+    host.owner = owner;
+    host.box = new array<Cap<Mailbox>>(0);
+    host.entries = new array<BindingEntry>(0);
+    host.count = 0;
+    host.served = 0;
+    host.handler = fn(op: i32, request: array<u8>) -> result { return host.handle(op, request); };
+    state.bindings = host;
+    // Fib.yield serves this task's bindings before it gives up control.
+    if (state.idle.length() == 0) {
+      state.idle = state.idle.push(fn() -> void { Bindings.drain(); });
+    }
+    return host;
+  }
+
+  // Whether the calling task owns any shared binding.
+  static fn owner() -> bool {
+    let held = @fiber_local_get();
+    if (held == null) {
+      return false;
+    }
+    return @cast<FiberState>(held).bindings != null;
+  }
+
+  // Opens the calling task's mailbox now. A task must do this before it hands
+  // a closure over one of its bindings to another isolate, because the child
+  // receives a copy of the capability as it is at the spawn.
+  static fn open() -> void {
+    Bindings.host().open();
+  }
+
+  // Answers every binding request waiting for the calling task. The first
+  // call opens the mailbox. Returns the number of requests answered.
+  static fn drain() -> i32 {
+    let held = @fiber_local_get();
+    if (held == null) {
+      return 0;
+    }
+    let state = @cast<FiberState>(held);
+    if (state.bindings == null) {
+      return 0;
+    }
+    let host = @cast<BindingHost>(state.bindings);
+    if (host.box.length() == 0) {
+      host.open();
+      return 0;
+    }
+    let served = Port.serve(host.box[0], host.handler);
+    host.served = host.served + served;
+    return served;
+  }
+
+  // Parks until one request arrives for the calling task, then answers it.
+  static fn serveNext() -> void {
+    let host = Bindings.host();
+    host.open();
+    Port.serveNext(host.box[0], host.handler);
+    host.served = host.served + 1;
+  }
+
+  // The calling task stops owning: its mailbox is closed, so later requests
+  // fail at the sender (busy) instead of waiting for an owner that has gone.
+  static fn retire() -> void {
+    let held = @fiber_local_get();
+    if (held == null) {
+      return;
+    }
+    let state = @cast<FiberState>(held);
+    if (state.bindings == null) {
+      return;
+    }
+    let host = @cast<BindingHost>(state.bindings);
+    host.owner.retired = true;
+    if (host.box.length() != 0) {
+      Port.close(host.box[0]);
+    }
+  }
+
+  // Number of requests the calling task has answered.
+  static fn served() -> i32 {
+    if (!Bindings.owner()) {
+      return 0;
+    }
+    return Bindings.host().served;
+  }
+
+  // A request to the owner gives up after this many scheduler turns without
+  // an answer. It only ends a wait that nothing else would: an owner that is
+  // alive and never serves.
+  static fn patience() -> i32 { return 1000000; }
+
+  static fn client(owner: CaptureOwner) -> BindingService {
+    if (owner.inbox.length() == 0) {
+      @trap_set_message("shared binding: its owner is not serving requests (the owning task has not awaited or yielded)");
+      throw ServiceFailed;
+    }
+    // While this task waits it keeps answering requests for its own bindings,
+    // and it stops waiting when the owner can no longer answer.
+    let state = Fib.state();
+    if (state.waiting.length() == 0) {
+      state.waiting = state.waiting.push(fn(turns: i32) -> i32 { return 0; });
+    }
+    let here = @isolate_current_id();
+    state.waiting[0] = fn(turns: i32) -> i32 {
+      if (owner.isolate == here) {
+        let status = @fiber_status(owner.fiber);
+        if (status == 0 || status == 3 || status == 4) {
+          return ServiceWire.cancelled();
+        }
+      }
+      Bindings.drain();
+      return 0;
+    };
+    return BindingService.of(owner.inbox[0]).withDeadline(Bindings.patience());
+  }
+
+  // The response bytes of a successful binding request; otherwise a
+  // ServiceFailed trap that says what the owner or the VM answered.
+  static fn expect(response: result, operation: string) -> array<u8> {
+    if (@result_ok(response)) {
+      return @result_get<array<u8> >(response);
+    }
+    let code = @result_error(response);
+    let mut reason = "request failed";
+    if (code == BindingService.errorUnknownBinding()) { reason = "the owner does not know this binding"; }
+    if (code == BindingService.errorTypeMismatch()) { reason = "the value does not have the binding's type"; }
+    if (code == BindingService.errorBindingGone()) { reason = "the binding's owner has finished"; }
+    if (code == BindingService.errorBadRequest()) { reason = "the owner could not read the request"; }
+    if (code == ServiceWire.busy()) { reason = "the owner's mailbox is closed or full (busy)"; }
+    if (code == ServiceWire.cancelled()) { reason = "the binding's owner stopped before it answered (cancelled)"; }
+    if (code == ServiceWire.deadlineExceeded()) { reason = "the owner is alive but did not serve its mailbox (deadline exceeded)"; }
+    @trap_set_message("shared binding ".concat(operation).concat(": ").concat(reason));
+    throw ServiceFailed;
+  }
+
+  // Joins an isolate while answering the requests its code sends to the
+  // calling task's bindings. A helper task parks in the join; this task
+  // serves and yields until it is done.
+  static fn joinIsolate(isolate: Isolate) -> array<u8> {
+    let waiter = new IsolateWaiter();
+    waiter.done = false;
+    waiter.result = new array<u8>(0);
+    let helper = Fib.spawn(fn() -> i32 {
+      let bytes = Iso.join(isolate);
+      waiter.result = @promote<array<u8> >(bytes);
+      waiter.done = true;
+      return 0;
+    });
+    while (!waiter.done) {
+      Bindings.drain();
+      @fiber_yield();
+    }
+    Fib.join(helper);
+    return waiter.result;
+  }
+}
+
+class IsolateWaiter {
+  mut done: bool;
+  mut result: array<u8>;
+}

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Documentation authority lifecycle</title>
+<article id="DOC-AUTHORITY" data-kind="governance">
+<h1>Documentation authority lifecycle</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Documentation authority lifecycle</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="GTJWXQXC7T" data-kind="section">
+<h2>Purpose</h2>
+<p>Authority identifies what a chapter is allowed to claim.
+Conformance identifies how completely the implementation has been checked against that claim.
+They are recorded independently.</p>
+</section>
+<section id="0EZWGPZVK2" data-kind="section">
+<h2>Lifecycle</h2>
+<pre><code data-lang="mermaid">stateDiagram-v2
+    [*] --&gt; DRAFT
+    DRAFT --&gt; APPROVED: design accepted
+    DRAFT --&gt; WITHDRAWN: proposal abandoned
+    APPROVED --&gt; NORMATIVE: implemented and verified
+    APPROVED --&gt; DRAFT: material redesign
+    APPROVED --&gt; WITHDRAWN: design dropped
+    NORMATIVE --&gt; SUPERSEDED: replacement promoted
+    NORMATIVE --&gt; LEGACY: being phased out
+    LEGACY --&gt; SUPERSEDED: replacement in use
+    LEGACY --&gt; WITHDRAWN: retired
+    WITHDRAWN --&gt; [*]
+    SUPERSEDED --&gt; [*]</code></pre>
+<section id="DOC-AUTHORITY-001" data-kind="rule">
+<h3>DOC-AUTHORITY-001 — DRAFT</h3>
+<p>A <code>DRAFT</code> chapter explores or specifies an unsettled area.</p>
+<ul>
+<li>It has no conformance authority.</li>
+<li>It may contain open decisions.</li>
+<li>Code is not required to conform to it.</li>
+<li>It describes proposed behavior as proposed behavior.</li>
+<li>It cannot replace an <code>APPROVED</code> or <code>NORMATIVE</code> chapter.</li>
+</ul>
+</section>
+<section id="DOC-AUTHORITY-002" data-kind="rule">
+<h3>DOC-AUTHORITY-002 — APPROVED</h3>
+<p>An <code>APPROVED</code> chapter defines an accepted implementation target.</p>
+<ul>
+<li>Its semantic direction is settled.</li>
+<li>New implementation work follows it.</li>
+<li>It may precede implementation.</li>
+<li>It does not describe unimplemented behavior as current behavior.</li>
+<li>A future replacement identifies the normative chapter and version it will supersede when promoted.</li>
+</ul>
+<p>An approved architecture may be separated from a draft ABI.
+A chapter does not receive <code>APPROVED</code> merely because some of its decisions are settled.</p>
+</section>
+<section id="DOC-AUTHORITY-003" data-kind="rule">
+<h3>DOC-AUTHORITY-003 — NORMATIVE</h3>
+<p>A <code>NORMATIVE</code> chapter defines current supported behavior.</p>
+<p>Promotion requires:</p>
+<ol>
+<li id="DOC-AUTHORITY-003(1)" data-kind="clause">no unresolved semantic or ABI decisions;</li>
+<li id="DOC-AUTHORITY-003(2)" data-kind="clause">an implementation of every required rule;</li>
+<li id="DOC-AUTHORITY-003(3)" data-kind="clause">named conformance evidence;</li>
+<li id="DOC-AUTHORITY-003(4)" data-kind="clause">defined success and failure behavior;</li>
+<li id="DOC-AUTHORITY-003(5)" data-kind="clause">normative dependencies; and</li>
+<li id="DOC-AUTHORITY-003(6)" data-kind="clause">no future-tense requirements presented as current behavior.</li>
+</ol>
+<p>Code that disagrees with a normative chapter has a defect.
+Tests demonstrate conformance but do not define semantics independently.</p>
+</section>
+<section id="DOC-AUTHORITY-004" data-kind="rule">
+<h3>DOC-AUTHORITY-004 — terminal states</h3>
+<p><code>WITHDRAWN</code> and <code>SUPERSEDED</code> are terminal archival labels, not current authority.</p>
+<ul>
+<li>A withdrawn proposal is omitted from the current reading path.</li>
+<li>A superseded normative chapter is retained only when version history or a supported compatibility contract requires it.</li>
+<li>Terminal documents cannot be dependencies of current chapters.</li>
+<li>Terminal documents are stored outside the current <code>spec/</code> tree.
+The documentation gate therefore accepts only <code>DRAFT</code>, <code>APPROVED</code>, <code>NORMATIVE</code>, and <code>LEGACY</code> as current authority values of a chapter.</li>
+<li><code>terminal-chapters.json</code> retains each terminal chapter's identity, final version, former authority, terminal state, predecessor, and replacement.
+Reciprocal links form a checked chain ending at one current normative chapter.
+The current replacement refers to the final terminal entry from <code>replaces</code>.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Registry field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>terminal chapter identity</td></tr>
+<tr><td><code>version</code></td><td>final chapter version</td></tr>
+<tr><td><code>formerAuthority</code></td><td>authority immediately before terminal transition</td></tr>
+<tr><td><code>state</code></td><td><code>WITHDRAWN</code> or <code>SUPERSEDED</code></td></tr>
+<tr><td><code>replaces</code></td><td>preceding terminal chapter in the replacement chain, or <code>null</code></td></tr>
+<tr><td><code>replacement</code></td><td>next terminal or current chapter, or <code>null</code> for withdrawal</td></tr>
+</tbody>
+</table>
+</section>
+<section id="DOC-AUTHORITY-005" data-kind="rule">
+<h3>DOC-AUTHORITY-005 — LEGACY</h3>
+<p>A <code>LEGACY</code> chapter, rule or clause describes behaviour that is still supported while it is being phased out.</p>
+<ol>
+<li id="DOC-AUTHORITY-005(1)" data-kind="clause">Existing users may rely on it until it is retired.</li>
+<li id="DOC-AUTHORITY-005(2)" data-kind="clause">New work uses the replacement where one is given.
+The declaration gives the replacement when it is known.</li>
+<li id="DOC-AUTHORITY-005(3)" data-kind="clause">A lack of evidence for it does not block a build.</li>
+<li id="DOC-AUTHORITY-005(4)" data-kind="clause">A normative chapter may depend on a legacy one, and a legacy chapter may be superseded or withdrawn as a normative one may.</li>
+</ol>
+</section>
+<section id="DOC-AUTHORITY-006" data-kind="rule">
+<h3>DOC-AUTHORITY-006 — the authority of a rule or a clause</h3>
+<ol>
+<li id="DOC-AUTHORITY-006(1)" data-kind="clause">A chapter declares its authority in its front matter.
+A rule has its chapter's authority, and a numbered clause its rule's, unless it declares its own: the nearest declaration holds.
+Where nothing declares one, it is <code>NORMATIVE</code>.</li>
+<li id="DOC-AUTHORITY-006(2)" data-kind="clause">A rule declares its state in braces at the end of its title.
+A clause declares it in braces at its end, or at its beginning followed by a colon.
+Examples are <code>{draft}</code>, <code>{legacy: now see VM-LOAD-020}</code> and <code>Draft: ...</code>.</li>
+<li id="DOC-AUTHORITY-006(3)" data-kind="clause">The states are <code>DRAFT</code>, <code>APPROVED</code>, <code>NORMATIVE</code>, <code>LEGACY</code>, <code>SUPERSEDED</code> and <code>WITHDRAWN</code>.
+The documentation gate refuses braces at the end of a title or a clause that name no state.</li>
+<li id="DOC-AUTHORITY-006(4)" data-kind="clause">A superseded or withdrawn rule or clause stays in its place, so that its number is never used again.
+No code or test names it any more, and the documentation gate refuses a link that does.
+Only a whole chapter leaves the current <code>spec/</code> tree (DOC-AUTHORITY-004).</li>
+<li id="DOC-AUTHORITY-006(5)" data-kind="clause">A normative or approved rule or clause needs named evidence.
+A draft or legacy one never does; a test that cites it is still recorded.
+A chapter in <code>DRAFT</code> lists its own unproven rules as missing, because they stand between it and promotion.</li>
+</ol>
+</section>
+<section id="DOC-AUTHORITY-007" data-kind="rule">
+<h3>DOC-AUTHORITY-007 — optional rules and clauses</h3>
+<ol>
+<li id="DOC-AUTHORITY-007(1)" data-kind="clause"><code>optional</code> permits an implementation to leave the behaviour out.
+It is written <code>{optional}</code> or <code>Optional: ...</code>, and with a state <code>{legacy, optional}</code> or <code>Legacy optional: ...</code>.</li>
+<li id="DOC-AUTHORITY-007(2)" data-kind="clause">It leaves the authority as it is.
+On a rule it makes every clause of the rule optional.</li>
+<li id="DOC-AUTHORITY-007(3)" data-kind="clause">An optional rule or clause that is not implemented needs no test.</li>
+<li id="DOC-AUTHORITY-007(4)" data-kind="clause">Once it is implemented, it does what is written, and normative or approved behaviour is shown by a test.</li>
+</ol>
+</section>
+</section>
+<section id="2AMTT2SJ1M" data-kind="section">
+<h2>Conformance states</h2>
+<p>The <code>conformance</code> metadata field has one of these values:</p>
+<table>
+<thead>
+<tr><th>State</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>NONE</code></td><td>No implementation claim is made</td></tr>
+<tr><td><code>PARTIAL</code></td><td>Some required rules have current evidence; the chapter is not completely verified</td></tr>
+<tr><td><code>VERIFIED</code></td><td>Every required rule has current conformance evidence</td></tr>
+<tr><td><code>NOT-REQUIRED</code></td><td>The chapter states no rules, so there is nothing to evidence</td></tr>
+</tbody>
+</table>
+<p>A rule is <em>required</em> when its strength is <code>MUST</code>.
+<code>SHOULD</code> and <code>MAY</code> rules are recommended or optional (see DOC-CONFORMANCE): their evidence strengthens a chapter but never gates <code>VERIFIED</code>.</p>
+<p><code>NOT-REQUIRED</code> is not a weaker <code>VERIFIED</code>.
+It says the chapter carries no obligations at all — a part index, which navigates the reading path, or a terminology chapter, which fixes vocabulary other chapters use.
+Reporting such a chapter as <code>NONE</code> would read as "no evidence" where the truth is "nothing to evidence", and reporting it as <code>VERIFIED</code> would claim an inspection that never happened.
+A chapter that states even one rule may not use it.</p>
+<p>Only <code>VERIFIED</code> or <code>NOT-REQUIRED</code> material may be promoted to <code>NORMATIVE</code>: a chapter that has met every obligation it states, or that states none.</p>
+</section>
+<section id="EEXYT6DXGW" data-kind="section">
+<h2>Revisions</h2>
+<p>A semantic change to a normative chapter starts as a distinct draft revision.
+The current normative revision remains effective until its replacement is implemented, verified, approved, and promoted.
+Editorial corrections that do not change observable meaning may update the current revision directly.</p>
+</section>
+<section id="QDR7QHS6Y0" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr><td>DOC-AUTHORITY-001, DOC-AUTHORITY-002, DOC-AUTHORITY-003</td><td><code>eng/check-docs.ps1</code> validates current authority values, open-decision placement, and normative conformance</td><td>structural</td></tr>
+<tr id="6Y28ZZZG5S" data-kind="table-row"><td>DOC-AUTHORITY-004</td><td><code>eng/check-docs.ps1</code> validates the terminal registry, replacement links, and exclusion of terminal material from the current dependency graph</td><td>structural</td></tr>
+<tr id="YK6WJ5BSV6" data-kind="table-row"><td>DOC-AUTHORITY-005, DOC-AUTHORITY-006, DOC-AUTHORITY-007</td><td><code>eng/check-docs.ps1</code> refuses an unknown state and a link to what is superseded or withdrawn; <code>eng/test-conformance-generation.ps1</code> checks how a state is read and which rows need no test</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

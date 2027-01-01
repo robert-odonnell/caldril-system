@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Contract discipline</title>
+<article id="CONTRACT-DISCIPLINE" data-kind="specification">
+<h1>Contract discipline</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Contract discipline</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="HHKREYGQ63" data-kind="section">
+<h2>Purpose</h2>
+<p>A contract fixes the meaning of data or operations shared by independently built components.
+Each contract names one semantic owner, its producer and consumer views, its compatibility proof, and its versioning rule.</p>
+<section id="CONTRACT-DISCIPLINE-001" data-kind="rule">
+<h3>CONTRACT-DISCIPLINE-001 — one semantic owner before promotion</h3>
+<ol>
+<li id="CONTRACT-DISCIPLINE-001(1)" data-kind="clause">
+<p>Editorial: Every boundary shared by independently built components must have one complete owning chapter before that boundary can be promoted to normative authority.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-001(2)" data-kind="clause">
+<p>Editorial: Implementation catalogs, readers, writers, and generated files are subordinate to that chapter; none silently extends it.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Components that meet only at a contract can change independently.
+The VM reads modules as the RMOD chapters define them, never a compiler's in-memory structures, so a compiler change that keeps the contract cannot break the VM, and a second producer, such as the TypeScript frontend, targets the VM without reproducing another's internals.
+A component that shares another's internal structures must change in lockstep with it, and those structures become an unwritten contract.</p>
+</section>
+<section id="CONTRACT-DISCIPLINE-002" data-kind="rule">
+<h3>CONTRACT-DISCIPLINE-002 — Synchronization contract</h3>
+<ol>
+<li id="CONTRACT-DISCIPLINE-002(1)" data-kind="clause">
+<p>Editorial: A chapter states whether its language-specific views are generated or independently implemented.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-002(2)" data-kind="clause">
+<p>Editorial: Documentation does not imply a generator or neutral machine-readable schema where one does not exist.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-002(3)" data-kind="clause">
+<p>Reference: RMOD has an assembler producer and an independent VM consumer.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-002(4)" data-kind="clause">
+<p>Compatibility evidence must include assembler serialization followed by VM loading, verification, and execution.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-002(5)" data-kind="clause">
+<p>Editorial: the VM's opcode table is not generated: it is a transcription held to the assembler's catalog by a parity check (OPCODE-004).</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-002(6)" data-kind="clause">
+<p>The intrinsic contract additionally uses a checked lifecycle ledger joined to the producer catalog.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The assembler and VM consumer are independent, so compatibility is checked by loading, verifying and executing real modules serialized by the assembler; what matters is that independence, which independently specified fixtures could also provide.
+Generating intrinsic and service views from their respective declarations keeps numbers, rights and signatures from drifting across implementations.</p>
+</section>
+<section id="CONTRACT-DISCIPLINE-003" data-kind="rule">
+<h3>CONTRACT-DISCIPLINE-003 — exact versions</h3>
+<ol>
+<li id="CONTRACT-DISCIPLINE-003(1)" data-kind="clause">
+<p>A reader accepts only contract versions and schema versions explicitly listed by the owning chapter.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-003(2)" data-kind="clause">
+<p>Unknown or inconsistent versions fail before dependent records are interpreted.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Each contract states what a reader can safely ignore.
+An RMOD reader interprets executable bytes using specific section schemas, so accepting an unknown schema could admit an image whose meaning the reader has never verified.
+World-service contracts specify which wire changes an older decoder can ignore.
+The Host ABI uses stable signatures within a major version, sized structures and feature probes so clients can use the common surface and check whether a newer verb is available.</p>
+</section>
+<section id="CONTRACT-DISCIPLINE-004" data-kind="rule">
+<h3>CONTRACT-DISCIPLINE-004 — additive identity</h3>
+<ol>
+<li id="CONTRACT-DISCIPLINE-004(1)" data-kind="clause">
+<p>Published numeric identities are not silently reused.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-004(2)" data-kind="clause">
+<p>Removal reserves the identity or requires a new major contract version, as specified by the owning contract.</p>
+</li>
+</ol>
+</section>
+<section id="CONTRACT-DISCIPLINE-005" data-kind="rule">
+<h3>CONTRACT-DISCIPLINE-005 — executable compatibility</h3>
+<ol>
+<li id="CONTRACT-DISCIPLINE-005(1)" data-kind="clause">
+<p>Cross-language compatibility requires executable evidence.</p>
+</li>
+<li id="CONTRACT-DISCIPLINE-005(2)" data-kind="clause">
+<p>Reference: In-memory producer round trips alone do not prove that an independent consumer implements the same contract.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="VY95JBJRFT" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="98ZR7R6MRM" data-kind="table-row"><td>CONTRACT-DISCIPLINE-001(1)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="4DSN7MV3B6" data-kind="table-row"><td>CONTRACT-DISCIPLINE-001(2)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="AP2J1D989V" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(1)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="M1HMDHTVWH" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(2)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="9RJF9C7156" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="ENDZ12ADTM" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(4)</td><td><code>RmodV6ExecutionTests.IndependentlyAssembledArithmeticAndImportsConformThroughTheNativeConsumer</code></td><td>executable</td></tr>
+<tr id="T3KHE5YXAZ" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(5)</td><td>no evidence required — binds this specification; discharged by review</td><td>editorial</td></tr>
+<tr id="ATVC6EHPNX" data-kind="table-row"><td>CONTRACT-DISCIPLINE-002(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="4MQTXQMZGJ" data-kind="table-row"><td>CONTRACT-DISCIPLINE-003(1)</td><td><code>module_format_tests::Module format - unknown versions fail before malformed payload records</code></td><td>structural</td></tr>
+<tr id="2TKCS3KNKS" data-kind="table-row"><td>CONTRACT-DISCIPLINE-003(2)</td><td><code>module_format_tests::Module format - unknown versions fail before malformed payload records</code></td><td>structural</td></tr>
+<tr id="D9Y7NXQS24" data-kind="table-row"><td>CONTRACT-DISCIPLINE-004(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5DTKAQDAMQ" data-kind="table-row"><td>CONTRACT-DISCIPLINE-004(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5EG0ZAYVGM" data-kind="table-row"><td>CONTRACT-DISCIPLINE-005(1)</td><td><code>RmodV6ExecutionTests.IndependentlyAssembledArithmeticAndImportsConformThroughTheNativeConsumer</code></td><td>executable</td></tr>
+<tr id="T2M8WKWWFB" data-kind="table-row"><td>CONTRACT-DISCIPLINE-005(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+</tbody>
+</table>
+</section>
+</article>

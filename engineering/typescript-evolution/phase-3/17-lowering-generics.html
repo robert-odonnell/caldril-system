@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: lowering generics from TypeScript source</title>
+<article id="N96PR3JAPB" data-kind="log">
+<h1>Phase 3: lowering generics from TypeScript source</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 3 connects TypeScript's generics to the backend's VM templates (<a href="09-generics.html">09</a>), following 09's recipe for a frontend (section 5).
+Branch <code>ts-phase3-w3-generics</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<section id="G4348JKQKK" data-kind="section">
+<h2>1. What is lowered</h2>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR (09)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>function f&lt;T&gt;(...)</code></td><td>a template: <code>TypeParameterCount</code> = its own parameters, typed by <code>IrType.FunctionParameter(j)</code></td></tr>
+<tr><td><code>class Box&lt;T&gt;</code></td><td>a generic <code>IrClass</code>; its fields typed by <code>IrType.ClassParameter(i)</code>; its constructor and every method a template whose receiver is the self type <code>Box&lt;T&gt;</code></td></tr>
+<tr><td>a method with type parameters of its own, on a generic or closed class</td><td>a template over the class's vector, then its own; it has no dispatch slot</td></tr>
+<tr><td><code>Box&lt;number&gt;</code>, <code>Box&lt;T&gt;</code>, <code>Pair&lt;B, A&gt;</code> as types</td><td><code>IrType.ConstructedOf(k)</code>, each application interned once</td></tr>
+<tr><td><code>f(x)</code>, <code>f&lt;number&gt;(x)</code>, <code>o.m&lt;U&gt;(x)</code>, <code>super.m&lt;U&gt;(x)</code></td><td><code>IrCallee.Generic(template, [class arguments..., own arguments...])</code></td></tr>
+<tr><td><code>b.get()</code> on a <code>Box&lt;number&gt;</code></td><td><code>IrCallee.Generic</code> too (section 4, decision 1); a slot that the closed base declares, inherited or overridden, stays <code>IrCallee.Virtual</code> through the base</td></tr>
+<tr><td><code>new Box&lt;number&gt;(x)</code>, <code>new Box(x)</code></td><td><code>NewGeneric(Box&lt;number&gt;, constructor template, [x])</code></td></tr>
+<tr><td><code>b.value</code></td><td><code>GetField</code> at the substituted type (<code>Box&lt;number&gt;.value</code> is a number)</td></tr>
+<tr><td><code>x instanceof Box</code> where the operand's type fixes the instantiation (<code>x: Box&lt;number&gt;</code>, or <code>x: Box&lt;T&gt;</code> in a template)</td><td><code>InstanceOfGeneric(x, Box&lt;number&gt;)</code></td></tr>
+<tr><td><code>x instanceof Shape</code> for <code>x: T</code></td><td>the ordinary <code>InstanceOf</code>; the backend boxes the value first</td></tr>
+<tr><td><code>a === b</code> for two values of one type parameter</td><td>a plain <code>Binary</code>, which is <code>@equals_builtin</code> with the argument's witness: IEEE for numbers, content for strings, identity otherwise</td></tr>
+<tr><td>a value of <code>T extends Shape</code> or <code>T extends number</code> used by a member access, a method call, an operator, a comparison or <code>console.log</code></td><td><code>Reinterpret(x, constraint)</code> first, following a chain such as <code>U extends T extends number</code> to the base constraint</td></tr>
+<tr><td>a closure made inside generic code</td><td>a template over the enclosing code's whole vector V (class parameters, then the method's own), whose environment is a generic class over V; created by <code>GenericClosure(env&lt;V&gt;, captures, function type)</code></td></tr>
+<tr><td>a shared binding whose type mentions a type parameter</td><td>the generic cell <code>&lt;&gt;gcell&lt;T&gt;</code> (template kind 2), allocated with its first value</td></tr>
+</tbody>
+</table>
+<p><strong>Type arguments come from the checker.</strong>
+<code>ITypeSeam.GetTypeArguments(call)</code> (new) applies the resolved signature's mapper to its target's type parameters (<code>getResolvedSignature</code>).
+That covers written and inferred arguments, and a method's own on an instantiated class.
+For <code>new</code>, the instantiation is the <code>new</code> expression's type, which is the resolved construct signature's result.
+Calls in generic code see the caller's own type parameters as arguments.
+A type argument without a carrier is refused at the call ("does not support the type argument 'unknown'", for a parameter that nothing infers), and so is <code>void</code>.</p>
+<p><strong>The vocabulary</strong> (<code>Lowering/TsType.Generics.cs</code>):</p>
+<ul>
+<li><code>TsTypeParameter(symbol)</code>: a type parameter declared by a class, function declaration or method of the script.
+A clone that the checker makes when it instantiates a signature keeps its declaration's symbol.</li>
+<li><code>TsConstructed(class, arguments)</code>: an instance of a generic class of the script, structurally equal.</li>
+</ul>
+<p>A type parameter of an interface, a type alias, a function type or a generic arrow function stays <code>TsUnsupported</code>.
+So does a generic class's instance at an argument the vocabulary lacks.
+<code>ITypeSeam.GetConstraint(parameter)</code> gives <code>getConstraintOfTypeParameter</code>.</p>
+</section>
+<section id="3QWWTSC4RC" data-kind="section">
+<h2>2. How</h2>
+<p><strong>Views.</strong>
+The backend numbers a definition's type parameters, and the same source parameter has different numbers in different code (09 section 5, step 7).
+A <code>GenericView</code> describes the code being lowered:</p>
+<ul>
+<li>its definition;</li>
+<li>its vector of the binder's type-parameter symbols;</li>
+<li>how many of them are class parameters there.</li>
+</ul>
+<p>The vector and class count differ by code:</p>
+<table>
+<thead>
+<tr><th>Code</th><th>Vector</th><th>Class parameters</th></tr>
+</thead>
+<tbody>
+<tr><td>a generic class's fields and constructor</td><td>the class's parameters</td><td>all of them</td></tr>
+<tr><td>a method</td><td>the class's parameters, then the method's own</td><td>the class's</td></tr>
+<tr><td>a free function</td><td>its own parameters</td><td>none</td></tr>
+<tr><td>a closure body</td><td>the enclosing code's vector V</td><td>none</td></tr>
+<tr><td>a closure environment's fields</td><td>V</td><td>all of them</td></tr>
+</tbody>
+</table>
+<p><code>IrTypeOf</code> maps a <code>TsTypeParameter</code> through the current view.
+<code>ConvertView</code> moves an IR type between two views over one vector: captured bindings into a closure body, the body's capture fields into its environment class.
+<code>SubstituteInto</code> gives a template's result at a call's arguments.</p>
+<p><strong>Templates</strong> have their own table beside <code>functions</code>.
+They are declared with the classes and functions, and lowered by <code>LowerTemplates</code> before the closed bodies.
+A closure body is lowered where it is made, as closed closures are.</p>
+<p><strong>Generic cells.</strong>
+The backend allocates a generic cell with every field stored, so the cell is made at its binding's first write: a parameter's copy, or a variable's initializer.
+The per-iteration copy of a <code>for</code> head's <code>let</code> makes a fresh generic cell the same way.</p>
+<p><strong>Polymorphic recursion</strong> is refused at its source.
+Lowering records every use of a generic definition at type arguments (<code>GenericUse</code>, with the code it occurs in).
+It also records the forwarding a class's dispatch table and a closure environment do.
+<code>CheckExpansion</code> then applies ECMA-335's finite-closure rule with the search in <code>Profiling/GrowthGraph.cs</code>, which the profile's check (<code>Profiling/GrowingRequests.cs</code>) uses too, as the backend's <code>GenericExpansion</code> does over the image: an expanding edge on a cycle is reported at its use.
+Examples:</p>
+<ul>
+<li>"'nest' instantiates 'nest' at 'Box&lt;T&gt;', a type built from its own type parameter 'T', so its instantiations never close";</li>
+<li>the same for mutual recursion through two functions;</li>
+<li><code>Box&lt;T&gt;.wrap(): Box&lt;Box&lt;T&gt;&gt;</code>, which the class's dispatch table would stamp for ever.</li>
+</ul>
+</section>
+<section id="580DQAKCRX" data-kind="section">
+<h2>3. What is refused</h2>
+<p>Each refusal is reported where it arises, worded "The new TypeScript compiler does not support … yet."
+TypeScript accepts every program in this table.</p>
+<table>
+<thead>
+<tr><th>Construct</th><th>Why</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td>a closed class extending an instantiation (<code>class Numbers extends Box&lt;number&gt;</code>)</td><td>a closed dispatch table cannot name a stamped template's methods (question 1). A generic class over a generic base is lowered (section 8)</td><td>the seam's class check (section 4, decision 3) and lowering</td></tr>
+<tr><td>overriding a method with type parameters of its own, or one with them overriding another</td><td>a dispatch slot binds one callable (CMP-GENERICS-014(2)). TypeScript's own relation decides first: an override it rejects is TS2416</td><td>the seam's override check and lowering</td></tr>
+<tr><td><code>instanceof</code> of a generic class when the operand's type does not fix the instantiation (<code>x: Shape</code>, <code>x: T</code>)</td><td>"any instantiation" needs a marker that every instantiation carries (09 section 7)</td><td>lowering</td></tr>
+<tr><td>polymorphic recursion</td><td>the instantiations never close (VM-GEN-004)</td><td>lowering, then the backend</td></tr>
+<tr><td>generic async: an async generic function, an async method of a generic class or with type parameters of its own, an async closure in generic code</td><td>the async worker and task would have to be templates; the backend refuses a task of a generic type</td><td>lowering</td></tr>
+<tr><td>a generic function used as a value; a generic arrow function or function expression</td><td>a value needs one instantiation, and a closure has no type parameters of its own</td><td>lowering</td></tr>
+<tr><td>a type parameter's value converted to its constraint by assignment, argument or return (<code>total(x)</code> for <code>x: T extends Shape</code>)</td><td>no <code>Reinterpret</code> at a conversion yet</td><td>the seam's representation rule</td></tr>
+<tr><td><code>x === 1</code> for <code>x: T</code> with no constraint that fits</td><td>no common representation</td><td>lowering</td></tr>
+<tr><td><code>console.log(x)</code> and <code>"" + x</code> for an unconstrained <code>x: T</code></td><td>the backend's formatting is not ECMAScript notation (09 section 7); the profile joins only primitives</td><td>lowering, the profile check</td></tr>
+<tr><td>a closure in the initializer of a binding whose type mentions a type parameter, using that binding (<code>const go: (n: number) =&gt; T = (n) =&gt; ... go(n - 1)</code>)</td><td>its generic cell does not exist until the initializer's value does</td><td>lowering</td></tr>
+</tbody>
+</table>
+</section>
+<section id="3DTCVW8A97" data-kind="section">
+<h2>4. Decisions</h2>
+<ol>
+<li>
+<p><strong>A generic class's own methods are called directly, not through <code>IrCallee.GenericVirtual</code>,</strong> unless a class below the receiver's overrides the slot (section 8, which replaces this decision's first reason).
+Without generic bases no class could derive from a generic class, so the receiver's class was exactly its constructed type, and <code>IrCallee.Generic</code> at the receiver's arguments was the dispatch's result.
+The dispatch table still names every method, so a call through a closed base (<code>u.area()</code> for <code>u: Shape</code> holding a <code>Tagged&lt;number&gt;</code>) reaches the template.</p>
+<ul>
+<li>Found while doing this: the backend's evidence for a generic virtual call names a substituted function or constructed type as a closed identity (<code>ModuleEmitterContext.Substitute</code>), while the RMOD verifier's <code>TrySubstituteTypeParameters</code> kept it as <code>Function</code>/<code>Constructed</code> with closed parts, which <code>RuntimeSignaturesEqual</code> does not equate.
+A slot such as <code>reader(): () =&gt; T</code> called virtually on a <code>Holder&lt;number&gt;</code> failed serialization: "indirect-call evidence … signature does not match its authoritative dispatch slot".</li>
+<li>Settled in the verifier (section 8.4).</li>
+</ul>
+</li>
+<li>
+<p><strong>A closure inside generic code is always a template over V</strong>, whether or not it mentions a type parameter.
+That is simpler than deciding per closure, and costs one stamp per instantiation.</p>
+</li>
+<li>
+<p><strong>Refusals the stub's rules would misreport are made by the seam's checks.</strong>
+The checks are the stub's, so they cannot see a generic base or relate generic methods.
+Without this they would report errors TypeScript does not:</p>
+<ul>
+<li>"'super' can only be referenced in members of derived classes" for <code>class Leaf&lt;T&gt; extends Node&lt;T&gt;</code>;</li>
+<li>TS2416 for <code>override pick&lt;T&gt;</code> overriding <code>pick&lt;T&gt;</code>.</li>
+</ul>
+<p>They now report the refusal instead, or TS2416 where <code>checker.IsAssignableTo</code> really fails.</p>
+</li>
+<li>
+<p><strong>Calls and <code>new</code> with explicit type arguments are checked.</strong>
+The stub's checks used to skip them, since lowering refused them.
+They now relate each argument to the instantiated signature (TS2345).</p>
+</li>
+<li>
+<p><strong>One generic cell class</strong>, <code>&lt;&gt;gcell&lt;T&gt;</code>, serves every binding whose type mentions a type parameter.
+Its argument is the binding's type in the code that holds it.
+A binding of a closed type in generic code keeps a closed cell.</p>
+</li>
+<li>
+<p><strong>A <code>NotSupportedException</code> from the backend becomes an internal-error diagnostic</strong> in <code>TypeScriptCompiler</code>, never a crash.
+This is the safety net behind section 3, for every slice.</p>
+</li>
+</ol>
+</section>
+<section id="758F0DTGY0" data-kind="section">
+<h2>5. Changes outside this feature's files</h2>
+<p>New files: <code>Lowering/Lowerer.Generics.cs</code>, <code>Lowering/CheckerTypes.Generics.cs</code>, <code>Lowering/TsType.Generics.cs</code>, <code>Lowering/ITypeSeam.Generics.cs</code>, <code>Checking/Checker.PublicApi.Generics.cs</code> (wrappers of <code>GetTypeArguments</code> and <code>GetConstraintOfTypeParameter</code>), <code>Profiling/HiddenParameters.cs</code>, <code>Profiling/Requests.cs</code>, <code>Profiling/GrowthGraph.cs</code>, <code>Profiling/GrowingRequests.cs</code>, and <code>tests/.../GenericsLoweringTests.cs</code>.
+Edits to shared files, each one arm or one line:</p>
+<ul>
+<li><strong><code>ITypeSeam.cs</code>:</strong> <code>partial</code>.
+The new members have defaults, so <code>StubTypes</code> is unchanged.</li>
+<li><strong><code>CheckerTypes.cs</code>:</strong>
+<ul>
+<li><code>TranslateWorker</code>: a type parameter's arm, and a constructed type's before <code>ClassOf</code>;</li>
+<li><code>Represents</code>: a generic instance as its closed base;</li>
+<li><code>TypeToString</code>: two display arms.</li>
+</ul>
+</li>
+<li><strong><code>CheckerTypes.Expressions.cs</code>:</strong>
+<ul>
+<li><code>instanceof</code> accepts a type parameter's or a generic instance's value;</li>
+<li><code>Arithmetic</code> and <code>Addition</code> see a type parameter at its constraint;</li>
+<li>access checks cover generic receivers;</li>
+<li><code>CheckCall</code> and <code>CheckNew</code> no longer skip explicit type arguments.</li>
+</ul>
+</li>
+<li><strong><code>CheckerTypes.Check.cs</code>:</strong> <code>CheckClass</code> refuses a generic base; <code>CheckOverride</code> hands an override with type parameters of its own to <code>CheckGenericOverride</code>.</li>
+<li><strong><code>Lowerer.cs</code>:</strong>
+<ul>
+<li><code>FunctionSignature</code> gains optional <code>Receiver</code> and <code>View</code>;</li>
+<li><code>IrTypeOf</code> gains two arms;</li>
+<li>the member-declaration loop runs in the class's view;</li>
+<li><code>LowerTemplates()</code> is called after <code>FindCapturedSymbols</code>.</li>
+</ul>
+</li>
+<li><strong><code>Lowerer.Functions.cs</code>:</strong>
+<ul>
+<li><code>DeclareFunction</code> hands a generic function to <code>DeclareGenericFunction</code> first, so that no async or closed path sees it;</li>
+<li>the scope's receiver type comes from <code>signature.Receiver</code>;</li>
+<li><code>Closure</code> hands generic code to <code>GenericClosure</code>.</li>
+</ul>
+</li>
+<li><strong><code>Lowerer.Classes.cs</code>:</strong>
+<ul>
+<li><code>CollectClass</code> registers a generic class;</li>
+<li><code>ResolveBases</code> refuses a generic base;</li>
+<li><code>DeclareMembers</code> hands a generic class's constructor to <code>DeclareTemplateConstructor</code>;</li>
+<li><code>DeclareMember</code> hands template methods to <code>DeclareTemplateMethod</code>.</li>
+</ul>
+</li>
+<li><strong><code>Lowerer.Bindings.cs</code>:</strong>
+<ul>
+<li><code>CellClass</code> returns the generic cell for an open type;</li>
+<li><code>Declare</code> defers a generic cell;</li>
+<li><code>Capture</code> and <code>Holder</code> take types through the view;</li>
+<li><code>Write</code> makes a deferred cell.</li>
+</ul>
+</li>
+<li><strong><code>Lowerer.Statements.cs</code>:</strong> the per-iteration cell is made by <code>NewCell</code>; <code>IsPure</code> sees through <code>Reinterpret</code>.</li>
+<li><strong><code>Lowerer.Expressions.cs</code>:</strong> one arm each in <code>Name</code>, <code>Prefix</code>, <code>Binary</code>, <code>Call</code> (twice), <code>MemberCall</code>, <code>SuperCall</code>, <code>ConsoleLog</code>, <code>New</code>, <code>MemberTarget</code>, <code>Field</code> and <code>InstanceOf</code>.</li>
+<li><strong><code>TypeScriptCompiler.cs</code>:</strong> the lowerer's generics are added to the program (<code>WithGenerics</code>), and a backend refusal becomes a diagnostic (section 4, decision 6).</li>
+<li><strong><code>LoweringOverTheAstTests.cs</code>:</strong> the two rows that pinned "does not support a generic function / class". They now pin the reason the same programs are still refused: <code>T</code> is inferred as <code>unknown</code>.</li>
+</ul>
+</section>
+<section id="9A0GE3VAKM" data-kind="section">
+<h2>6. Deferred</h2>
+<ul>
+<li><strong>Generic class bases</strong> are built (section 8).
+What they still leave is listed in section 8.6.</li>
+<li><strong>A closed class over an instantiation; virtual generic methods; <code>instanceof</code> for any instantiation</strong> (09 section 7, question 1).</li>
+<li><strong><code>Reinterpret</code> at conversions</strong>, so that a <code>T extends Shape</code> value can be passed, stored or returned as a <code>Shape</code>; and <code>T extends string</code> joined by <code>+</code> (the profile check sees only primitives).</li>
+<li><strong>Formatting a type parameter's value</strong> (<code>console.log(x)</code> for <code>x: T</code>), which needs a type case or the runtime library.</li>
+<li><strong>Generic arrow functions, generic function values</strong> (an instantiation per value), and recursive closures over a binding whose type mentions a type parameter.</li>
+<li><strong>Generic interfaces and type aliases as constraints</strong>, which need structural views.</li>
+<li><strong>Generic async</strong>, once the async slice's worker and task are templates.</li>
+<li><strong>Exporting templates, and importing generic classes.</strong></li>
+</ul>
+</section>
+<section id="EHQTZ0G5FD" data-kind="section">
+<h2>7. Evidence</h2>
+<p>Each <code>GenericsLoweringTests</code> run test's expected output is Node's (<code>node --experimental-strip-types</code>), and no test needs a profile difference.
+The tests:</p>
+<ul>
+<li><strong>12 run tests:</strong>
+<ul>
+<li>identity at every kind of argument;</li>
+<li>a box over a number, a string and a box;</li>
+<li><code>===</code> on a type parameter's values;</li>
+<li>a generic class over a closed base, with constraints and both kinds of <code>instanceof</code>;</li>
+<li>closures and cells in generic functions;</li>
+<li>methods with type parameters of their own;</li>
+<li>per-iteration generic cells under 2,000 instantiations;</li>
+<li>closures in a generic class's methods;</li>
+<li>constrained values;</li>
+<li>inferred type arguments;</li>
+<li>permuted arguments with closed code over constructed types;</li>
+<li>inherited generic methods and <code>super</code> calls.</li>
+</ul>
+</li>
+<li><strong>1 structural test:</strong> one closed function, two templates and one type template for the Box program.</li>
+<li><strong>19 refusal rows and 4 rows of TypeScript errors</strong> in generic code: TS2345 on written type arguments, TS2416, TS2558.</li>
+</ul>
+<table>
+<thead>
+<tr><th>Measure</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>347 of 347 (311 before)</td></tr>
+<tr><td>WASM parity, every module the suite runs, against the WASM Std</td><td>native = WASM for 129 of 129</td></tr>
+<tr><td>on the stub seam (<code>RILL_TS_SEAM=stub</code>)</td><td>55 of 347 fail: the 21 checker-specific expectations that fail there already (none involves generics), the 2 rows changed above, and the 32 generics tests</td></tr>
+<tr><td><code>Checking/TypeBaselineTests</code>, default sample</td><td>10,581 of 10,690 lines (99.0%), 250 of 277 cases fully matched; floor holds</td></tr>
+<tr><td><code>Checking/ErrorBaselineTests</code>, default sample</td><td>931 of 955 attempted (97.5%), 246 of 277 cases fully matched; floor holds</td></tr>
+</tbody>
+</table>
+</section>
+<section id="7P9AFHZ01T" data-kind="section">
+<h2>8. Generic bases</h2>
+<p>Wave 4 builds generic class bases (the owner's decision 8, settled under the standing rule) with note 14, item 30, across the VM, the RMOD assembler, the backend and this frontend.
+Branch <code>ts-phase3-w4-generic-bases</code>, on <code>ts-phase3</code> at <code>5a28aec</code>.
+Date: 2026-11-27.</p>
+<section id="ED9DZ3KSKV" data-kind="section">
+<h3>8.1 What is lowered</h3>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>IR</th><th>VM (VM-GEN-010)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>class Leaf&lt;T&gt; extends Node&lt;T&gt;</code>, <code>extends Node&lt;Box&lt;T&gt;&gt;</code>, <code>extends Node&lt;number&gt;</code></td><td><code>IrClass.Base</code> = Node, <code>IrClass.BaseArguments</code> = the base's arguments in Leaf's view; Leaf's <code>Fields</code> list Node's first, its <code>VTable</code> Node's slots first</td><td>a class type template whose base is <code>Node&lt;…&gt;</code> constructed over Leaf's parameters, or closed</td></tr>
+<tr><td>a slot Leaf inherits unchanged</td><td><code>IrClass.InheritedSlot</code></td><td>recipe kind 2, <code>Inherited</code>, at the base slot's signature substituted at the base's arguments</td></tr>
+<tr><td><code>override m()</code></td><td>Leaf's own template in the slot, at the base slot's exact IR signature (<code>SameGenericSlot</code>)</td><td>a <code>Template</code> recipe; the loader checks the slot's signature against the base's</td></tr>
+<tr><td><code>super(...)</code>, the implicit constructor</td><td><code>IrCallee.Generic(Node's constructor, base arguments)</code> on <code>this</code>; the implicit one takes Node's parameters seen from Leaf</td><td>a <code>CallTemplate</code> patch</td></tr>
+<tr><td><code>super.m(...)</code></td><td><code>IrCallee.Generic(Node.m, [Node's arguments…, own…])</code>, the arguments through the chain from <code>this</code></td><td>a <code>CallTemplate</code> patch</td></tr>
+<tr><td><code>leaf.value</code>, <code>this.value</code> (an inherited field)</td><td><code>GetField</code> at the type seen from the receiver; the backend lays the field out, and picks its wide, 64-bit or plain access, from the class that declares it</td><td>the field table's inherited entry, at its exact type</td></tr>
+<tr><td><code>n.m()</code> for <code>n: Node&lt;number&gt;</code></td><td>direct, <code>IrCallee.Generic(Node.m, [number])</code>, when no class below Node overrides <code>m</code>; otherwise <code>IrCallee.GenericVirtual(Node&lt;number&gt;, slot, Node.m)</code> on the class that introduces the slot</td><td><code>CALL_VIRT</code> with evidence at the slot's substituted signature</td></tr>
+<tr><td>a slot a closed ancestor declares</td><td><code>IrCallee.Virtual</code> through the nearest closed ancestor, past any generic classes between</td><td>as before</td></tr>
+<tr><td><code>leaf instanceof Node</code> (<code>leaf: Leaf&lt;number&gt;</code>)</td><td><code>InstanceOfGeneric(leaf, Node&lt;number&gt;)</code>: the chain gives Node's arguments</td><td><code>TYPE_TEST(Node&lt;number&gt;)</code></td></tr>
+<tr><td><code>n instanceof Leaf</code> (<code>n: Node&lt;number&gt;</code>)</td><td><code>InstanceOfGeneric(n, Leaf&lt;number&gt;)</code>: Leaf's arguments solved from Node's by matching each class's base arguments (<code>SolveArguments</code>)</td><td><code>TYPE_TEST(Leaf&lt;number&gt;)</code></td></tr>
+<tr><td>a <code>Leaf&lt;number&gt;</code> where a <code>Node&lt;number&gt;</code> is expected; a checked narrowing the other way</td><td>no conversion (<code>InstanceWidens</code>); <code>Narrow</code> (<code>InstanceNarrows</code>)</td><td>a reference move; <code>CAST</code></td></tr>
+</tbody>
+</table>
+<p>The seam (<code>CheckerTypes.GenericBases.cs</code>) answers <code>GetBaseType</code> from <code>getBaseTypes</code>, gives <code>GetBaseClass</code> a generic base's class (so the stub's rules for <code>super</code>, members and overrides see it), relates an instance to its bases' instantiations (<code>Represents</code>), and compares an override with the overridden method as a member of the base type at its arguments (<code>get(): T</code> of <code>Node&lt;T&gt;</code> seen from <code>Leaf&lt;U&gt; extends Node&lt;U&gt;</code> is <code>get(): U</code>), exactly, as for a closed base.</p>
+</section>
+<section id="K9WPWKCS0S" data-kind="section">
+<h3>8.2 Decisions</h3>
+<ol>
+<li><strong>Calls are dispatched only where the receiver's class does not fix the implementation.</strong>
+A call of a slot is direct when no class strictly below the receiver's static class implements the slot itself.
+That is exact: an object whose static type is <code>Node&lt;number&gt;</code> is a <code>Node&lt;number&gt;</code> or a class below it (the VM's subtyping is exact on instantiations), and every class below inherits Node's implementation, stamped at the same arguments, since an inherited slot binds the base's stamped method (<code>Inherited</code>).
+Programs without overriding subclasses are compiled as before.</li>
+<li><strong>A dispatched call names the class that introduces the slot</strong> (the topmost generic class that declares it), at that class's arguments through the chain.
+Its slot signature is the one every class below keeps (VM-GEN-010(6)).</li>
+<li><strong>Inherited fields keep their declaring class's layout.</strong>
+The backend walks the base chain for a field's slot and access (<code>ModuleEmitterContext.DeclaredField</code>), so the type a derived class lists for an inherited field (its own view, for lowering) does not move it: <code>value: T</code> of <code>Node&lt;T&gt;</code> takes two slots in <code>Leaf&lt;T&gt; extends Node&lt;Box&lt;T&gt;&gt;</code> as in Node.</li>
+<li><strong>The verifier, not the backend, was wrong</strong> about the evidence of section 4, decision 1. RMOD names a closed type by its identity: the backend writes that form, the old compiler's interner too, and the VM keys a closed recipe and its identity identically.
+The verifier's substitution of a slot's signature now returns a recipe whose parts are all closed as its closed identity (<code>ModuleVerifier.CanonicalClosed</code>), and its mirror of the loader's base-slot check substitutes the same way.
+A test that disables it fails with the reported message.</li>
+<li><strong>The loader defers a class reached from its base's own fields</strong> (VM-GEN-010(2)).
+The generic-bases design said a base still being stamped means a base cycle.
+It can also mean that a field or signature of the base names the derived class (<code>class Node&lt;T&gt; { child: Other&lt;T&gt; }</code>, <code>class Other&lt;T&gt; extends Node&lt;T&gt;</code>): then the derived class needs the base complete, but the base needs only the derived class's runtime id.
+The loader follows the chain of classes waiting for a base: one that returns to the class is a cycle ("vm.load: Class base cycle"); otherwise the class stays provisional and is stamped as soon as its base completes.
+Without this the load would succeed or fail by which root reached the pair first.
+Settled under the standing rule as the more consistent stance: it keeps D2.1's "provisional references stay fine" for every root order, and refuses every real cycle.</li>
+<li><strong>Slot signatures are checked against every base</strong> (note 14, item 30): stamped, closed, local or imported; and each slot's implementation against its declared signature, which the check relies on.
+D2.7 (a class repeats its base's interfaces) applies to constructed bases only, as question 2 settled: this backend's templates list no interfaces yet, and a generic class over a closed base that implements one stays loadable.</li>
+</ol>
+</section>
+<section id="5B74T72QBG" data-kind="section">
+<h3>8.3 What is refused</h3>
+<table>
+<thead>
+<tr><th>Construct</th><th>Why</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td><code>class Numbers extends Box&lt;number&gt;</code></td><td>a closed dispatch table cannot name a stamped template's methods (question 1)</td><td>the seam's class check, lowering, the backend, the verifier ("a closed class whose base is a constructed class") and the loader ("a closed class cannot derive from a constructed class")</td></tr>
+<tr><td>overriding a method with type parameters of its own, in a generic hierarchy too</td><td>a dispatch slot binds one callable (CMP-GENERICS-014(2))</td><td>the seam's override check</td></tr>
+<tr><td><code>n.extra</code> after <code>n instanceof Leaf</code> for <code>n: Node&lt;number&gt;</code></td><td>TypeScript narrows <code>n</code> to <code>Leaf&lt;any&gt;</code>, whose arguments nothing says</td><td>the profile check: annotate it, or use a guard</td></tr>
+<tr><td><code>n instanceof Wrap</code> where <code>Wrap&lt;T&gt; extends Node&lt;number&gt;</code> and <code>n: Node&lt;number&gt;</code></td><td>Node's arguments do not determine Wrap's: "any instantiation" (09 section 7)</td><td>lowering</td></tr>
+<tr><td>an override whose IR signature differs from the overridden slot's</td><td>a slot has one signature; the seam's exact check catches it first</td><td>lowering, then the backend</td></tr>
+<tr><td>a base whose arguments name a function's type parameter; a generic cell or closure environment with a base</td><td>not a class's base</td><td>the backend</td></tr>
+</tbody>
+</table>
+</section>
+<section id="FK7G7KFNZ6" data-kind="section">
+<h3>8.4 The VM and RMOD</h3>
+<ul>
+<li><strong>Recipe kind 2, <code>Inherited</code></strong>, with no payload, read only in a class template's vtable and interface-dispatch entries (<code>module_format.cpp</code>; the managed decoder likewise).
+The fingerprint atom is <code>I</code> on both sides, pinned by a shared vector (<code>GenericBaseContractTests</code>, <code>generic_base_tests.cpp</code>).
+<code>TEMPLATES</code> keeps schema 2, and a module without generic bases is byte-identical: a slot inherited from a closed base keeps its <code>Closed</code> recipe.</li>
+<li><strong>The loader</strong> (<code>module_image.cpp</code>): D1's admission rules; the base first and complete, with the wait chain and deferral of decision 5; the runtime field table concatenated; vtable slot signatures for stamped classes, checked against implementations and bases; <code>Inherited</code> in vtables and itables; the interface repetition; the refusal of a closed class over a constructed base in the closed dispatch merge.</li>
+<li><strong>The managed verifier</strong>: base legality, recipe placement (an <code>Inherited</code> recipe only in dispatch, only for a slot the base declares, never in a closure body or a relocation), and the slot-signature and interface mirrors where the base is local, the closed base's dispatch table included.</li>
+<li><strong>The WASM build of the portable tests</strong> links with the browser module's 4MB stack: at the default instantiation budgets a growing base chain recursed past Emscripten's 64KB default in the test binary, which the browser module never had.</li>
+</ul>
+</section>
+<section id="E3DF6B080R" data-kind="section">
+<h3>8.5 Changes outside this feature's files</h3>
+<p>New files: <code>Caldril.Backend/Ir/GenericBases.cs</code>, <code>Caldril.Backend/Emission/ModuleEmitter.GenericBases.cs</code>, <code>Lowering/ITypeSeam.GenericBases.cs</code>, <code>Lowering/CheckerTypes.GenericBases.cs</code>, <code>Lowering/Lowerer.GenericBases.cs</code>, <code>vm/tests/portable/generic_base_tests.cpp</code>, <code>vm/tests/native/generic_base_store_tests.cpp</code>, the fixture they share (<code>vm/tests/support/generic_base_fixture.h</code>), and the tests <code>GenericBasesLoweringTests.cs</code>, <code>Backend/GenericBasesTests.cs</code>, <code>Caldril.Rmod.FragmentTests/GenericBaseContractTests.cs</code>.
+Edits to shared files, each one arm or a few lines:</p>
+<ul>
+<li><strong>VM:</strong> <code>module_image.h</code> (the enum member), <code>module_format.cpp</code> (the reader's kind 2), <code>module_image.cpp</code> (the stamper's base, field-table, dispatch and deferral code, the fingerprint atom, two relocation guards, the closed merge's refusal), <code>CMakeLists.txt</code> (the portable test file and its WASM stack), <code>tests/native/module_loader_tests.cpp</code> (the pinned refusal became a base-cycle check; two cross-module tests).</li>
+<li><strong>Assembler:</strong> <code>BodyPatchSite.cs</code> (the recipe), <code>RmodV6Serializer.cs</code>, <code>RmodV6ModuleDecoder.cs</code>, <code>TypeContractFingerprintBuilder.cs</code> (one arm each), <code>ModuleVerifier.cs</code> (base legality, the base-contract mirror, the recipe arm, the relocation guard, the closed dispatch refusal, the canonical substitution).</li>
+<li><strong>Backend:</strong> <code>ModuleEmitter.Generics.cs</code> (the base reference, the inherited-slot arm, the override check, field slots by declaring class), <code>FunctionEmitter.Generics.cs</code> (two declared-type lookups), <code>FunctionEmitter.Unions.cs</code> (one narrowing arm).</li>
+<li><strong>Frontend:</strong> <code>CheckerTypes.cs</code> (<code>GetBaseClass</code>, <code>Represents</code>), <code>CheckerTypes.Generics.cs</code> (the refusal for closed classes only), <code>CheckerTypes.Check.cs</code> (the inherited signature), <code>Lowerer.Classes.cs</code> (<code>ResolveBases</code>, <code>DeclareMembers</code>, <code>Constructor</code>: one arm each), <code>Lowerer.Generics.cs</code> (<code>DeclareTemplateMethod</code>, <code>GenericMemberCall</code>, <code>GenericSuperCall</code>, <code>InstanceOfGeneric</code>, <code>WithGenerics</code>, the <code>Leaf&lt;any&gt;</code> refusal), <code>Lowerer.Unions.cs</code> (<code>Coerce</code>, <code>Narrowed</code>: one arm each).</li>
+<li><strong>Tests:</strong> <code>GenericsLoweringTests.cs</code> (the generic-base refusal row moved to a run test), <code>Backend/GenericsTests.cs</code> (the refusal test pins the missing base arguments).</li>
+<li><strong>Spec:</strong> VM-GEN-010, VM-LAYOUT-004(4), CMP-GENERICS-011, -014(4), -016(2), RMOD-TEMPLATE-004, and their conformance rows.</li>
+</ul>
+</section>
+<section id="GWSGY99695" data-kind="section">
+<h3>8.6 Left</h3>
+<ul>
+<li><strong>A closed class over an instantiation</strong> waits for a record of its own (question 1): a closed dispatch target that names a stamped template's methods, or an <code>Inherited</code>-like closed target.</li>
+<li><strong>Imported generic bases from TypeScript</strong> wait for the backend's type-template imports (section 6); the VM rules are the same, and a loader test stamps one across modules in either order.</li>
+<li><strong>Nullable instances of generic classes</strong> (<code>next: Link&lt;T&gt; | null</code>) are refused as before, generic bases or not.</li>
+</ul>
+</section>
+<section id="60SAGVZ457" data-kind="section">
+<h3>8.7 Evidence</h3>
+<ul>
+<li><code>GenericBasesLoweringTests</code>: 4 run tests against Node (a Leaf over a Node with overrides, super calls and <code>instanceof</code> both ways; a chain over a closed base with constructed and closed instantiations, dispatched slots whose signatures name a function type and a constructed type; inherited fields through 6,000 allocations and their collections, with -0, NaN and small values), 1 structural test, 4 refusal rows, and the formerly refused row.</li>
+<li><code>Backend/GenericBasesTests</code>: an IR program with a forced collection, a structural test, and the verifier's mirror with a codec round trip.</li>
+<li><code>generic_base_tests.cpp</code> (portable, native and WASM): layout and field table at a number and a class, <code>Inherited</code> and overrides, slot signatures, interfaces, refused bases, cycles with rollback, growing chains, deferral in both root orders, the closed-class refusal, and the fingerprint vector.
+<code>module_loader_tests.cpp</code>: an imported generic base in either module order, and item 30 against an imported closed base.
+<code>generic_base_store_tests.cpp</code>: promotion copies an inherited f64 field's handle-shaped bits and follows an inherited object, and relocation likewise; both fail without the field table's inherited entries (gap 2).</li>
+<li>Isolate transfer reads the same field table by offset; it has no test of its own here.</li>
+</ul>
+</section>
+</section>
+<section id="XG9GRRVCZ0" data-kind="section">
+<h2>9. Generics completeness</h2>
+<p>Wave 5 completes the generics the owner scheduled (14, item 33, and "Approved under the standing rule"), across the VM, RMOD, the assembler, the backend and this frontend.
+Branch <code>ts-phase3-w5-generics</code>, on <code>ts-phase3</code> at <code>2aa2aad</code>.
+Date: 2026-11-27.
+Each VM or RMOD change is settled under the standing rule: <code>instanceof</code> against any instantiation, closed classes over instantiations and virtual generic methods.
+The recursion form for shapes is in <a href="20-structural-types-phase-a.html">20</a>, section 11.</p>
+<section id="6QJZ6KXNBK" data-kind="section">
+<h3>9.1 What is lowered now</h3>
+<table>
+<thead>
+<tr><th>TypeScript</th><th>How</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td><code>n.extra</code> after <code>n instanceof Leaf</code>, <code>n: Node&lt;number&gt;</code></td><td>Refused: <code>const typed: Leaf&lt;number&gt; = n</code>, or a guard, names the arguments, and is tested</td><td><code>Profiling/TypedPlaces.cs</code></td></tr>
+<tr><td><code>x instanceof Box</code> where the operand's type does not fix the arguments (<code>x: Shape</code>, <code>x: T</code>, <code>n: Node&lt;number&gt;</code> with <code>Wrap&lt;T&gt; extends Node&lt;number&gt;</code>)</td><td><code>InstanceOfGeneric</code> at the generic class itself; the backend passes the class template's definition to <code>@type_test</code></td><td>VM-LAYOUT-008(4)</td></tr>
+<tr><td><code>class Numbers extends Box&lt;number&gt;</code>, and a closed class below one</td><td>a closed class whose base is the closed constructed type; inherited slots are Inherited targets; the layout follows each inherited field's declaring class</td><td>VM-GEN-010(9)</td></tr>
+<tr><td><code>override pick&lt;U&gt;(a: U, b: U): U</code>, and <code>s.pick&lt;U&gt;(...)</code> on a receiver some class below overrides</td><td>a generic slot (<code>GENERIC_DISPATCH</code>), and <code>CALL_VIRT</code> with flags 1 naming the introducing template at its class's arguments and the call's own</td><td>VM-GEN-011</td></tr>
+</tbody>
+</table>
+</section>
+<section id="H387XWGFN3" data-kind="section">
+<h3>9.2 Decisions</h3>
+<ol>
+<li><strong>The narrowed type is TypeScript's.</strong>
+The arguments of <code>Leaf&lt;any&gt;</code> are never solved.
+An annotation or a guard names them.
+Its members are refused from a closed operand too (<code>u: Shape</code>, <code>u instanceof Tagged</code>), which used to be an internal error.</li>
+<li><strong>"Any instantiation" is the VM's own record, not a marker interface.</strong>
+09 section 7 proposed an interface every instantiation lists.
+With it, every derived template and every closed class over an instantiation would have to list it, and it would enter the contract.
+The VM records which template stamped each class (the alternatives).</li>
+<li><strong>A closed class over an instantiation is a closed class.</strong>
+It is not a template with a phantom parameter, so its identity, contract and uses are those of any closed class.
+Its inherited fields keep their declaring class's slots and access: a type-parameter field is moved by <code>LD_FIELD_WIDE</code>/<code>ST_FIELD_WIDE</code>, from closed code too.</li>
+<li><strong>Virtual generic methods use the load set as a closed world.</strong>
+A dispatched call registers a site at load.
+Once dispatch is complete, the VM stamps every override the site can reach, to a fixed point.
+A type-case in the compiler over the classes it can see was rejected: it would be exact within one program only, and fails for a class whose arguments the receiver's type does not fix (the alternatives).</li>
+<li><strong>Only overridden generic methods take a generic slot.</strong>
+A method with type parameters of its own takes one only when a class below overrides it, and every override takes its slot.
+A call is dispatched only when a class below the receiver's overrides the method.
+So programs without such overrides compile as before, with no <code>GENERIC_DISPATCH</code> section.</li>
+<li><strong>Both finite-closure checks see a slot's overrides.</strong>
+A virtual call reaches every override at the call's own arguments.
+The frontend's <code>CheckExpansion</code> and the backend's <code>GenericExpansion</code> therefore add an edge from each binding's own parameters to the override's below.
+Polymorphic recursion through a slot is refused at its source, through the override alone too.</li>
+</ol>
+</section>
+<section id="HC5NZ4BBXE" data-kind="section">
+<h3>9.3 What is still refused</h3>
+<table>
+<thead>
+<tr><th>Construct</th><th>Why</th><th>Where</th></tr>
+</thead>
+<tbody>
+<tr><td>a method with type parameters of its own overriding one with another number of them, or one without them</td><td>a generic slot has one arity and one signature</td><td>the seam's override check and lowering</td></tr>
+<tr><td>a member of TypeScript's <code>Box&lt;any&gt;</code></td><td>its arguments are unknown</td><td>lowering</td></tr>
+<tr><td>a class template whose closed base is a closed class over an instantiation</td><td>closed bases of templates merge before stamping (D2.5)</td><td>the loader</td></tr>
+<tr><td>a class with generic slots as an exported type</td><td>its contract fingerprint does not cover generic slots yet</td><td>the RMOD verifier (the new compiler exports nothing yet)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="WKHBE2HF3A" data-kind="section">
+<h3>9.4 Changes outside this feature's files</h3>
+<p>New files:</p>
+<ul>
+<li><code>Lowering/CheckerTypes.NarrowedInstances.cs</code>, <code>Lowering/Lowerer.GenericsCompleteness.cs</code>;</li>
+<li><code>Caldril.Backend/Ir/GenericsCompleteness.cs</code>, <code>Emission/ModuleEmitter.GenericsCompleteness.cs</code>, <code>Emission/FunctionEmitter.GenericsCompleteness.cs</code>;</li>
+<li><code>Caldril.Rmod.Assembler/Modules/GenericDispatch.cs</code>, <code>ModuleVerifier.ClosedOverConstructed.cs</code>, <code>ModuleVerifier.GenericDispatch.cs</code>;</li>
+<li><code>vm/tests/portable/generics_completeness_tests.cpp</code>;</li>
+<li>the tests <code>GenericsCompletenessTests.cs</code> and <code>RecursiveShapeContractTests.cs</code>.</li>
+</ul>
+<p>Edits to shared files:</p>
+<ul>
+<li><strong>VM:</strong>
+<ul>
+<li><code>module_image.h</code>: descriptor fields, the dispatch target kind, patch kind 2, <code>GENERIC_DISPATCH</code> records, sites, <code>ShapeRecursion</code>;</li>
+<li><code>module_format.h</code>: section 29 (built as 28; renumbered at merge, since <code>ERROR_CODES</code> took 28);</li>
+<li><code>module_format.cpp</code>: the section reader, patch kind 2, the Inherited target, kind 9;</li>
+<li><code>module_image.cpp</code>:
+<ul>
+<li>definitions marked, the stamped class's template recorded;</li>
+<li>the closed dispatch merge in passes, with the Inherited target and the constructed-base admission;</li>
+<li>the closed-over-constructed layout pass;</li>
+<li>site registration and patching, and the resolution pass;</li>
+<li>kind 9's facts and fingerprint;</li>
+</ul>
+</li>
+<li><code>opcodes/call_ops.h</code>: <code>CALL_VIRT</code> flags 1;</li>
+<li><code>verifier.cpp</code>: flags 1;</li>
+<li><code>intrinsics/box_intrinsics.h</code>: the <code>@type_test</code> arm;</li>
+<li><code>tools/caldril-disassemble/main.cpp</code>, <code>tools/tool_support.cpp</code>: one arm each;</li>
+<li><code>CMakeLists.txt</code>: the test file.</li>
+</ul>
+</li>
+<li><strong>Assembler:</strong>
+<ul>
+<li><code>ModuleRuntimeMetadata.cs</code> (<code>ModuleDispatchTarget.Inherited</code>), <code>ModuleImage.cs</code> (<code>GenericDispatch</code>, the builder);</li>
+<li><code>BodyPatchSite.cs</code>, <code>BytecodeAssembler.cs</code> (<code>EmitCallVirtualGeneric</code>);</li>
+<li><code>RmodV6Serializer.cs</code>, <code>RmodV6ModuleDecoder.cs</code>, <code>RmodV6EnvelopeDecoder.cs</code>, <code>RmodV6IdentityDecoder.cs</code>, <code>RmodV6Catalog.cs</code>, <code>RmodV6ContractSchema.cs</code>;</li>
+<li><code>TypeContractFingerprintBuilder.cs</code>, <code>ModuleTypeIdentity.cs</code>, <code>ModuleTypeIdentityComparer.cs</code>;</li>
+<li><code>BytecodeVerifier.cs</code>, <code>ModuleVerifier.cs</code> (the hooks, the closed-base legality, the evidence authority);</li>
+<li><code>CustomSections.cs</code>.</li>
+</ul>
+</li>
+<li><strong>Old compiler:</strong> <code>TypeResolver.cs</code>, one arm refusing kind 9 as it refuses shapes.</li>
+<li><strong>Backend:</strong>
+<ul>
+<li><code>ModuleEmitter.cs</code>: the closed class arm, <code>FieldSlot</code>, <code>AddGenericDispatch</code>;</li>
+<li><code>ModuleEmitter.Generics.cs</code>: the lifted refusal, the expansion edges;</li>
+<li><code>ModuleEmitter.GenericBases.cs</code>: <code>SlotSignature</code>;</li>
+<li><code>ModuleEmitter.Shapes.cs</code>: the unfolding;</li>
+<li><code>FunctionEmitter.cs</code>: two field arms;</li>
+<li><code>FunctionEmitter.Generics.cs</code>: the callee arm, the patches, the any-instantiation arm;</li>
+<li><code>FunctionEmitter.Unions.cs</code>: one narrowing arm;</li>
+<li><code>Ir/Generics.cs</code>: a comment.</li>
+</ul>
+</li>
+<li><strong>Frontend:</strong>
+<ul>
+<li><code>CheckerTypes.cs</code>: <code>GetTypeOfExpression</code>, <code>Represents</code>;</li>
+<li><code>CheckerTypes.Unions.cs</code>: <code>NarrowsInLowering</code>;</li>
+<li><code>CheckerTypes.Generics.cs</code>: the closed-class refusal removed, <code>CheckGenericOverride</code> at the base's arguments;</li>
+<li><code>CheckerTypes.GenericBases.cs</code>: <code>InheritedSignature</code>;</li>
+<li><code>CheckerTypes.Check.cs</code>: the refusal call removed;</li>
+<li><code>Lowerer.cs</code>: <code>AssignGenericSlots</code>, <code>DispatchTable</code>;</li>
+<li><code>Lowerer.Classes.cs</code>: the refusal removed;</li>
+<li><code>Lowerer.GenericBases.cs</code>: <code>ResolveGenericBase</code> for closed classes, <code>InstanceNarrows</code>;</li>
+<li><code>Lowerer.Generics.cs</code>: <code>DeclareTemplateMethod</code>, <code>GenericMemberCall</code>, <code>InstanceOfGeneric</code>, <code>WithGenerics</code>, <code>CheckExpansion</code>; the refusal texts removed;</li>
+<li><code>Lowerer.Expressions.cs</code>: one arm in <code>Field</code>.</li>
+</ul>
+</li>
+<li><strong>Tests:</strong>
+<ul>
+<li><code>GenericsLoweringTests.cs</code>, <code>GenericBasesLoweringTests.cs</code>: the rows for constructs that now run, removed or replaced by what is still refused;</li>
+<li><code>Backend/GenericsTests.cs</code>: the closed-class refusal now pins the missing base arguments;</li>
+<li><code>generic_base_tests.cpp</code>: the closed-class refusal now pins the layout prefix.</li>
+</ul>
+</li>
+<li><strong>Spec:</strong> VM-LAYOUT-008(4), VM-GEN-010(1) and (9), VM-GEN-011, VM-VER-008(3), RMOD-IDENTITY-003(3) and 006, RMOD-TEMPLATE-005 and 006, the RMOD section table, CMP-GENERICS-014(2) and 016(2), and their conformance rows.</li>
+</ul>
+</section>
+<section id="QNS4ZKYKZ8" data-kind="section">
+<h3>9.5 Evidence</h3>
+<ul>
+<li><code>GenericsCompletenessTests</code>, with the expected output from Node:
+<ul>
+<li>4 run tests: narrowing to the exact instantiation, any instantiation, a closed class over an instantiation, and virtual generic methods;</li>
+<li>2 structural tests, each with a round trip through RMOD bytes and verifier refusals;</li>
+<li>2 polymorphic-recursion refusals.</li>
+</ul>
+</li>
+<li><code>generics_completeness_tests.cpp</code> (portable, native and WASM):
+<ul>
+<li>2 cases for any instantiation;</li>
+<li>3 for closed classes over a constructed base;</li>
+<li>2 for virtual generic calls;</li>
+<li>3 for shape back-references (20 section 11).</li>
+</ul>
+</li>
+<li>Measurements are in the branch's final report.</li>
+</ul>
+</section>
+</section>
+</article>

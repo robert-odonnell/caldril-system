@@ -1,0 +1,10 @@
+// E6: as E5 but the parent object lives in a NON-root store (the parent is itself an async worker).
+// The promoted value lands in the root store; a non-root parent object may reference root.
+using Std;
+class Box { mut n: i32; mut other: Box?; }
+async fn fill(b: Box) -> i32 { let c = new Box(); c.n = 9; b.other = @promote<Box>(c); return 0; }
+async fn outer() -> i32 { let b = new Box(); await fill(b); return b.other!.n; }
+fn main() -> i32 {
+  @print_i32(outer().get());
+  return 0;
+}

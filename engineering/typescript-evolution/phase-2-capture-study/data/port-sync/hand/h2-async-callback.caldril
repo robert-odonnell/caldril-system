@@ -1,0 +1,39 @@
+// H2: a callback run inside an async callee sets the caller's bindings: a string it built,
+// a class instance, an array of class instances and a cyclic structure.
+using Std;
+class Point { mut x: f64; mut y: f64; mut label: string; }
+class Node { mut name: string; mut next: Node?; }
+async fn work(log: fn(string) -> void) -> i32 { log("x"); log("y"); return 0; }
+async fn run() -> i32 {
+  let s = capture<string>("a");
+  let none: Point? = null;
+  let p = capture(none);
+  let pts = capture<array<Point> >(new array<Point>(0));
+  let empty: Node? = null;
+  let ring = capture(empty);
+  let count = capture<f64>(0.0);
+  await work(fn(t: string) -> void {
+    s.set(s.get().concat(t));
+    count.set(count.get() + 1.5);
+    let q = new Point(); q.x = count.get(); q.y = 2.0; q.label = "p".concat(t);
+    let made: Point? = q;
+    p.set(made);
+    pts.set(pts.get().push(q));
+    let a = new Node(); a.name = "a".concat(t);
+    let b = new Node(); b.name = "b".concat(t);
+    a.next = b; b.next = a;
+    let head: Node? = a;
+    ring.set(head);
+  });
+  Console.println(s.get());                                     // axy
+  Console.println(p.get()!.label);                              // py
+  @print_i32(pts.get().length());                               // 2
+  Console.println(pts.get()[0].label.concat(pts.get()[1].label)); // pxpy
+  let r = ring.get()!;
+  Console.println(r.name.concat(r.next!.name));                 // ayby
+  if (r.next!.next! == r) { Console.println("cycle kept"); }
+  if (count.get() == 3.0) { Console.println("count 3"); }
+  @print_i32(Bindings.served());                                // 10 update requests answered
+  return 0;
+}
+fn main() -> i32 { return run().get(); }

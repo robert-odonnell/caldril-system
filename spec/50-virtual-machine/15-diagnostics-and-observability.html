@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Diagnostics and observability</title>
+<article id="VM-DIAGNOSTICS" data-kind="specification">
+<h1>Diagnostics and observability</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Diagnostics and observability</td></tr>
+<tr><th>part</th><td>virtual-machine</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.6</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>VM-INDEX</li></ul></td></tr>
+</table>
+<p>This chapter specifies how a running or resting VM program's state and outcome are made observable from outside the interpreter: live per-instruction tracing, explicit debugger stepping, breakpoint-driven resumption, reading a stopped fiber's frames and slots, reading what those slots' handles point at, static bytecode disassembly, and human-readable trap/stack-trace rendering.
+Its input is a <code>VmHost</code> callback, a <code>VmSession</code>, a <code>VmFunction</code>/<code>ModuleImage</code>, or a <code>VmExecResult</code>; its output is a stream of <code>VmStepInfo</code> snapshots, frame and slot reads, deterministic assembly text, or formatted trap/stack text — never a change to what the program computes.
+A debugger reaches these surfaces through the Host ABI rather than through the runtime's internals, so any embedder can debug a program, and what it can read is bounded and read-only.</p>
+<p>Every surface is read-only with respect to program state: installing a trace callback, stepping instead of running, stopping at a breakpoint, reading a stopped frame's slots, or disassembling a function writes nothing the program can read back.
+That is not the same as leaving the outcome unchanged.
+Observing costs time at every instruction boundary, a stopped program may be held for as long as a person looks at it, and stepping drives the scheduler one instruction at a time; so a program that reads a clock, gives a request a deadline, races host input, or depends on how its runnable fibers interleave can reach a different outcome under observation than it does under a straight run.
+<code>VM-DIAG-003(5)</code> states the conditions under which the two are guaranteed to agree, and <code>VM-DIAG-003(6)</code> what still holds outside them.
+The chapter also covers the four reference CLI tools (<code>caldril-disassemble</code>, <code>caldril-run</code>, <code>caldril-trace</code>, <code>caldril-debug</code>) as the concrete composition of these surfaces over one shared module-load path.</p>
+<section id="3X7BAE9EMJ" data-kind="section">
+<h2>Model</h2>
+<p>The surfaces read from three points in the VM's lifecycle: the live interpreter loop (trace, step, breakpoint), a session stopped between instructions (frames, slots), and a function or trap value already at rest (disasm, formatTrap/captureIsolateTrap).</p>
+<pre><code data-lang="mermaid">flowchart LR
+  subgraph Live["Live execution — vm_interpreter"]
+    B["instruction boundary"] --&gt;|"VmHost.trace set"| T["trace callback\n(VmStepInfo)"]
+    B --&gt;|"VmSession.step()"| S["step() snapshot\n(VmStepInfo)"]
+    B --&gt;|"VmBreakpoints names it"| BP["resume() stop\n(VmStepInfo, atBreakpoint)"]
+    B --&gt; D["decode + dispatch"]
+    D --&gt;|"trap"| R["VmExecResult"]
+  end
+  S --&gt; I["frame() / slot()\nstopped fiber state"]
+  I --&gt; V["valueInfo() / stringBytes()\narrayElement() / objectField()\nwhat a handle points at"]
+  BP --&gt; I
+  R --&gt; FT["formatTrap()\ntext"]
+  R --&gt; CT["captureIsolateTrap()\nIsolateExit.trapStack"]
+  subgraph Static["Static inspection — at rest"]
+    F["VmFunction / ModuleImage"] --&gt; DA["disasm()\ntext"]
+  end</code></pre>
+<p>Trace, step, and breakpoint observations must identify the same decoded instruction boundary, before dispatch.
+For the same boundary, all three must report identical program counter, opcode, and source span.</p>
+</section>
+<section id="GWEBR4PMM6" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="VM-DIAG-001" data-kind="rule">
+<h3>VM-DIAG-001 — traced instruction boundaries</h3>
+<ol>
+<li id="VM-DIAG-001(1)" data-kind="clause">
+<p>When a <code>VmHost</code> supplies a <code>trace</code> callback, the interpreter invokes it exactly once at every instruction boundary, immediately after decoding and before that instruction dispatches.</p>
+</li>
+<li id="VM-DIAG-001(2)" data-kind="clause">
+<p>Each call receives the module index, function id, program counter, the raw opcode value, the fiber the boundary belongs to and its call depth, and a source span whenever the function's debug information covers that program counter.</p>
+</li>
+<li id="VM-DIAG-001(3)" data-kind="clause">
+<p>When no callback is installed, the interpreter does no tracing work at the boundary.
+An installed callback is handed its snapshot by value and is given no fiber, frame, register file, or heap it could write through, so tracing cannot change a value the program computes or a trap it takes by its own action.
+Tracing does cost time at every boundary, so it leaves the outcome unchanged only under the conditions of <code>VM-DIAG-003(5)</code>.</p>
+</li>
+<li id="VM-DIAG-001(4)" data-kind="clause">
+<p>A parked operation contributes one dispatch event.
+Its continuation uses the original PC for diagnostics without emitting a second trace event.
+A parked top frame can report the operation's PC and its separate next instruction PC.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-002" data-kind="rule">
+<h3>VM-DIAG-002 — explicit single-stepping</h3>
+<ol>
+<li id="VM-DIAG-002(1)" data-kind="clause">
+<p>A <code>VmSession</code> executes exactly one instruction boundary at a time via <code>step()</code>, returning a <code>VmStepKind</code> — <code>Stepped</code>, <code>Yielded</code>, <code>Blocked</code>, <code>Finished</code>, <code>Faulted</code>, or <code>Trapped</code> — together with the same per-instruction snapshot a trace callback would receive: module, function, program counter, opcode, optional source span, the fiber the boundary belongs to, and that fiber's call depth.</p>
+</li>
+<li id="VM-DIAG-002(2)" data-kind="clause">
+<p><code>run()</code> executes the same session to completion and returns a <code>VmExecResult</code> carrying the trap outcome, value, and stack.</p>
+</li>
+<li id="VM-DIAG-002(3)" data-kind="clause">
+<p>A drive that reaches no instruction boundary at all — every fiber resting, or a session already ended — reports a snapshot whose call depth is zero rather than a stale position.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-003" data-kind="rule">
+<h3>VM-DIAG-003 — stepping is monotonic and idempotent at rest</h3>
+<ol>
+<li id="VM-DIAG-003(1)" data-kind="clause">
+<p>Within a straight-line instruction stream, program counters reported by successive <code>step()</code> calls are monotonically non-decreasing.</p>
+</li>
+<li id="VM-DIAG-003(2)" data-kind="clause">
+<p>Once a session reaches a terminal outcome — <code>Finished</code> or <code>Faulted</code> — further <code>step()</code> calls repeat that same outcome rather than resuming.</p>
+</li>
+<li id="VM-DIAG-003(3)" data-kind="clause">
+<p>A session parked on a blocking condition (a timer, a console read, an isolate join) reports <code>Blocked</code> on every call, without side effects, until the condition clears.</p>
+</li>
+<li id="VM-DIAG-003(4)" data-kind="clause">
+<p>Interleaving <code>step()</code> calls with a final <code>run()</code> yields the identical trap code, return value, and stack that running straight through would have produced, for a program that meets the conditions of clause 5.</p>
+</li>
+<li id="VM-DIAG-003(5)" data-kind="clause">
+<p>Every equivalence this chapter states between an observed run and an unobserved one — clause 4, <code>VM-DIAG-001(3)</code>, <code>VM-DIAG-010(6)</code>, and <code>VM-MACH-007</code> — is guaranteed only for a program whose outcome is independent of real time and of scheduling order.
+That means, for the whole execution: it reads no clock; it gives no service request a non-zero deadline; its outcome does not depend on when a host service, a peer isolate, a console read, or an external shutdown signal completes on another thread; and its outcome does not depend on how its runnable fibers interleave.</p>
+</li>
+<li id="VM-DIAG-003(6)" data-kind="clause">
+<p>Outside those conditions the observation is still faithful — every boundary reported is one the program reached, and no diagnostic surface writes state the program can read — but the outcome is the observed program's own and need not match the unobserved run.
+One mechanism accounts for the difference.
+Observation costs time at every boundary and a debugger may hold a stopped program indefinitely, so a deadline measured against the host's monotonic clock can expire where it otherwise would not.
+A <code>step()</code> adds no scheduling point: its fiber resumes first until it yields, blocks, finishes, faults or traps, as in a run (<code>VM-MACH-007(4)</code>).</p>
+</li>
+<li id="VM-DIAG-003(7)" data-kind="clause">
+<p>Under the conditions of clause 5, running a machine from a prepared program and running from a fresh load are equivalent for the same modules, entry, drive settings, grants and host responses.
+They produce identical values, output, traps and charged units (<code>CONTRACT-HOST-011(5)</code>).</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-004" data-kind="rule">
+<h3>VM-DIAG-004 — disassembly line and header shape</h3>
+<ol>
+<li id="VM-DIAG-004(1)" data-kind="clause">
+<p>Disassembling a function emits a header line naming the function (or <code>&lt;anon&gt;</code>), its namespace path when a module is supplied, register count, local count, and code size, followed by one line per instruction: a 4-hex-digit program-counter offset, the mnemonic, and its operands.</p>
+</li>
+<li id="VM-DIAG-004(2)" data-kind="clause">
+<p>Each operand kind renders in a fixed textual form: <code>rN</code> register, <code>lN</code> local, <code>fN</code> function reference, <code>iN</code> import reference, <code>type N</code> type id, <code>t#N</code> token index (plus <code> type=&lt;id&gt;</code> when a module is supplied for <code>PROVIDERS</code>), <code>void</code> for a window call without a result register, <code>imethod N</code> interface method slot, <code>vmethod N</code> virtual method slot, and a signed relative branch offset with its resolved absolute target, e.g. <code>+3 (-&gt; 0x0007)</code>.
+A <code>THROW</code> line ends with <code>;</code> and the name of the code it raises: the trap code's name, or a program-defined code's display name (<code>VM-TRAP-014(3)</code>) when a module is supplied.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-005" data-kind="rule">
+<h3>VM-DIAG-005 — source comments and inline decode errors</h3>
+<ol>
+<li id="VM-DIAG-005(1)" data-kind="clause">
+<p>When a <code>SourceManager</code> is supplied, disassembly prepends a <code>; file:line:col</code> comment before any instruction whose program counter falls within a covering debug span; instructions without a covering span carry no such comment.</p>
+</li>
+<li id="VM-DIAG-005(2)" data-kind="clause">
+<p>A truncated instruction or an unrecognized opcode byte is reported as an inline <code>**** DISASM ERROR:</code> line naming the failure and the offending program-counter offset, and disassembly stops at that point — it never raises an exception or produces no output at all.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-006" data-kind="rule">
+<h3>VM-DIAG-006 — module summary vs function detail</h3>
+<ol>
+<li id="VM-DIAG-006(1)" data-kind="clause">
+<p>Disassembling a bare module image, without naming a function, yields only a one-line summary reporting its token count.</p>
+</li>
+<li id="VM-DIAG-006(2)" data-kind="clause">
+<p>Instruction-level detail is only available by disassembling one function at a time; the module-level form never enumerates instructions.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-007" data-kind="rule">
+<h3>VM-DIAG-007 — trap text names the code, then an inner-to-outer stack</h3>
+<ol>
+<li id="VM-DIAG-007(1)" data-kind="clause">
+<p><code>formatTrap()</code> renders a trapped result as <code>trap &lt;TrapCode name&gt;: &lt;message&gt;</code> — for a program-defined code, its display name (<code>VM-TRAP-014(3)</code>) — followed by a <code>stack:</code> header and one line per call frame, ordered innermost (faulting) first: the function name (or <code>&lt;anon&gt;</code>), its program-counter offset, and its best-available source location — <code>file:line:col</code> when a <code>SourceManager</code> resolves it, else <code>source#&lt;id&gt;:&lt;start&gt;..&lt;end&gt;</code>, else <code> &lt;unknown&gt;</code>.</p>
+</li>
+<li id="VM-DIAG-007(2)" data-kind="clause">
+<p>Every trap raised while executing bytecode — from the interpreter's per-instruction dispatch, unhandled-trap unwinding, or fiber-scheduling waits — carries the same internal <code>vm.trap: ... at pc=0x...</code> shape ahead of this formatting, giving diagnostic consumers a stable way to detect a trapped outcome by text alone.</p>
+</li>
+<li id="VM-DIAG-007(3)" data-kind="clause">
+<p>A small number of defensive internal-invariant guards (an invalid <code>VmSession</code>, an inconsistent scheduler run-queue entry) build a trap message without the <code>at pc=</code> suffix; these guard against corrupted VM state rather than being outcomes of normal program execution.</p>
+</li>
+<li id="VM-DIAG-007(4)" data-kind="clause">
+<p>The structured host report (<code>CONTRACT-HOST-004(7)</code>) starts at the trap and follows callers from innermost to outermost.
+On a joined fault it continues through each join that delivered the fault and through the joiner's callers.
+The VM saves that chain before unwinding or freeing frames, so a catch that rethrows retains the original join.
+A hard trap that ends the isolate before delivery follows the first still-parked joiner in registration order at each boundary, or, for a fiber that has not yet stopped since it was started, the caller still waiting on that handoff (<code>VM-FIBER-006(6)</code>), whose frame describes the start instruction as a join frame does its join.
+A join frame describes its join instruction and the continuation PC after it, with source spans independently resolved for both.
+Spans use their module's stored document names and half-open UTF-8 byte offsets.
+Code without a source mapping carries no span.
+The VM retains at most 64 frames for a causal chain across fibers.
+Capturing and serializing this information is host work with no guest allocation or C0 charge.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-008" data-kind="rule">
+<h3>VM-DIAG-008 — an isolate's trap is reported as data</h3>
+<ol>
+<li id="VM-DIAG-008(1)" data-kind="clause">
+<p>The exit a supervisor reads (<code>IsolateExit</code>) has the trap code, the name and the message, and no stack.
+The message a join gives is one line that names the isolate.</p>
+</li>
+<li id="VM-DIAG-008(2)" data-kind="clause">
+<p>A trapped isolate's frames reach the host as a trap record (<code>CONTRACT-HOST-015(3)</code>), in which each frame has its module, function, program counter and source file.
+A frame without a source mapping has a null source.</p>
+</li>
+<li id="VM-DIAG-008(3)" data-kind="clause">
+<p>The record of a trap and the trap details of the same exit come from one serializer, so they agree in every field they share.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-009" data-kind="rule">
+<h3>VM-DIAG-009 — caldril-disassemble, caldril-run, trace, and caldril-debug share loading only where they need to, and differ in observability</h3>
+<ol>
+<li id="VM-DIAG-009(1)" data-kind="clause">
+<p><code>caldril-run</code>, <code>caldril-trace</code>, and <code>caldril-debug</code> load the module graph, register the host services, and bind root authority under the same command-line loading and authority rules, and differ only in diagnostic surface.
+Each <code>--module &lt;file&gt;</code> loads that file, whatever it is called, after the entry and before any search.
+A module still unresolved is looked for in <code>std</code> beside the real executable, following links, and then beside its referrer.
+One or more <code>--module-path &lt;directory&gt;</code> options replace <code>std</code> in that search, in command-line order.
+A module name cannot specify a path, and the working directory is not searched.
+A missing module or a digest mismatch (<code>VM-LOAD-012</code>) fails the load and names the directories searched.
+Every module is labelled with its path (<code>CONTRACT-HOST-004(8)</code>).</p>
+</li>
+<li id="VM-DIAG-009(2)" data-kind="clause">
+<p>By default <code>caldril-run</code> executes silently — nothing is printed on success, and a trap prints the exit report to stderr before a non-zero exit.</p>
+</li>
+<li id="VM-DIAG-009(3)" data-kind="clause">
+<p><code>caldril-trace</code> performs the same execution but additionally installs a trace callback that writes one <code>&lt;module&gt;!&lt;function&gt; pc=0x&lt;hex&gt; &lt;OPNAME&gt;[ source#&lt;id&gt;:&lt;start&gt;..&lt;end&gt;]</code> line per instruction to stderr, and prints <code>exit &lt;value&gt;</code> on success.</p>
+</li>
+<li id="VM-DIAG-009(4)" data-kind="clause">
+<p><code>caldril-debug</code> drives execution under debugger control through a front end — its own prompt, or the Debug Adapter Protocol over standard input and output (<code>--dap</code>) — resolving each stop to <code>file:line:column</code> by reading the documents the program's debug spans name, and naming a frame's locals by reading each module's <code>.rdbg</code> sidecar.</p>
+</li>
+<li id="VM-DIAG-009(5)" data-kind="clause">
+<p><code>caldril-disassemble</code> takes a separate, simpler path: it reads the raw module file and parses it directly, without resolving a module graph or an entry function at all, and never executes — it prints the RMOD header, section directory, and full disassembly of every function in the module.</p>
+</li>
+<li id="VM-DIAG-009(6)" data-kind="clause"><code>caldril-run --result-out &lt;file&gt;</code> writes one UTF-8 JSON object when the run ends, and changes neither the run's streams nor its exit code.
+<code>status</code> is <code>returned</code>, <code>trapped</code>, <code>shutdown</code>, <code>exhausted</code> (stopped by <code>--max-instructions</code>) or <code>refused</code>, and <code>exitCode</code> is the exit code of the process.
+Where they are known it has the returned <code>value</code>, the <code>trap</code> (<code>CONTRACT-HOST-004(7)</code>), the <code>load</code> refusal (<code>CONTRACT-HOST-004(2)</code>) and <code>resources</code>.
+<code>instructions</code> is the charged units of a counted run, and zero for a run that was not counted.
+The tool writes the file with its own authority, and the program is granted nothing.</li>
+<li id="VM-DIAG-009(7)" data-kind="clause"><code>caldril-run --traps-out &lt;file&gt;</code> writes the trap stream (<code>CONTRACT-HOST-015</code>) to a file, one record to a line, each line flushed as it is written.
+It changes neither the run's streams nor its exit code, and a file that cannot be opened is refused before the run.</li>
+<li id="VM-DIAG-009(8)" data-kind="clause">When a run's trap names a joined isolate, <code>caldril-run</code> prints after the trap text one block for each record along the chain, <code>caused by isolate &lt;n&gt;:</code> with the record's name, message and frames.
+It writes this text from the records, of which it holds the latest 1,024.
+Records outside the chain are not printed.</li>
+</ol>
+</section>
+<section id="VM-DIAG-010" data-kind="rule">
+<h3>VM-DIAG-010 — breakpoints stop a resumed run before the instruction they name</h3>
+<ol>
+<li id="VM-DIAG-010(1)" data-kind="clause">
+<p>A session carries a set of breakpoints, each naming one instruction boundary as a module index, a function index, and a program counter.</p>
+</li>
+<li id="VM-DIAG-010(2)" data-kind="clause">
+<p><code>resume()</code> runs at interpreter speed and stops when a breakpoint names the boundary it has just decoded, reporting <code>Stepped</code> with <code>atBreakpoint</code> set and the same snapshot a <code>step()</code> to that boundary would have reported.</p>
+</li>
+<li id="VM-DIAG-010(3)" data-kind="clause">
+<p>The named instruction has not dispatched: the program counter is rewound to its boundary, so the next <code>step()</code> or <code>resume()</code> runs it.</p>
+</li>
+<li id="VM-DIAG-010(4)" data-kind="clause">
+<p>A fiber stopped this way carries one instruction of immunity, so resuming makes progress instead of stopping on the same boundary again, while a loop that arrives back at that boundary stops on every arrival.</p>
+</li>
+<li id="VM-DIAG-010(5)" data-kind="clause">
+<p>A single <code>step()</code> never consults the set: it always advances one instruction.</p>
+</li>
+<li id="VM-DIAG-010(6)" data-kind="clause">
+<p>With no breakpoints set, <code>resume()</code> drives the session to its outcome; unlike <code>run()</code>, a resting session reports <code>Blocked</code> rather than waiting inside the scheduler, leaving the wait to the debugger.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-011" data-kind="rule">
+<h3>VM-DIAG-011 — a stopped session reports frames and slots, and nothing else</h3>
+<ol>
+<li id="VM-DIAG-011(1)" data-kind="clause">
+<p>While a session is stopped, it answers for the fiber that last reported a boundary: its call depth, each frame innermost-first, and the registers and scalar locals those frames hold.</p>
+</li>
+<li id="VM-DIAG-011(2)" data-kind="clause">
+<p>A frame reports its module, its function, the position it stands at — the stopped instruction for the executing frame, and the call it is suspended at for the frames beneath it — the program counter it resumes at, its function's name, and its covering source span.</p>
+</li>
+<li id="VM-DIAG-011(3)" data-kind="clause">
+<p>A slot reports the raw cell and the module's declared value kind for it, with no kind reported for a function whose module carries no slot typing.</p>
+</li>
+<li id="VM-DIAG-011(4)" data-kind="clause">
+<p>A slot carries no name: the module addresses a local by its index, and the name the source gave it lives in the compiler's <code>.rdbg</code> sidecar beside the module (<code>CMP-DRIVER-005</code>), which a debugger reads for itself, so a shipped module, and the contract it loads under, carries nothing execution does not need.
+A debugger shows a variable by its source name only where its record says it holds a value.</p>
+</li>
+<li id="VM-DIAG-011(5)" data-kind="clause">
+<p>A slot also reports the type it was declared with, read back through the module's own type table, and reports none for a stamped generic body, which has no such record.</p>
+</li>
+<li id="VM-DIAG-011(6)" data-kind="clause">
+<p>Every read answers with nothing rather than a guess when the session has never stopped, the fiber is gone, or an index names no frame or slot.</p>
+</li>
+<li id="VM-DIAG-011(7)" data-kind="clause">
+<p>No read changes execution.</p>
+</li>
+<li id="VM-DIAG-011(8)" data-kind="clause">
+<p>For a TypeScript program the call stack goes on from an async function to the function that awaits it, and leaves out adapters.
+Functions have the names the source gives them.
+A frame of an awaiting function stands on its <code>await</code>, and its variables can be read.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-012" data-kind="rule">
+<h3>VM-DIAG-012 — Debugger front-end requirements</h3>
+<ol>
+<li id="VM-DIAG-012(1)" data-kind="clause">
+<p>The prompt and Debug Adapter Protocol front ends must use equivalent line mapping, breakpoint resolution, and stepping semantics for one debugged session.
+Setting a line breakpoint, stepping over a call, and reading a named local must have the same meaning in either front end.</p>
+</li>
+<li id="VM-DIAG-012(2)" data-kind="clause">
+<p>A line breakpoint is resolved against the statement boundaries the program's debug spans name, grouped by document; a client may name a document by a trailing run of whole path components of it.
+A request that names no document at all does not resolve: a line number alone would have to be answered from whichever document happened to be enumerated first, which is not a property of the program.
+Within the named document, the request resolves to the lowest-numbered line carrying a statement boundary at or after the requested line, and to the lowest program counter on that line.
+A line that carries no code of its own therefore moves forward to the next line that does, and the front end reports the resolved line rather than the requested one.
+The request fails to resolve only when the named document carries no statement boundary at or after the requested line at all; that request must be reported as unresolved, carrying the line the client asked for, rather than dropped in silence or attached to an earlier line.</p>
+</li>
+<li id="VM-DIAG-012(3)" data-kind="clause">
+<p>When the adapter uses the standard streams also used by the program's console service, it must reserve both streams for the protocol.
+Program output must be buffered from its producing isolate thread and delivered as protocol output between drives; it must not interleave with protocol frames.
+Program input must be closed so console reads report end of input.</p>
+</li>
+<li id="VM-DIAG-012(4)" data-kind="clause">
+<p>When the protocol uses a separate channel, the standard streams remain available to the program.
+The prompt adds no console routing: input supplied while the program waits for a console read goes to the program.</p>
+</li>
+<li id="VM-DIAG-012(5)" data-kind="clause">
+<p>A frame is a run of header lines, then an empty line, then the body.
+Each header line ends with CRLF, and the empty line that closes the header is a further CRLF, so the last header line and the first byte of the body are separated by exactly CRLF CRLF — four bytes, <code>0D 0A 0D 0A</code>.
+The body is the message's JSON text.
+A <code>Content-Length</code> header gives that body's length in bytes, counting the body alone: no part of any header line, and no part of the CRLF CRLF that ends the header.
+A frame carries no terminator after its body; the next frame's first header byte follows it directly.
+A writer must emit CRLF for every one of those terminators.
+A reader must accept a header line terminated by CRLF or by a bare LF, must ignore a header name it does not recognize, and must then consume exactly the stated number of body bytes.</p>
+<p>Protocol transport must preserve those bytes without text or line-ending translation.
+When the adapter serves the protocol on this process's standard streams, it must put both streams into binary mode before the first frame moves.
+A text-mode stream defeats this clause in both directions: on the way out it rewrites each LF as CRLF, turning every terminator into CR CRLF, which no client scanning for CRLF CRLF will find; on the way in it folds CRLF back into LF, leaving a body shorter than the count its sender wrote.
+A frame carried on a channel of its own (clause 4) is already a byte channel and needs no mode change.</p>
+</li>
+<li id="VM-DIAG-012(6)" data-kind="clause">
+<p>A drive is synchronous.
+The adapter must answer the initiating request before driving and report the resulting stop as an event afterward.
+It serves no other request during a drive.
+A pause request reports the existing stopped position rather than interrupting active execution.</p>
+</li>
+<li id="VM-DIAG-012(7)" data-kind="clause">
+<p>The adapter must support program startup, document breakpoints, threads, frames, scopes, variables, name evaluation, source-document reading, disassembly, and the four stepping operations.
+It must not advertise an unsupported capability.</p>
+</li>
+<li id="VM-DIAG-012(8)" data-kind="clause">
+<p>Variable inspection must allow recursive expansion of array elements and object and record fields.</p>
+</li>
+<li id="VM-DIAG-012(9)" data-kind="clause">
+<p>A collapsed aggregate must show an initial subset of its parts on one line; a string preview must show its opening bytes.
+A shortened preview must indicate how much content was omitted.</p>
+</li>
+<li id="VM-DIAG-012(10)" data-kind="clause">
+<p>Variable references are valid only until execution next advances.
+The adapter must invalidate them at each stop and explicitly reject stale references.</p>
+</li>
+<li id="VM-DIAG-012(11)" data-kind="clause">
+<p>Name evaluation must resolve a local name followed by field-name or element-index steps.
+A source name in range is resolved first, then a module variable of the frame's file, then a slot or register number.
+An unresolved step must report absence rather than return the last successfully resolved parent value.</p>
+</li>
+<li id="VM-DIAG-012(12)" data-kind="clause">
+<p>Copying an inspected value must return its full content rather than the truncated preview.</p>
+</li>
+<li id="VM-DIAG-012(13)" data-kind="clause">
+<p>A step stays with the function it began in: a step over an <code>await</code> stops at that function's next source line once the <code>await</code> has ended, and at the function that awaits it if it returns or throws first.
+A step into a library function stops in the program's callback that it runs, or else goes on in the caller.
+A step does not stop on code the compiler added, such as what makes a generator or finds where it goes on.
+A breakpoint reached on the way stops it.
+<code>rill_debug_resume_to</code> resumes until a given fiber is about to run an instruction with at most a given number of frames.
+If that fiber ends first, the fiber that waits for it stops, or with none waiting, whichever runs next.</p>
+</li>
+<li id="VM-DIAG-012(14)" data-kind="clause">When the protocol uses a separate channel and the standard streams are a terminal, <code>caldril-debug</code> waits for Enter after the session ends, before it exits.
+An editor closes a terminal whose process has ended, and the program's output would be lost with it.</li>
+</ol>
+<p><strong>Why.</strong>
+A drive runs the VM to a stop under a single owner, so the stopped state the adapter then reports is the one the request produced.
+A pause arriving mid-drive would have no stable state to act on.</p>
+</section>
+<section id="VM-DIAG-013" data-kind="rule">
+<h3>VM-DIAG-013 — Read-only inspection through handles</h3>
+<ol>
+<li id="VM-DIAG-013(1)" data-kind="clause">
+<p>A stopped session must support read-only inspection of the value named by a reference handle.</p>
+</li>
+<li id="VM-DIAG-013(2)" data-kind="clause">
+<p>Inspection must report whether the value is a string, array, or object, its type, and its byte length, element count, or readable-field count as applicable.
+A collected value must be reported as not alive, without exposing its former contents.
+A debugger shows 4 as null, and 0 as <code>undefined</code> in a TypeScript program and as <code>null</code> in any other.</p>
+</li>
+<li id="VM-DIAG-013(3)" data-kind="clause">
+<p>String reads copy bytes beginning at a supplied offset without adding UTF-8 validation.
+Array reads select an element by index and report its element type.</p>
+</li>
+<li id="VM-DIAG-013(4)" data-kind="clause">
+<p>Object fields are read in declared field order.
+<code>rill_debug_module_state</code> reports the handle of a module's state object in the stopped isolate, or the null handle when it has none or has not published it.</p>
+</li>
+<li id="VM-DIAG-013(5)" data-kind="clause">
+<p>Each component must be returned as a value with its declared type.
+A nested reference is another opaque handle, never a heap address.
+A 64-bit component must be returned as a complete cell.</p>
+</li>
+<li id="VM-DIAG-013(6)" data-kind="clause">
+<p>Field names come from module metadata where available, including stamped generic class fields.
+Other names come from the <code>.rdbg</code> sidecar keyed by the runtime type name.</p>
+</li>
+<li id="VM-DIAG-013(7)" data-kind="clause">
+<p>Inspection must not write state or invoke program functions.
+An out-of-range component index must report absence.</p>
+</li>
+<li id="VM-DIAG-013(8)" data-kind="clause">
+<p>A TypeScript value is shown under its declared type and as the source writes it: the value a union holds, <code>undefined</code> and <code>null</code> apart, a bigint with its <code>n</code>, elements by index, members by name without absent optional ones, Map and Set entries in insertion order, a typed array by its elements, a buffer or a <code>DataView</code> by its bytes, a promise as pending, its value or its rejection, and a class instance with its class name.
+A promise's state comes from the VM's record of its task: a view whose value is not made yet is shown as fulfilled without one, a state that cannot be read is never shown as pending, and reading it runs nothing and marks no error as handled.
+Its member names come only from the sidecar; without one its members are shown by number.</p>
+</li>
+</ol>
+</section>
+<section id="VM-DIAG-014" data-kind="rule">
+<h3>VM-DIAG-014 — Counted execution in caldril-run</h3>
+<ol>
+<li id="VM-DIAG-014(1)" data-kind="clause">
+<p><code>caldril-run &lt;module&gt; --max-instructions N</code> accepts an unsigned decimal integer from 0 to 18446744073709551615.
+A missing or invalid value is a usage error (status 2).
+Any of <code>--max-instructions</code>, <code>--report-instructions</code> or <code>--report-resources</code> selects the host-driven execution of HOST-WASM-STEP.
+With all three absent the native run profile applies.</p>
+</li>
+<li id="VM-DIAG-014(2)" data-kind="clause">
+<p>The count is the stepped drive's total in units (HOST-STEP-002), from the first drive through exit, across all fibers, module initializers and deferred isolates.
+Each dispatch costs one unit plus the work its operations perform.
+A continuation adds its work to the resuming drive.
+For the same module graph, inputs and path through the program, native and WASM report the same integer.
+VM-DIAG-003(5) describes the conditions for comparing executions.</p>
+</li>
+<li id="VM-DIAG-014(3)" data-kind="clause">
+<p>With <code>--max-instructions</code>, the tool requires Host ABI major 5 and reserves N units for the root and deferred isolates before beginning its stepped drive.
+Once the count reaches or passes N, the drive settles owed work.
+At the first boundary at which execution would otherwise dispatch another instruction, it exits with status <strong>3</strong> and writes <code>instruction budget N exhausted at C</code> as one stderr line, with C the count reached.
+An ordinary exit or trap reached on the crossing instruction or an owed continuation keeps its status, and its count includes any overdraft.
+<code>--report-instructions</code> appends <code>instructions: C</code> to stderr after a completed execution, including a trap.
+On a budget stop the exhaustion diagnostic supplies the count.
+A load or usage error precedes execution.
+The program's own return value can also be 3, so callers identify exhaustion by both the status and the diagnostic.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+The crossing instruction may finish the program, produce a trap, or leave work already owed.
+Settling it preserves the actual terminal outcome and accounts for work already performed, while the host still refuses the next dispatch.
+Declaring exhaustion the moment the count crosses the limit would misreport a program that finished on its last instruction.</p>
+</section>
+</section>
+<section id="5J1V1ZW7S6" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="9P04445Y7Q" data-kind="table-row"><td>VM-DIAG-001(1)</td><td><code>runtime_smoke</code></td><td>executable</td></tr>
+<tr id="QEXF1MZENV" data-kind="table-row"><td>VM-DIAG-001(2)</td><td><code>vm_debug_tests::nested trace snapshots identify the exact module function fiber depth and covered span</code></td><td>structural</td></tr>
+<tr id="46P06MYPSQ" data-kind="table-row"><td>VM-DIAG-001(3)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="D05NWHQTX5" data-kind="table-row"><td>VM-DIAG-001(4)</td><td><code>machine_drive_tests::a parked request is charged at its first dispatch and its response in the poll that completes it</code></td><td>structural</td></tr>
+<tr id="W4RQCC5XWZ" data-kind="table-row"><td>VM-DIAG-002(1)</td><td><code>vm_debug_tests::VmSession stepping reports monotonic bytecode positions and spans</code></td><td>structural</td></tr>
+<tr id="9C8Q7XF1Y2" data-kind="table-row"><td>VM-DIAG-002(2)</td><td><code>vm_debug_tests::inspection is read only and ended sessions report no stale instruction depth</code></td><td>structural</td></tr>
+<tr id="C6EHCGZ2X3" data-kind="table-row"><td>VM-DIAG-002(3)</td><td><code>vm_debug_tests::inspection is read only and ended sessions report no stale instruction depth</code></td><td>structural</td></tr>
+<tr id="TDN8D1RAZ0" data-kind="table-row"><td>VM-DIAG-003(1)</td><td><code>vm_debug_tests::VmSession stepping reports monotonic bytecode positions and spans</code></td><td>structural</td></tr>
+<tr id="TDGAFQ29GF" data-kind="table-row"><td>VM-DIAG-003(2)</td><td><code>vm_debug_tests::A resume reports a fault without a breakpoint stop</code>, <code>vm_debug_tests::VmSession retains a terminal trap across step and run</code>, <code>vm_debug_tests::VmSession stepping retains timer state and terminal results</code></td><td>structural</td></tr>
+<tr id="4BPDHABSVF" data-kind="table-row"><td>VM-DIAG-003(3)</td><td><code>vm_debug_tests::VmSession run resumes a timer registered by step</code>, <code>vm_debug_tests::VmSession stepping and run resume a parked service request</code>, <code>vm_debug_tests::VmSession stepping resumes a fiber parked on a timer</code>, <code>vm_debug_tests::VmSession stepping retains timer state and terminal results</code></td><td>structural</td></tr>
+<tr id="DK37PNYA88" data-kind="table-row"><td>VM-DIAG-003(4)</td><td><code>vm_debug_tests::VmSession retains a terminal trap across step and run</code>, <code>vm_debug_tests::VmSession run resumes a timer registered by step</code>, <code>vm_debug_tests::VmSession stepping and run resume a parked service request</code></td><td>structural</td></tr>
+<tr id="QQNZ4G8HWV" data-kind="table-row"><td>VM-DIAG-003(5)</td><td><code>vm_debug_tests::trace and stepping report the same immutable instruction boundaries</code></td><td>structural</td></tr>
+<tr id="JS3YCYPB5H" data-kind="table-row"><td>VM-DIAG-003(6)</td><td><code>ready_queue_tests::stepping resumes the same fiber until it gives way, and reading it writes nothing</code></td><td>structural</td></tr>
+<tr id="4NXPQRA5R1" data-kind="table-row"><td>VM-DIAG-003(7)</td><td><code>PreparedProgramTests.ASecondMachineUsesThePreparedProgramAndChecksItsOwnGrants</code></td><td>structural</td></tr>
+<tr id="S23EVF4DRK" data-kind="table-row"><td>VM-DIAG-004(1)</td><td><code>vm_disasm_tests::vm_disasm constant return</code></td><td>structural</td></tr>
+<tr id="39Y2DGTMMA" data-kind="table-row"><td>VM-DIAG-004(2)</td><td><code>vm_disasm_tests::vm_disasm call_iface</code>, <code>vm_disasm_tests::vm_disasm call_virt</code>, <code>vm_disasm_tests::vm_disasm const_token</code>, <code>vm_disasm_tests::vm_disasm constant return</code>, <code>vm_disasm_tests::vm_disasm make_iface</code>, <code>vm_disasm_tests::vm_disasm mov call intrinsic</code>, <code>vm_disasm_tests::vm_disasm typeid ops</code></td><td>structural</td></tr>
+<tr id="JG2J2PFEDW" data-kind="table-row"><td>VM-DIAG-005(1)</td><td><code>vm_disasm_tests::disassembly adds source comments only for instructions inside the debug span</code></td><td>structural</td></tr>
+<tr id="GAJH2EBVN3" data-kind="table-row"><td>VM-DIAG-005(2)</td><td><code>vm_disasm_tests::vm_disasm truncated</code></td><td>structural</td></tr>
+<tr id="SVA0HM907Q" data-kind="table-row"><td>VM-DIAG-006(1)</td><td><code>vm_disasm_tests::module disassembly is only a token summary even when functions are present</code></td><td>structural</td></tr>
+<tr id="4C34THWXQV" data-kind="table-row"><td>VM-DIAG-006(2)</td><td><code>vm_disasm_tests::module disassembly is only a token summary even when functions are present</code></td><td>structural</td></tr>
+<tr id="H97S742Q39" data-kind="table-row"><td>VM-DIAG-007(1)</td><td><code>vm_debug_tests::Trap results retain source spans and inner-to-outer stack order</code></td><td>structural</td></tr>
+<tr id="CFNQG7Y791" data-kind="table-row"><td>VM-DIAG-007(2)</td><td><code>vm_exec_tests::invalid intrinsic windows and register operands report named runtime traps</code></td><td>structural</td></tr>
+<tr id="BW0BZED91F" data-kind="table-row"><td>VM-DIAG-007(3)</td><td><code>scheduler_tests::invalid scheduler queue entries terminate once without dispatch</code></td><td>structural</td></tr>
+<tr id="M642E4KPRH" data-kind="table-row"><td>VM-DIAG-007(4)</td><td><code>fiber_start_tests::a hard trap before the first stop reports the calls that led to it</code>, <code>trap_raise_tests::a trap report lists at most 64 frames and 16 notes, and fixes the names it prints</code></td><td>structural</td></tr>
+<tr id="GGG10068MJ" data-kind="table-row"><td>VM-DIAG-008(1)</td><td><code>vm_debug_tests::isolate trap records and details agree on frame order and unknown locations</code></td><td>structural</td></tr>
+<tr id="AZ32MHDZMC" data-kind="table-row"><td>VM-DIAG-008(2)</td><td><code>vm_debug_tests::isolate trap records and details agree on frame order and unknown locations</code></td><td>structural</td></tr>
+<tr id="KJATFXG5FD" data-kind="table-row"><td>VM-DIAG-008(3)</td><td><code>vm_debug_tests::isolate trap records and details agree on frame order and unknown locations</code>, <code>vm_debug_tests::isolate trap records escape function names and omit frames that exceed the bound</code></td><td>structural</td></tr>
+<tr id="8588V0RQT8" data-kind="table-row"><td>VM-DIAG-009(1)</td><td><code>DebugToolDebuggerTests.EveryHostUsesTheSameModuleGraphAndExplicitRootAuthority</code></td><td>structural</td></tr>
+<tr id="6TPCK2WKM0" data-kind="table-row"><td>VM-DIAG-009(2)</td><td><code>ToolOutputTests.TheThreeToolsReportOneProgramOfControlFlowAndDirectCalls</code></td><td>executable</td></tr>
+<tr id="JMM5PAF979" data-kind="table-row"><td>VM-DIAG-009(3)</td><td><code>ToolOutputTests.TheThreeToolsReportOneProgramOfControlFlowAndDirectCalls</code></td><td>executable</td></tr>
+<tr id="607KQYMYGF" data-kind="table-row"><td>VM-DIAG-009(4)</td><td><code>source_lines_tests::A byte offset resolves to the line and column an editor shows</code></td><td>structural</td></tr>
+<tr id="6J6N7X4R8D" data-kind="table-row"><td>VM-DIAG-009(5)</td><td><code>ToolOutputTests.TheThreeToolsReportOneProgramOfControlFlowAndDirectCalls</code></td><td>executable</td></tr>
+<tr id="QXMPQHB25J" data-kind="table-row"><td>VM-DIAG-009(6)</td><td><code>CliResultTests.ResultFileRetainsTheExitStatusStreamsAndAccounting</code></td><td>structural</td></tr>
+<tr id="DACW06P8X2" data-kind="table-row"><td>VM-DIAG-009(7)</td><td><code>CliResultTests.TrapsFileFlushesBeforeTheParentExits</code>, <code>CliResultTests.TrapsFileKeepsStreamsAndRendersTheJoinedChain</code></td><td>structural</td></tr>
+<tr id="E77VDRBMPX" data-kind="table-row"><td>VM-DIAG-009(8)</td><td><code>CliResultTests.TrapsFileKeepsStreamsAndRendersTheJoinedChain</code></td><td>structural</td></tr>
+<tr id="JB6MD4BE15" data-kind="table-row"><td>VM-DIAG-010(1)</td><td><code>vm_debug_tests::Removing a breakpoint lets a resume run past it</code></td><td>structural</td></tr>
+<tr id="XE1TGCSSF9" data-kind="table-row"><td>VM-DIAG-010(2)</td><td><code>DebugToolDebuggerTests.ThePromptBreaksByLineAndNamesTheStoppedFramesLocals</code>, <code>DebugToolDebuggerTests.ThePromptSteppingByInstructionReportsOpcodesAndDisassembles</code>, <code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code></td><td>structural</td></tr>
+<tr id="SXJWGC295J" data-kind="table-row"><td>VM-DIAG-010(3)</td><td><code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code>, <code>vm_debug_tests::A step past a breakpoint dispatches the instruction it names</code></td><td>structural</td></tr>
+<tr id="641ZJM3GAX" data-kind="table-row"><td>VM-DIAG-010(4)</td><td><code>vm_debug_tests::A breakpoint inside a loop stops on every arrival</code>, <code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code></td><td>structural</td></tr>
+<tr id="6W5CRJ0HYK" data-kind="table-row"><td>VM-DIAG-010(5)</td><td><code>vm_debug_tests::A step past a breakpoint dispatches the instruction it names</code></td><td>structural</td></tr>
+<tr id="G8GMAFZB0H" data-kind="table-row"><td>VM-DIAG-010(6)</td><td><code>vm_debug_tests::A resume reports a fault without a breakpoint stop</code>, <code>vm_debug_tests::A resume with no breakpoints reaches the same outcome as a run</code>, <code>vm_debug_tests::Removing a breakpoint lets a resume run past it</code></td><td>structural</td></tr>
+<tr id="FJSBAPNA4F" data-kind="table-row"><td>VM-DIAG-011(1)</td><td><code>DebugToolDebuggerTests.TheAdapterStopsAtABreakpointAndReportsNamedVariables</code>, <code>DebugToolDebuggerTests.ThePromptBreaksByLineAndNamesTheStoppedFramesLocals</code>, <code>DebugToolDebuggerTests.ThePromptFollowsACallAndRunsItOut</code>, <code>vm_debug_tests::A stopped session reports its frames innermost first</code></td><td>structural</td></tr>
+<tr id="65P68P4Q9Y" data-kind="table-row"><td>VM-DIAG-011(2)</td><td><code>DebugToolDebuggerTests.TheAdapterStopsAtABreakpointAndReportsNamedVariables</code>, <code>DebugToolDebuggerTests.ThePromptBreaksByLineAndNamesTheStoppedFramesLocals</code>, <code>DebugToolDebuggerTests.ThePromptFollowsACallAndRunsItOut</code>, <code>vm_debug_tests::A stopped session reports its frames innermost first</code></td><td>structural</td></tr>
+<tr id="HCCQZKFZ3V" data-kind="table-row"><td>VM-DIAG-011(3)</td><td><code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code></td><td>structural</td></tr>
+<tr id="AQBJ7FZ2F5" data-kind="table-row"><td>VM-DIAG-011(4)</td><td><code>DebugToolDebuggerTests.SourceLocalNamesDisappearWhenTheSidecarIsAbsent</code>, <code>DebugToolDebuggerTests.ThePromptBreaksByLineAndNamesTheStoppedFramesLocals</code>, <code>DebugToolDebuggerTests.ThePromptNamesATypeScriptProgramsVariablesWhereTheyHoldAValue</code>, <code>DebugToolDebuggerTests.ThePromptShowsAFilesModuleVariablesOnceTheyHoldAValue</code></td><td>structural</td></tr>
+<tr id="35FKA5261B" data-kind="table-row"><td>VM-DIAG-011(5)</td><td><code>DebugToolDebuggerTests.StampedGenericSlotsHaveNoExactModuleTypeButOrdinarySlotsDo</code></td><td>executable</td></tr>
+<tr id="6CE8ST42BE" data-kind="table-row"><td>VM-DIAG-011(6)</td><td><code>vm_debug_tests::A resume stops before the instruction a breakpoint names</code></td><td>structural</td></tr>
+<tr id="T001KPPQZC" data-kind="table-row"><td>VM-DIAG-011(7)</td><td><code>vm_debug_tests::inspection is read only and ended sessions report no stale instruction depth</code></td><td>structural</td></tr>
+<tr id="53YSH9CDKD" data-kind="table-row"><td>VM-DIAG-011(8)</td><td><code>DebuggerTests.ACallStackGoesOnThroughTheFunctionsThatAwait</code></td><td>structural</td></tr>
+<tr id="YFP4JT45KJ" data-kind="table-row"><td>VM-DIAG-012(1)</td><td><code>DebugToolDebuggerTests.BothFrontendsStepOverTheSameCallAndAdapterPreservesFrameBytesAndResponseOrder</code></td><td>structural</td></tr>
+<tr id="26M1SR9AZK" data-kind="table-row"><td>VM-DIAG-012(2)</td><td><code>DebugToolDebuggerTests.ABareLineNeedsAStoppedFrameToNameItsDocument</code>, <code>DebugToolDebuggerTests.TheAdapterRunsToTheEndAndForwardsTheProgramsOutput</code></td><td>structural</td></tr>
+<tr id="SK4PB3DYFT" data-kind="table-row"><td>VM-DIAG-012(3)</td><td><code>console_tests::A closed console reports end of input rather than waiting</code>, <code>console_tests::A line already waiting is answered when input closes</code>, <code>console_tests::A line read on a closed console is answered, not left outstanding</code>, <code>DebugToolDebuggerTests.TheAdapterRunsToTheEndAndForwardsTheProgramsOutput</code></td><td>structural</td></tr>
+<tr id="E4VY3429TX" data-kind="table-row"><td>VM-DIAG-012(4)</td><td><code>DebugToolDebuggerTests.SeparateProtocolPipeLeavesProgramInputAndOutputOnStandardStreams</code></td><td>structural</td></tr>
+<tr id="VMQ4FV8W8R" data-kind="table-row"><td>VM-DIAG-012(5)</td><td><code>DebugToolDebuggerTests.BothFrontendsStepOverTheSameCallAndAdapterPreservesFrameBytesAndResponseOrder</code></td><td>structural</td></tr>
+<tr id="RP27B4RBF3" data-kind="table-row"><td>VM-DIAG-012(6)</td><td><code>DebugToolDebuggerTests.BothFrontendsStepOverTheSameCallAndAdapterPreservesFrameBytesAndResponseOrder</code></td><td>structural</td></tr>
+<tr id="ZRM9AX6W1B" data-kind="table-row"><td>VM-DIAG-012(7)</td><td><code>DebugToolDebuggerTests.TheAdapterStopsAtABreakpointAndReportsNamedVariables</code></td><td>structural</td></tr>
+<tr id="K0PM85MTH6" data-kind="table-row"><td>VM-DIAG-012(8)</td><td><code>DebugToolDebuggerTests.AdapterExpandsNestedArraysObjectsAndRecords</code></td><td>structural</td></tr>
+<tr id="1WQ3J7F2WP" data-kind="table-row"><td>VM-DIAG-012(9)</td><td><code>DebugToolDebuggerTests.ShortenedPreviewsReportOmissionAndClipboardReturnsAllContent</code></td><td>structural</td></tr>
+<tr id="PQV6XK9ATK" data-kind="table-row"><td>VM-DIAG-012(10)</td><td><code>DebugToolDebuggerTests.AdvancingInvalidatesReferencesEvenAfterANewValueReusesTheReferenceTable</code></td><td>structural</td></tr>
+<tr id="9SK26TNT5E" data-kind="table-row"><td>VM-DIAG-012(11)</td><td><code>DebugToolDebuggerTests.AdapterExpandsNestedArraysObjectsAndRecords</code>, <code>DebugToolDebuggerTests.TheAdapterStopsAtABreakpointAndReportsNamedVariables</code>, <code>DebugToolDebuggerTests.ThePromptNamesATypeScriptProgramsVariablesWhereTheyHoldAValue</code>, <code>DebugToolDebuggerTests.ThePromptShowsAFilesModuleVariablesOnceTheyHoldAValue</code></td><td>structural</td></tr>
+<tr id="0057XK80MV" data-kind="table-row"><td>VM-DIAG-012(12)</td><td><code>DebugToolDebuggerTests.CopyingAnAggregateIncludesPartsOmittedFromItsCollapsedPreview</code>, <code>DebugToolDebuggerTests.ShortenedPreviewsReportOmissionAndClipboardReturnsAllContent</code></td><td>structural</td></tr>
+<tr id="WG59ECTQWE" data-kind="table-row"><td>VM-DIAG-012(13)</td><td><code>DebuggerTests.AStepIntoAMethodStopsInTheCallbackItRuns</code>, <code>DebuggerTests.AStepOverAnAwaitStaysInItsFunction</code>, <code>DebuggerTests.AStepThroughAGeneratorStopsOnItsLinesAndItsCallers</code></td><td>structural</td></tr>
+<tr id="N2R2AY1SK7" data-kind="table-row"><td>VM-DIAG-013(1)</td><td><code>DebugToolDebuggerTests.AdapterExpandsNestedArraysObjectsAndRecords</code></td><td>structural</td></tr>
+<tr id="8BD1GSK696" data-kind="table-row"><td>VM-DIAG-013(2)</td><td><code>DebugToolDebuggerTests.ThePromptTellsUndefinedFromNullInATypeScriptProgram</code>, <code>vm_debug_tests::A stopped session reads a string's bytes through its handle</code>, <code>vm_debug_tests::A stopped session reads an array's elements through its handle</code></td><td>structural</td></tr>
+<tr id="DX5XTTT499" data-kind="table-row"><td>VM-DIAG-013(3)</td><td><code>vm_debug_tests::A stopped session reads a string's bytes through its handle</code>, <code>vm_debug_tests::A stopped session reads an array's elements through its handle</code></td><td>structural</td></tr>
+<tr id="Z835PGCH50" data-kind="table-row"><td>VM-DIAG-013(4)</td><td><code>DebugToolDebuggerTests.ThePromptShowsAFilesModuleVariablesOnceTheyHoldAValue</code>, <code>vm_debug_tests::A stopped session reads an object's fields by the names its class gives them</code></td><td>structural</td></tr>
+<tr id="3G1FSW8JP7" data-kind="table-row"><td>VM-DIAG-013(5)</td><td><code>vm_debug_tests::A stopped session reads an object's fields by the names its class gives them</code></td><td>structural</td></tr>
+<tr id="TZ58BXSATN" data-kind="table-row"><td>VM-DIAG-013(6)</td><td><code>debug_names_tests::A sidecar names a type's fields by ordinal</code>, <code>vm_debug_tests::A stopped session reads an object's fields by the names its class gives them</code></td><td>structural</td></tr>
+<tr id="CF7TTVGEQK" data-kind="table-row"><td>VM-DIAG-013(7)</td><td><code>DebugToolDebuggerTests.AdapterExpandsNestedArraysObjectsAndRecords</code></td><td>structural</td></tr>
+<tr id="RDQZMVW7HD" data-kind="table-row"><td>VM-DIAG-013(8)</td><td><code>DebuggerTests.AByteViewShowsItsElements</code>, <code>DebuggerTests.ATypeScriptValueReadsAsTheProgramWritesIt</code></td><td>structural</td></tr>
+<tr id="HPHQPF1KBX" data-kind="table-row"><td>VM-DIAG-014(1)</td><td><code>InstructionBudgetTests.TheLastInstructionMayReturnOrTrap</code></td><td>structural</td></tr>
+<tr id="0SN98B6N70" data-kind="table-row"><td>VM-DIAG-014(2)</td><td><code>InstructionBudgetTests.TheLastInstructionMayReturnOrTrap</code></td><td>structural</td></tr>
+<tr id="ZW4E7T9E5Q" data-kind="table-row"><td>VM-DIAG-014(3)</td><td><code>InstructionBudgetTests.TheLastInstructionMayReturnOrTrap</code>, <code>LoopEmissionTests.EmptyTrueLoopBranchesToItselfAndStopsOnBudget</code>, <code>module_initialization_tests::an initializer RET pays for the next initializer frame as it creates it</code>, <code>RegisterAllocationTests.AnUntakenArmDoesNotSpendBudgetLoadingItsParameter</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

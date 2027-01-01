@@ -1,0 +1,203 @@
+{
+  "format": "CONTRACT-SERVICE-004",
+  "vectors": [
+    {
+      "name": "i32-0",
+      "fields": [
+        {
+          "type": "i32",
+          "value": -42
+        }
+      ],
+      "hex": "d6ffffff"
+    },
+    {
+      "name": "i64-1",
+      "fields": [
+        {
+          "type": "i64",
+          "value": "-9223372036854775808"
+        }
+      ],
+      "hex": "0000000000000080"
+    },
+    {
+      "name": "f32-2",
+      "fields": [
+        {
+          "type": "f32",
+          "value": 1.5
+        }
+      ],
+      "hex": "0000c03f"
+    },
+    {
+      "name": "f64-3",
+      "fields": [
+        {
+          "type": "f64",
+          "value": -0.25
+        }
+      ],
+      "hex": "000000000000d0bf"
+    },
+    {
+      "name": "string-4",
+      "fields": [
+        {
+          "type": "string",
+          "value": "héllo 🌍"
+        }
+      ],
+      "hex": "0b00000068c3a96c6c6f20f09f8c8d"
+    },
+    {
+      "name": "bytes-5",
+      "fields": [
+        {
+          "type": "bytes",
+          "value": "0001feff"
+        }
+      ],
+      "hex": "040000000001feff"
+    },
+    {
+      "name": "string-6",
+      "fields": [
+        {
+          "type": "string",
+          "value": ""
+        }
+      ],
+      "hex": "00000000"
+    },
+    {
+      "name": "list-7",
+      "fields": [
+        {
+          "type": "list",
+          "value": [
+            {
+              "type": "list",
+              "value": [
+                {
+                  "type": "i32",
+                  "value": -42
+                },
+                {
+                  "type": "i32",
+                  "value": 73
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "value": []
+            }
+          ]
+        }
+      ],
+      "hex": "0200000002000000d6ffffff4900000000000000"
+    },
+    {
+      "name": "record-8",
+      "fields": [
+        {
+          "type": "record",
+          "value": [
+            {
+              "type": "record",
+              "value": [
+                {
+                  "type": "record",
+                  "value": [
+                    {
+                      "type": "string",
+                      "value": "three deep"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "hex": "0a00000074687265652064656570"
+    },
+    {
+      "name": "all-fields",
+      "fields": [
+        {
+          "type": "i32",
+          "value": -42
+        },
+        {
+          "type": "i64",
+          "value": "-9223372036854775808"
+        },
+        {
+          "type": "f32",
+          "value": 1.5
+        },
+        {
+          "type": "f64",
+          "value": -0.25
+        },
+        {
+          "type": "string",
+          "value": "héllo 🌍"
+        },
+        {
+          "type": "bytes",
+          "value": "0001feff"
+        },
+        {
+          "type": "string",
+          "value": ""
+        },
+        {
+          "type": "list",
+          "value": [
+            {
+              "type": "list",
+              "value": [
+                {
+                  "type": "i32",
+                  "value": -42
+                },
+                {
+                  "type": "i32",
+                  "value": 73
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "value": []
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "value": [
+            {
+              "type": "record",
+              "value": [
+                {
+                  "type": "record",
+                  "value": [
+                    {
+                      "type": "string",
+                      "value": "three deep"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "hex": "d6ffffff00000000000000800000c03f000000000000d0bf0b00000068c3a96c6c6f20f09f8c8d040000000001feff000000000200000002000000d6ffffff49000000000000000a00000074687265652064656570"
+    }
+  ]
+}

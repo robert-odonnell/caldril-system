@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Measuring the TypeScript compiler</title>
+<article id="Z5GQ4DM7MP" data-kind="log">
+<h1>Measuring the TypeScript compiler</h1>
+<p>At the wave 20 checkpoint (<code>dc209ae2</code>), <strong>178 of 180 projects</strong> compile, exit successfully on the native VM and print their reference output.
+The two remaining first causes are compile diagnostics.
+<code>fp-toolkit</code> reaches an intersection of independently instantiated type parameters.
+In <code>parser-combinators</code>, a closure captures a local declared later.
+The exact file, position and diagnostic for each are in <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">known-failures.txt</a>.</p>
+<section id="KQDJ9DQ2Y3" data-kind="section">
+<h2>Writing and triaging a program</h2>
+<p>Add a directory under <code>compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/</code> with an <code>.rproj</code>, its TypeScript sources and <code>expected.txt</code>.
+Write an ordinary program against the published profile.
+Choosing features based on what lowering already handles would hide the gaps the corpus measures.
+Check types with <code>tsc</code>.
+Derive stdout from Caldril’s TypeScript profile and the applicable Std contracts.
+Record the exact lines in <code>expected.txt</code>.</p>
+<p>For example, in <code>Programs/word-count/</code>, check the input words, stop words, counts and ordering by hand before comparing the Caldril output with the recorded lines.</p>
+<p><code>ProgramCorpusTests</code> discovers the manifests, compiles each project against Std and the runtime, and runs each emitted module with the console grant.
+It compares stdout with <code>expected.txt</code> after normalizing CRLF and checks the exit status.
+An ordinary test run also checks that each failing project still has exactly its recorded first cause.
+A suite can therefore pass while projects still have compiler gaps.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/ProgramCorpusTests.cs">Runner</a></p>
+<p>For triage, start at the first cause, then read the full diagnostics and VM output with <code>RILL_TS_PROGRAMS_DUMP=&lt;directory&gt;</code>.
+Change a program when a written rule explains the refusal.
+For example, <code>underwriting-rules</code> now constructs the two discriminated union members in separate branches under R5.
+Its output stayed byte-identical.
+When the cause is an implementation gap, keep the program and record the cause.
+The wave authors used temporary copies to explore what the first error hid.
+<a href="03-profile.html#XET7TX9D65">Profile §3</a> · <a href="31-program-corpus.html#80V3XMZ4K5">Correction</a> · <a href="31-program-corpus.html#ZVQXB7X9X0">Triage beyond the first cause</a></p>
+</section>
+<section id="142E62Z53P" data-kind="section">
+<h2>What each batch measured</h2>
+<p>Each row adds 30 programs.
+The middle column measures just the new programs on their intake compiler.
+The last column includes older programs that compiler could already run.
+These are dated measurements from the corpus log.</p>
+<table>
+<thead>
+<tr><th>Intake wave and base</th><th align="right">New batch passing</th><th align="right">Whole corpus at intake</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="31-program-corpus.html#W3XGBNXAPW">7 · <code>6d4c4976</code></a></td><td align="right">0/30</td><td align="right">0/30</td></tr>
+<tr><td><a href="31-program-corpus.html#2F27PQBXNR">10 · <code>94c4d8b9</code></a></td><td align="right">27/30</td><td align="right">52/60</td></tr>
+<tr><td><a href="31-program-corpus.html#BRWBS5H9GW">11 · <code>f2833807</code></a></td><td align="right">18/30</td><td align="right">74/90</td></tr>
+<tr><td><a href="31-program-corpus.html#W268SKY5M6">13 · <code>8ffec689</code></a></td><td align="right">14/30</td><td align="right">102/120</td></tr>
+<tr><td><a href="31-program-corpus.html#CHW082PVQZ">15 · <code>0df05318</code></a></td><td align="right">2/30</td><td align="right">116/150</td></tr>
+<tr><td><a href="31-program-corpus.html#XYEX1XJH4X">17 · <code>cf16f2ef</code></a></td><td align="right">12/30 as written, 13/30 after correction</td><td align="right">153/180 after correction</td></tr>
+</tbody>
+</table>
+</section>
+<section id="YHJ4K9B5Z1" data-kind="section">
+<h2>Suites and guards</h2>
+<p>The TypeScript frontend suite covers parser refusals, binding and checker comparisons with upstream, IR-only backend tests, source compilation and execution, projects and the corpus.
+Set <code>RILL_TS_UPSTREAM</code> to the pinned checkout for the upstream comparisons.
+The Caldril compiler suite exercises the existing compiler and driver, the RMOD fragments exercise the module contract, and the Index suite exercises indexed metadata.
+Native VM, portable VM and hosting tests cover execution outside the compiler.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Binding/UpstreamCorpus.cs">Baseline checkout</a> · <a href="../../../eng/test-linux.sh">Linux test gate</a></p>
+<p>The shared TypeScript native runner fails on an unexpected <code>TypeMismatch</code> or <code>NullDeref</code>.
+A test that deliberately exercises one passes <code>expectedTrap</code> on that particular invocation.
+Corpus runs use the same guard before recording their outcome, so neither trap can become a known failure.
+The corpus runs with a <strong>1,000,000,000-instruction budget</strong>.
+Budget exhaustion gets its own first cause.
+Wall-clock timeouts serve as hang backstops.
+Output, exit status, VM instruction counts and the compiling thread's allocated bytes provide reproducible measures.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Toolchain.cs">Trap guard</a> · <a href="../../test-suite-speed.html">Measurements and suite setup</a></p>
+</section>
+<section id="2T2NWX0YE8" data-kind="section">
+<h2>Running the checks</h2>
+<p>From the repository root, <code>rl run repo.verify --with-wasm</code> runs the Linux gate with the browser build and tests.
+For a focused compiler run, build the VM and compiler first.
+Run the following commands from the repository root.
+<a href="../../../scripts/registry.json">Script registry</a></p>
+<pre><code data-lang="bash">rl run vm.build
+rl run compiler.build
+(cd compiler &amp;&amp; dotnet test tests/Caldril.TypeScript.Frontend.Tests --no-build)
+(cd compiler &amp;&amp; RILL_TS_PROGRAMS_RECORD=1 dotnet test tests/Caldril.TypeScript.Frontend.Tests \
+    --no-build --filter FullyQualifiedName~ProgramCorpusTests)
+git diff -- compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt</code></pre>
+<p>Record mode rewrites the list.
+Review each changed first cause and commit the diff with the change that explains it.
+Set <code>RILL_TS_KEEP_TEMP=1</code> to retain the suite's temporary directory for debugging.
+By default the test toolchain builds Std once per run.
+To collect modules for native/WASM comparison, use the browser bundle's Std so both loaders see the same digest.
+Keep the modules and their native output in a fresh directory.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Toolchain.cs">Test toolchain</a></p>
+<pre><code data-lang="bash">rl run package.build
+rl run wasm.build --test
+export RILL_TS_STD_DIR="$PWD/bin/wasm/std"
+export RILL_TS_KEEP_DIR="$(mktemp -d)"
+(cd compiler &amp;&amp; dotnet test tests/Caldril.TypeScript.Frontend.Tests --no-build)
+rl run wasm.test</code></pre>
+<p>Build the package before the WASM bundle because <code>package.build</code> replaces <code>bin/</code>.
+The waves replayed the retained modules on the WASM VM with the same Std, console grant and each module's adjacent <code>.refs/</code> dependencies, then compared their output with native.
+The browser test command runs the repository's browser cases.
+Its <a href="../../../vm/tests/browser/async-faults-wasm.test.mjs">async fault replay</a> shows how to mount the dependencies of a kept module, run the same bytes on both VMs and compare stdout, stderr and exit status.
+<a href="../../../scripts/wasm/test.sh">Browser tests</a> · <a href="../../test-suite-speed.html#GHSJ8JPN6G">Native/WASM measurement</a></p>
+</section>
+<section id="6YYP3KTEFW" data-kind="section">
+<h2>How the waves merged</h2>
+<p>Streams worked on separate branches.
+The integrator merged one stream into <code>ts-phase3</code> at a time, reconciled overlapping changes, built the combined tree and measured the corpus again.
+For new records and rules, the later waves finalized pending IDs at integration.
+The merge commit recorded the suite counts, corpus changes and native/WASM replay results against that tree.
+To reproduce individual gates, use <code>rl run vm.test</code>, <code>rl run compiler.test</code>, <code>rl run examples.test</code> and <code>rl run hosting.test</code> with the appropriate builds above.
+On the integration host, <code>rl run docs.check</code>, <code>rl run conformance.check</code> and <code>rl run ids.check</code> check the accompanying documents and identifiers.
+<a href="26-wave-5-merge.html">Worked merge</a> · <a href="31-program-corpus.html#XB37HJKXVY">Corpus measurement at merge</a> · <a href="../../ids/README.html">ID allocation</a></p>
+</section>
+</article>

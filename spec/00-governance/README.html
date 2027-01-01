@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Documentation governance</title>
+<article id="DOC-GOVERNANCE" data-kind="governance">
+<h1>Documentation governance</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Documentation governance</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<p>This part defines how Caldril documentation acquires authority and how each topic receives one owner.</p>
+<section id="H09BF8V6F6" data-kind="section">
+<h2>Chapters</h2>
+<table>
+<thead>
+<tr><th>Chapter</th><th>Authority</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="01-authority-lifecycle.html">Authority lifecycle</a></td><td>NORMATIVE</td><td>Defines <code>DRAFT</code>, <code>APPROVED</code>, <code>NORMATIVE</code>, <code>LEGACY</code>, and terminal states, and how a single rule or clause declares one</td></tr>
+<tr><td><a href="02-documentation-rules.html">Documentation rules</a></td><td>NORMATIVE</td><td>Defines the public writing and diagram standards</td></tr>
+<tr><td><a href="03-topic-ownership.html">Topic ownership</a></td><td>NORMATIVE</td><td>Assigns each kind of rule to one documentation part</td></tr>
+<tr><td><a href="04-conformance-and-change.html">Conformance and change</a></td><td>NORMATIVE</td><td>Defines promotion, traceability, and semantic-change procedure</td></tr>
+<tr><td><a href="05-terminology.html">Terminology</a></td><td>NORMATIVE</td><td>Establishes shared documentation terms</td></tr>
+<tr><td><a href="chapter-template.html">Chapter template</a></td><td>NORMATIVE</td><td>Provides the required chapter structure and metadata</td></tr>
+</tbody>
+</table>
+<p>The <a href="terminal-chapters.json">terminal chapter registry</a> records withdrawn and superseded chapter identities that are no longer in the current reading path.</p>
+<p>Governance rules apply to every distributed document in this repository.
+Component READMEs may contain operational build and usage instructions, but they do not define language or machine semantics.</p>
+<section id="DOC-GOVERNANCE-001" data-kind="rule">
+<h3>DOC-GOVERNANCE-001 — indexed specification</h3>
+<ol>
+<li id="DOC-GOVERNANCE-001(1)" data-kind="clause">
+<p>The root specification index and each part index define the complete current reading path.</p>
+</li>
+<li id="DOC-GOVERNANCE-001(2)" data-kind="clause">
+<p>Unindexed material has no specification authority.</p>
+</li>
+<li id="DOC-GOVERNANCE-001(3)" data-kind="clause">
+<p>A part index states no rules of its own.
+It navigates; the chapters it lists carry the obligations.
+Its <code>conformance</code> is therefore <code>NOT-REQUIRED</code>, and it may be <code>NORMATIVE</code> on that basis.</p>
+</li>
+<li id="DOC-GOVERNANCE-001(4)" data-kind="clause">
+<p>Where an index records a chapter's authority beside its link, that record matches the chapter's own metadata.
+The column is a copy, and a copy drifts: a reader who trusts the table and a reader who opens the chapter must reach the same answer.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="06WV2DBACK" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="V388BKCVXM" data-kind="table-row"><td>DOC-GOVERNANCE-001(1)</td><td><code>eng/check-docs.ps1</code> validates the part index, terminal registry, governed chapter metadata, dependencies, and links</td><td>structural</td></tr>
+<tr id="DH4JE4C1C4" data-kind="table-row"><td>DOC-GOVERNANCE-001(2)</td><td><code>eng/check-docs.ps1</code> fails a chapter that no part index links</td><td>structural</td></tr>
+<tr id="RWRKAE79ZM" data-kind="table-row"><td>DOC-GOVERNANCE-001(3)</td><td><code>eng/check-docs.ps1</code> allows a rule-free chapter to be NORMATIVE only when its conformance is <code>NOT-REQUIRED</code>, and refuses <code>NOT-REQUIRED</code> on a chapter that states a rule</td><td>structural</td></tr>
+<tr id="AW3Q1RV3K6" data-kind="table-row"><td>DOC-GOVERNANCE-001(4)</td><td><code>eng/check-docs.ps1</code> compares each part index row against the authority the linked chapter declares</td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

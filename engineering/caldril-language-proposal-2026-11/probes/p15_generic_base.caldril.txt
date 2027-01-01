@@ -1,0 +1,3 @@
+class Node<T> { mut v: T?; }
+class Leaf<T> : Node<T> { }
+fn main() -> i32 { return 0; }

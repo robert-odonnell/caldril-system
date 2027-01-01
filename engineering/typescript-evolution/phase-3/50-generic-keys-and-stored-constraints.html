@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Generic keys and stored constraints</title>
+<article id="K9T1JG192Q" data-kind="log">
+<h1>Generic keys and stored constraints</h1>
+<p>History: the design note of phase 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="V9D95ZJMKM" data-kind="section">
+<h2>A map keyed by the class argument's member names</h2>
+<p>The frontend compiles one class template and one template per constructor or method.
+The VM stamps these at their type arguments.
+The constraint <code>Record&lt;string, unknown&gt;</code> describes what a class body can assume about <code>Events</code>.
+It cannot enumerate the keys of a particular caller's event map.</p>
+<p>The template carries a further argument for stored <code>keyof Events</code>, using the projection mechanism for <code>Events[K]</code>.
+Before erasing literal types, the checker applies the receiver and call substitutions and examines the resulting object.
+A closed set of declared string keys has a string carrier.
+An index signature or a numeric key fails the check at instantiation.
+An open argument in a value annotation also names the missing projection, including through a type alias.
+Two instantiations with different event names both use strings, and the checker checks each call against that class's own literal names.
+A method can move <code>K extends keyof Events</code> into this slot because both type arguments use that carrier at every accepted instantiation.
+Forwarding code passes the projection along.
+A separately compiled library's declarations cannot advertise the extra template argument.
+<a href="48-generic-inference-and-bases.html">Indexed member types</a></p>
+<p>The emitter's registration field also contains callbacks with a <code>never</code> parameter.
+Their signatures name a private-constructor abstract class in the shared TypeScript runtime library.
+The frontend never allocates it.
+This gives the callback an exact parameter witness even across modules.
+A never-returning function still has a void result.</p>
+</section>
+<section id="AMD3K6B0AH" data-kind="section">
+<h2>A constrained function stored as a value</h2>
+<p>The source signature retains its constraints alongside its binders, including the checked types of literal bounds that share a primitive carrier.
+A caller resolves explicit or inferred arguments with TypeScript's ordinary call resolution.
+Structural bounds also request the member slots needed by the callee.
+Signature comparison matches binders by position and checks their bounds before comparing parameters and results.
+A source with an unconstrained binder can serve a constrained destination.
+Two constrained binders require identical bounds after renaming.
+An assertion cannot turn a function restricted to a string literal into one callable with every string.
+The existing generic closure and virtual application ABI suffice.
+<a href="42-generic-function-values.html">Generic function values</a></p>
+<p>In <code>unit-measures/main.ts</code>, <code>import * as u</code> brings the exports of <code>units.ts</code> into scope.
+Every <code>u.of(...)</code> is a direct call.
+Function-value discovery previously visited the identifier <code>of</code> inside the qualified callee and requested a stored closure.
+It did the same for <code>u.format</code>, whose default parameter is supported on the direct calling sequence.
+Discovery now examines the complete property access.
+An actual read such as <code>const stored = u.of</code> still obtains the declaration's shared closure.
+The catch block's <code>error instanceof u.ParseError</code> resolves the same exported class as a named import.</p>
+</section>
+<section id="9H78RJP71E" data-kind="section">
+<h2>Corpus and owner decision</h2>
+<p>On this branch 114 of 120 programs pass, up from 113.
+Unit-measures prints its complete reference output.
+Typed-emitter reaches <code>emitter.ts:28:12</code>, where <code>list as Registration&lt;Events[K]&gt;[]</code> would create a writable alias of <code>Registration&lt;never&gt;[]</code>.
+The cast claims every listener already present can accept the selected payload.
+The map's declared type does not establish that invariant.
+A later write through either array alias would also have to satisfy the other one's promise.
+Inspecting the current elements cannot prove that.</p>
+<p>Owner item 12 already requires writable arrays to be invariant.
+Keeping the diagnostic needs no new language decision.
+If this fixture must pass, the owner can authorize a corpus rewrite that encodes the key/payload relationship and tests the same emitter behaviour.
+Accepting the cast as written would require a sound way to establish and preserve that relationship across all aliases.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">Recorded first causes</a></p>
+</section>
+<section id="PCH699MAJV" data-kind="section">
+<h2>Verification</h2>
+<p>Three executable regressions cover two event maps, callbacks with dependent payloads, a table of constrained functions, a returned local function, and an imported function's identity.
+Node 24.22.3 matched the expected output of all three examples and all 50 lines of unit-measures.
+The earlier declaration-level key refusal now checks an open instantiation.
+The two tests that refused constrained functions at storage now accept storage and check failures at calls that violate the bound.
+<a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/GenericCorpusGapTests.cs">Key tests</a> · <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/GenericFunctionValueTests.cs">Stored function tests</a></p>
+<p>The frontend suite passed all 1,584 tests.
+Native and WASM produced identical stdout bytes and exit statuses for all 746 saved modules.</p>
+</section>
+</article>

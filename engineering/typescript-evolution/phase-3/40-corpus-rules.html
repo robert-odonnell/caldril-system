@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3 wave 10 — Array text, dictionary reads and string iteration</title>
+<article id="3DZTXT8AC3" data-kind="log">
+<h1>Phase 3 wave 10 — Array text, dictionary reads and string iteration</h1>
+<p>History: the design note of wave 10. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Four more programs print their expected output, bringing the corpus from 25/30 at <code>94c4d8b9</code> to 29/30.
+The remaining program, <code>sorting</code>, exercises the generic function property described below.
+See the <a href="31-program-corpus.html">corpus</a> and its <a href="../../../compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">recorded diagnostic</a>.</p>
+<table>
+<thead>
+<tr><th>Program</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>fractions</td><td>Calls <code>Fraction.toString()</code> on each sorted fraction.</td></tr>
+<tr><td>linked-list</td><td>The calls of <code>LinkedList&lt;T&gt;.toString()</code> join numbers and strings. The program also constructs a list of people and maps them to strings before joining.</td></tr>
+<tr><td>mini-interpreter</td><td>A token outside the precedence dictionary yields <code>undefined</code> and the parser exits its precedence loop.</td></tr>
+<tr><td>validation</td><td>Spreading a password supplies code-point strings to its predicates.</td></tr>
+<tr><td>sorting</td><td>Section 3 refuses <code>sort: &lt;T&gt;(...) =&gt; T[]</code> at the property declaration.</td></tr>
+</tbody>
+</table>
+<section id="716ZEZZB72" data-kind="section">
+<h2>Element text</h2>
+<p><a href="14-owner-decisions-2026-11-26.html">Owner decisions 68 and 69</a> use the same method dispatch for templates, <code>String(o)</code> and <code>join</code>.
+The checker validates accessibility, the minimum argument count and the string result.
+Object joins call a generated function with the array and separator as arguments.
+Its loop captures the initial length, reads each position immediately before converting it, and collects the resulting strings for the existing deterministic join helper.
+Conversions can mutate the array or throw.
+A stored absent value writes <code>undefined</code>.
+Reading a removed position traps under Q2.
+An appended position lies outside the captured range.</p>
+<p>A generic body first uses the element's constraint.
+A join that relies on primitive instantiations records a requirement on its type parameter.
+Lowering checks the actual arguments and follows forwarded parameters through callers, closure environments and virtual dispatch.
+Lowering retains the source type arguments because <code>number | undefined</code> and <code>unknown</code> share a VM representation.
+The first guarantees text.
+A library export needs a sufficient declared constraint because later projects can instantiate it.
+The importing project supplies the structural slots named by the constraint on its own classes.
+A union constraint uses the same structural member selection as a value entering that union.</p>
+</section>
+<section id="KQ0AXKEHMR" data-kind="section">
+<h2>Dictionary reads</h2>
+<p>The checker recognizes the open string index of the profile library's mapped <code>Record</code> declaration, including aliases.
+The same recognizer selects the dictionary representation.
+Only expression reads add <code>undefined</code>.
+A write still checks the declared value type.
+Fixed-key Records go through property lookup, and arrays and tuples use their existing index rules.
+The runtime read uses the same nullable lookup as <code>Map.get</code>.
+A checked non-null assertion on its missing result traps.</p>
+<p>The missing-key test now expects <code>undefined</code>.
+Arithmetic tests and the <code>csv-report</code> fixture assert presence when reading a column the program populated.
+The existing expected output still matches.
+The precedence parser already tested for <code>undefined</code> and runs as written.</p>
+</section>
+<section id="DQFHW0DJ6V" data-kind="section">
+<h2>Generic function properties</h2>
+<p>A caller of a property typed <code>&lt;T&gt;(x: T) =&gt; T</code> chooses the instantiation after reading the property.
+A Caldril closure carries one checked signature.
+Storing one instantiation in that slot cannot satisfy a second call that chooses a different argument or result type.
+A per-use wrapper would also need to preserve closure identity through assignment, destructuring and comparison, including across separately compiled projects.</p>
+<p>The compiler therefore refuses the generic property at its declaration or where the instantiated shape first needs storage.
+A property with one fixed function type is representable.
+For example, a numeric algorithm table can store <code>(xs: readonly number[], cmp: Compare&lt;number&gt;) =&gt; number[]</code> and initialize it with <code>(xs, cmp) =&gt; mergeSort(xs, cmp)</code>.
+A direct generic call retains its choice of type arguments.</p>
+</section>
+<section id="N0A6CQMAAJ" data-kind="section">
+<h2>String iteration</h2>
+<p>String spread reuses the code-point split used by <code>Array.from(s)</code>.
+The existing <code>for…of</code> loop advances its UTF-8 cursor by one decoded code point.
+The source test uses an astral character and a combining mark to distinguish code points from UTF-16 units and grapheme clusters.
+All three forms yield the same ordered sequence of strings.</p>
+<p>The implementation uses existing intrinsics throughout.</p>
+</section>
+<section id="2SNW1XY4N4" data-kind="section">
+<h2>Verification</h2>
+<p>The recording run passed 31 corpus checks, including the fixture checks, and recorded one compile refusal across the 30 programs.
+Node reproduced the checked-in stdout of all six fixtures examined here (the five baseline failures and <code>csv-report</code>).
+Four fixtures use parameter properties or enums and needed Node's type transform.
+Seven focused source examples matched their expected stdout with type stripping alone.
+The profile defines its own output for an absent join element and negative zero, and its own traps for a failed assertion and an out-of-bounds read.</p>
+<p>The compiler build reported zero warnings and zero errors.
+The Caldril compiler suite passed 2,333/2,333, the RMOD fragment suite 361/361 and the index suite 58/58.
+The earlier wave 9 commit <code>aad9d05d</code> also records 361 fragment tests.
+The native VM passed 8/8 tests.
+Its portable suite passed 176/176 with 3,088,418 assertions.
+The Release Emscripten portable suite passed 176/176 with 3,088,370 assertions.</p>
+<p>The TypeScript frontend suite passed 1,329/1,329.
+The native and WASM VMs ran all 29 passing corpus modules and 16 focused modules against the same pinned standard library.
+All 45 produced byte-identical stdout and matching exit status.
+Both VMs reported the expected trap for a missing dictionary entry asserted with <code>!</code> and for a join reading a position removed during conversion.</p>
+</section>
+</article>

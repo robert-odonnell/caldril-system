@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Release interpreter C0 overhead</title>
+<article id="Z4P35AX78V" data-kind="log">
+<h1>Release interpreter C0 overhead</h1>
+<p>Measured 2026-12-02 on <code>cx-c0prim</code>, based on <code>1cf191aa</code>.
+Both VMs were built in Release with GCC 13.4.0 on the same Ubuntu 26.04.1 x86-64 host (AMD Ryzen AI 9 HX 470, 11 logical CPUs).
+All timed processes were pinned to logical CPU 7, using one set of compiled RMODs and libraries.
+The one-minute load averages at the start and end were 11.24 and 9.74.
+The machine was shared, so the tail differences describe this run.</p>
+<p><code>RILL_VM_BENCHMARK_NO_C0</code> defaults to <code>OFF</code>, which retains current C0 behavior.
+<code>ON</code> is a native benchmark build for the trusted, terminating workloads here.
+In that build a positive slice runs without C0 dispatch charges, per-instruction credit checks, cost readers, work reports or manual native debits.
+The debugger's single step, poll-only admission, memory limits and private preparation guard remain.
+Preparation records the flat initializer dispatch count so the same fixtures use prepared snapshots in both builds.
+The unmetered build's request accounting includes only this saved prefix debit.
+Its step or total budgets do not bound execution.</p>
+<p>Overhead is <code>100 × (metered / unmetered − 1)</code>, calculated separately for each statistic.</p>
+<section id="NDJ9R4G9DB" data-kind="section">
+<h2>Prepared-program requests</h2>
+<p>Times are in microseconds from prepared machine creation through the typed result, including begin, the initializer snapshot copy, and all request execution.
+Program load/prepare, result checks, accounting queries and destroy are outside the interval.
+Both builds used the current checked-in Set policy and batched UTF-8 scope facade.
+Typed results, native calls (0 for Set and 3 for each scope request) and peak heap and allocation counters agreed.
+The unmetered run's ABI units equaled its saved prefix length (435 Set, 450 scopes), confirming that it used the snapshot.
+The metered build captured 788/821 initializer units, and charged 1,573, 941, 1,015 and 1,878 total units respectively.</p>
+<p>Each variant has 10,000 timed samples per case.
+Two batches of 5,000 reversed the variant order (metered → unmetered, then unmetered → metered).
+Each batch established the expected accounting and warmed each case 20 times.
+Scope batches rotated 0, 3, 10 and 30 scopes as the existing benchmark does.
+Results pool the two batches.
+The median averages the two middle values. p95 and p99 use nearest rank.</p>
+<table>
+<thead>
+<tr><th>Request</th><th align="right">Metered median / p95 / p99 (µs)</th><th align="right">Unmetered median / p95 / p99 (µs)</th><th align="right">Overhead median / p95 / p99</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">21.6300 / 41.3870 / 65.6830</td><td align="right">20.1570 / 37.6810 / 53.1300</td><td align="right">7.31% / 9.84% / 23.63%</td></tr>
+<tr><td>0 scopes</td><td align="right">5.5800 / 15.6390 / 28.2730</td><td align="right">5.3600 / 15.0580 / 27.5420</td><td align="right">4.10% / 3.86% / 2.65%</td></tr>
+<tr><td>3 scopes</td><td align="right">6.9630 / 16.2010 / 30.2180</td><td align="right">6.5820 / 16.0700 / 29.4550</td><td align="right">5.79% / 0.82% / 2.59%</td></tr>
+<tr><td>30 scopes</td><td align="right">21.7610 / 39.0530 / 57.8180</td><td align="right">19.8770 / 35.5770 / 51.1050</td><td align="right">9.48% / 9.77% / 13.14%</td></tr>
+</tbody>
+</table>
+<p>Per-batch median overheads were 9.47% and 4.85% (Set), 4.49% and 3.72% (0 scopes), 6.25% and 5.01% (3 scopes), and 10.19% and 7.31% (30 scopes).</p>
+</section>
+<section id="J3VQFZ0M20" data-kind="section">
+<h2>Corpus</h2>
+<p>The inputs are the TypeScript fixtures in <a href="register-allocation-analysis.html">register-allocation-analysis.html</a>.
+Wall time is the elapsed time for a fresh <code>caldril-run --report-instructions</code> subprocess to exit, including load/link, VM work and console output.
+The counted CLI uses 50,000-unit slices.
+Metering changes how often it returns to the host driver, so this wall measure includes that part of C0 overhead.
+Use 4 warm-up runs and 30 timed runs per fixture and variant.
+The order alternated each round, as did the fixture order.
+All stdout matched the checked-in expectations.
+Dispatches come from a separate <code>caldril-trace</code> run using the native run profile on each Release build.
+The complete traces matched byte for byte in both cases.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">Metered median wall (ms)</th><th align="right">Unmetered median wall (ms)</th><th align="right">Median overhead</th><th align="right">Metered / unmetered dispatches</th><th align="right">Metered units</th></tr>
+</thead>
+<tbody>
+<tr><td>grid-astar</td><td align="right">78.336568</td><td align="right">73.038178</td><td align="right">7.25%</td><td align="right">1,525,034 / 1,525,034</td><td align="right">1,723,181</td></tr>
+<tr><td>access-policies</td><td align="right">52.772652</td><td align="right">48.773254</td><td align="right">8.20%</td><td align="right">804,928 / 804,928</td><td align="right">966,660</td></tr>
+</tbody>
+</table>
+</section>
+<section id="JTE6CSJJFJ" data-kind="section">
+<h2>Work-based C0 rerun</h2>
+<p>The switched VM was built with GCC 13.4.0 in Release.
+The timed processes used logical CPU 7, the same input digests below, and the same A/B order, warmups and sample sizes.
+The one-minute load averages were 7.44 at the start and 5.92 at the end.
+The shared machine's load and tail latencies varied between runs.</p>
+<p>The Set initializer prefix rose from 788 to 818 units and the scopes prefix from 821 to 866.
+The benchmark build with charging disabled kept the same 435 and 450 flat initializer dispatches.
+The result, native calls, and peak heap and live-allocation counts agreed between variants.
+The 10-scope row had no earlier timing published.
+Its earlier units were measured with the frozen operand-billing VM on the same inputs.</p>
+<table>
+<thead>
+<tr><th>Request</th><th align="right">Earlier → current units</th><th align="right">Metered median / p95 / p99 (µs)</th><th align="right">Unmetered median / p95 / p99 (µs)</th><th align="right">Earlier overhead</th><th align="right">Current overhead</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">1,573 → 1,670</td><td align="right">21.3400 / 37.2600 / 51.0350</td><td align="right">20.4180 / 33.9030 / 45.3650</td><td align="right">7.31% / 9.84% / 23.63%</td><td align="right">4.52% / 9.90% / 12.50%</td></tr>
+<tr><td>0 scopes</td><td align="right">941 → 1,029</td><td align="right">5.6900 / 10.8610 / 21.7710</td><td align="right">5.4500 / 14.4570 / 25.3970</td><td align="right">4.10% / 3.86% / 2.65%</td><td align="right">4.40% / -24.87% / -14.28%</td></tr>
+<tr><td>3 scopes</td><td align="right">1,015 → 1,102</td><td align="right">6.9630 / 9.0170 / 24.6560</td><td align="right">6.6930 / 11.9930 / 27.4310</td><td align="right">5.79% / 0.82% / 2.59%</td><td align="right">4.03% / -24.81% / -10.12%</td></tr>
+<tr><td>10 scopes</td><td align="right">1,239 → 1,327</td><td align="right">10.5400 / 20.2070 / 28.8540</td><td align="right">10.1590 / 20.3980 / 35.9070</td><td align="right">—</td><td align="right">3.75% / -0.94% / -19.64%</td></tr>
+<tr><td>30 scopes</td><td align="right">1,878 → 1,971</td><td align="right">20.8490 / 33.8330 / 42.4290</td><td align="right">20.0470 / 34.3340 / 54.7530</td><td align="right">9.48% / 9.77% / 13.14%</td><td align="right">4.00% / -1.46% / -22.51%</td></tr>
+</tbody>
+</table>
+<p>The corpus output matched the checked-in expectations.
+Each timed variant's trace matched its paired trace byte for byte.</p>
+<table>
+<thead>
+<tr><th>Corpus fixture</th><th align="right">Earlier metered / unmetered (ms)</th><th align="right">Current metered / unmetered (ms)</th><th align="right">Earlier → current overhead</th><th align="right">Dispatches per variant</th><th align="right">Earlier → current units</th></tr>
+</thead>
+<tbody>
+<tr><td>grid-astar</td><td align="right">78.336568 / 73.038178</td><td align="right">72.682771 / 69.600822</td><td align="right">7.25% → 4.43%</td><td align="right">1,525,034</td><td align="right">1,723,181 → 2,000,326</td></tr>
+<tr><td>access-policies</td><td align="right">52.772652 / 48.773254</td><td align="right">49.151754 / 47.777112</td><td align="right">8.20% → 2.88%</td><td align="right">804,928</td><td align="right">966,660 → 1,047,365</td></tr>
+</tbody>
+</table>
+<p>The conformance and differential comparisons use the recorded <a href="c0-metering-witnesses.html">C0 witnesses</a>.</p>
+</section>
+<section id="VWGW0WE5PN" data-kind="section">
+<h2>Reproduce</h2>
+<p>From the repository root, use the released interpreter options and a single compiler output for both variants.
+Choose a CPU in the local affinity mask.</p>
+<pre><code data-lang="bash">set -euo pipefail
+export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
+rl run dev.build -- --skip-wasm
+out=.tmp/c0
+bench=components/caldril-vm/hosting/dotnet/benchmarks/prepared-program
+fixtures=components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs
+cpu=7
+for variant in metered unmetered; do
+  disable=OFF
+  if [[ $variant == unmetered ]]; then disable=ON; fi
+  cmake -S vm -B "$out/$variant" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 -DBUILD_TESTING=OFF \
+    -DRILL_VM_BENCHMARK_NO_C0="$disable"
+  cmake --build "$out/$variant" --target caldril-run caldril-trace
+done
+bin/caldril-compile compile "$bench/policy.ts" -o "$out/policy.rmod"
+bin/caldril-compile compile "$bench/ScopeFacade.caldril" --no-stdlib -o "$out/ScopeFacade.rmod"
+bin/caldril-compile compile "$bench/ScopePolicy.rproj" -r "$out/ScopeFacade.rmod" \
+  --package-view "ScopeFacade=$bench/ScopeFacade.view.json" -o "$out/ScopePolicy.rmod"
+for fixture in grid-astar access-policies; do
+  bin/caldril-compile compile "$fixtures/$fixture/"*.rproj -o "$out/$fixture.rmod"
+done
+g++-13 -std=c++20 -O2 -g -Wall -Wextra -Wpedantic -Werror -Ivm/include \
+  "$bench/benchmark.cpp" -L"$out/metered" -lcaldril_host -o "$out/bench"
+libs=(bin/std/Caldril.TypeScript.Runtime.rmod bin/std/Std.rmod bin/std/Prelude.rmod)
+for batch in 0 1; do
+  variants=(metered unmetered)
+  if [[ $batch == 1 ]]; then variants=(unmetered metered); fi
+  for variant in "${variants[@]}"; do
+    export LD_LIBRARY_PATH="$PWD/$out/$variant"
+    taskset -c "$cpu" "$out/bench" --whole 5000 \
+      "$out/policy.rmod" "${libs[@]}" &gt; "$out/$variant-set-$batch.log"
+    taskset -c "$cpu" "$out/bench" --scopes --whole 5000 \
+      "$out/ScopePolicy.rmod" "$out/ScopeFacade.rmod" "${libs[@]}" &gt; "$out/$variant-scopes-$batch.log"
+  done
+done
+unset LD_LIBRARY_PATH</code></pre>
+<p>Group the <code>request_sample_us &lt;case&gt; &lt;value&gt;</code> rows from the two batches by variant and case.
+For the corpus use a monotonic clock around each subprocess.
+Repeat the following timing commands with alternating fixture and variant order, and verify the output against <code>expected.txt</code> after timing.
+Run the trace command separately and count instruction rows (the last line is the exit record).</p>
+<pre><code data-lang="bash">taskset -c "$cpu" "$out/$variant/caldril-run" "$out/$fixture.rmod" \
+  --module-path bin/std --allow all --report-instructions
+taskset -c "$cpu" "$out/$variant/caldril-trace" "$out/$fixture.rmod" \
+  --module-path bin/std --allow all &gt; "$out/$variant-$fixture.out" 2&gt; "$out/$variant-$fixture.trace"</code></pre>
+<p>Input SHA-256 digests</p>
+<table>
+<thead>
+<tr><th>RMOD</th><th>SHA-256</th></tr>
+</thead>
+<tbody>
+<tr><td>ScopeFacade</td><td><code>9fa508abe6bbaa050e62c04635956b6ab990de3c2cef30a890a875c2def1a79b</code></td></tr>
+<tr><td>ScopePolicy</td><td><code>f0b666a826df42fc055c11e92fe0ba565d9ec5e907c541fd4ec507f08085ddc9</code></td></tr>
+<tr><td>access-policies</td><td><code>8ae3aae025913ae9b4d337176c9eede5d77f6ea52416d11422a22ee69465ad04</code></td></tr>
+<tr><td>grid-astar</td><td><code>e90d3c26b51a77023fafde1eb2500afbc91f8bef614fe8879fb58fe2d3d335db</code></td></tr>
+<tr><td>policy</td><td><code>1c273e96cf8a78685a6073db9315a3e13ed235ec4ed893f7d77fa95597144a1a</code></td></tr>
+<tr><td>Caldril.TypeScript.Runtime</td><td><code>8e6208485c1949de7a90d8087bca4b810068eede9fc4c748276535e6b8451aa9</code></td></tr>
+<tr><td>Std</td><td><code>1ef1420b35ba8faf2ba680da99e971d32c4fb8a25dae1bd5f4765330b9924b72</code></td></tr>
+<tr><td>Prelude</td><td><code>9ca61478135f7f676939ca9e8505c08a52c4a15bc441599d0b699bce2fcfc2cb</code></td></tr>
+</tbody>
+</table>
+</section>
+</article>

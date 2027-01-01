@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the checker port, wave 2: inference, iteration types and async</title>
+<article id="WVTSD4V2TZ" data-kind="log">
+<h1>Phase 3: the checker port, wave 2: inference, iteration types and async</h1>
+<p>History: the design note of wave 2, stream 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Stream 3 of the wave-2 split in <a href="05-checker-port.html">05</a> section 4. It finishes <code>inference.go</code> and translates the iteration-types resolver, the generator types and the async function return rules, from upstream <code>502a981</code> (<code>tsc/internal/checker</code>).
+Branch <code>ts-phase3-w2-inference</code>, based on <code>ts-phase3</code> at <code>b9e6b7a</code>.
+Date: 2026-11-26.</p>
+<section id="XC9CJ3KHYG" data-kind="section">
+<h2>1. What is ported</h2>
+<table>
+<thead>
+<tr><th>File</th><th>Upstream</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Checker.Inference.cs</code> (extended)</td><td><code>inference.go</code>, <code>checker.go</code>, <code>mapper.go</code></td><td>inferToTemplateLiteralType; the <code>[...T, ...U]</code>, <code>[...T, ...rest]</code> and <code>[...rest, ...T]</code> tuple middles; reverse mapped types (inferTypeForHomomorphicMappedType, createReverseMappedType, isPartiallyInferableType, inferReverseMappedType with its two caches and expanding stacks, resolveReverseMappedTypeMembers, getTypeOfReverseMappedSymbol, getLimitedConstraint, replaceIndexedAccess, instantiateReverseMappedType); intra-expression inference sites, consumed when the fixing mapper fixes a type parameter; instantiateTypeWithSingleGenericCallSignature with getUniqueTypeParameters, mergeInferences, hasOverlappingInferences and the full instantiateSignatureInContextOf</td></tr>
+<tr><td><code>Checker.Iteration.cs</code></td><td><code>checker.go</code></td><td>The iteration-types resolver: the sync and async resolvers and their global types, getIteratedTypeOrElementType, checkIteratedTypeOrElementType, getIterationTypesOfIterable (cache keyed by type id and <code>use &amp; CacheFlags</code>, bypassed when reporting over a cached failure), the fast and slow paths for iterables and iterators, getIterationTypesOfMethod, getIterationTypesOfIteratorResult, getAsyncFromSyncIterationTypes, and the diagnostics (not iterable, deferred as upstream defers them; <code>next</code>, <code>return</code> and <code>throw</code> protocol errors; the sent-type checks of for-of, spread, destructuring and <code>yield*</code>)</td></tr>
+<tr><td><code>Checker.Generators.cs</code></td><td><code>checker.go</code>, <code>utilities.go</code></td><td>checkYieldExpression, getYieldedTypeOfYieldExpression, checkAndAggregateYieldOperandTypes, getContextualIterationType, getContextualTypeForYieldOperand, checkGeneratorInstantiationAssignabilityToReturnType, unwrapReturnType, createGeneratorType, getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded</td></tr>
+<tr><td><code>Checker.Async.cs</code></td><td><code>checker.go</code></td><td>The awaited types (moved from <code>Checker.Seams.cs</code>, now with errorNode and message, cached in <code>cachedTypes</code> as upstream), getPromisedTypeOfPromiseEx with its diagnostics, createPromiseType, createPromiseLikeType, createPromiseReturnType, checkAsyncFunctionReturnType, isUnwrappedReturnTypeUndefinedVoidOrAny</td></tr>
+<tr><td><code>Relater.TemplateLiterals.cs</code></td><td><code>relater.go</code>, <code>utilities.go</code></td><td>isTypeMatchedByTemplateLiteralType, inferTypesFromTemplateLiteralType, inferFromLiteralPartsToTemplateLiteral, isValidTypeForTemplateLiteralPlaceholder, isValidNumberString, isValidBigIntString</td></tr>
+<tr><td><code>Checker.ReportingSupport.cs</code></td><td><code>relater.go</code>, <code>checker.go</code></td><td>Stand-ins: checkTypeAssignableTo and its Ex and AndOptionallyElaborate forms (relation plus one message, no elaboration), reportDiagnostic, addDeferredDiagnostic, produceDeferredDiagnostics, errorAndMaybeSuggestAwait</td></tr>
+<tr><td><code>TypePrinter.ExpandedParameters.cs</code></td><td><code>nodebuilderimpl.go</code></td><td>getExpandedParameters: a tuple rest parameter prints as its elements</td></tr>
+<tr><td><code>Diagnostics.Iteration.cs</code></td><td><code>diagnostics_generated.go</code></td><td>The 28 messages these paths report</td></tr>
+</tbody>
+</table>
+<p>Edits to shared files, all small, are listed in section 5.</p>
+</section>
+<section id="0BH0C3T7H5" data-kind="section">
+<h2>2. Measurement</h2>
+<p><code>.types</code> agreement, attempted lines matched:</p>
+<table>
+<thead>
+<tr><th></th><th>Default sample (277 compared)</th><th>Every eligible case (8,640 compared)</th></tr>
+</thead>
+<tbody>
+<tr><td>Before (<code>b9e6b7a</code>)</td><td>10,237 of 10,690 (95.8%), 224 fully matched</td><td>433,445 of 467,511 (92.7%), 6,988 fully matched</td></tr>
+<tr><td>After</td><td>10,298 of 10,690 (96.3%), 232 fully matched</td><td>435,704 of 467,511 (93.2%), 7,129 fully matched</td></tr>
+</tbody>
+</table>
+<p>Per case on every eligible case: 214 cases improve and one line regresses (<code>inferTypes1.ts:184</code>, where upstream reuses the declared type node <code>(...args: [boolean]) =&gt; any</code> and our printer, with getExpandedParameters, prints <code>(args_0: boolean) =&gt; any</code>).</p>
+<p>The largest gains: <code>intraExpressionInferences</code> 183 → 0, <code>stringMappingOverPatternLiterals</code> 161 → 1, <code>genericFunctionInference1</code> 137 → 5, <code>templateLiteralTypes4</code> 104 → 19, the <code>reverseMapped*</code> cases (most to 0), <code>types.asyncGenerators.es2018.1</code> and <code>.2</code> 81 → 0, <code>mappedTypeRecursiveInference</code> 62 → 0, <code>restTuplesFromContextualTypes</code> 61 → 12. By category, "ours unknown where the baseline has a type" fell from 1,015 to 288 and "type arguments differ" from 592 to 354.</p>
+<p>The floor in <code>TypeBaselineTests</code> is raised to 96% on the default sample and 93% on every eligible case (85% on slices and filtered runs, as before).
+The <code>.symbols</code> comparison is unchanged (291,121 matched, 633 mismatched).
+<code>Caldril.TypeScript.Frontend.Tests</code>: 243 passed.
+Lowering still uses <code>StubTypes</code>, so no runtime behaviour changed and the WASM parity run does not apply.</p>
+</section>
+<section id="N9MS7TR9QF" data-kind="section">
+<h2>3. Still stubbed or deferred</h2>
+<ul>
+<li><strong>Variance.</strong> inferFromAliasTypeArguments passes no alias variances and reference type arguments use <code>GetVariances</code>, which is null until the relater stream computes variances.</li>
+<li><strong>Reporting.</strong>
+The <code>CheckTypeAssignableTo</code> stand-ins report the head message (or "Type '{0}' is not assignable to type '{1}'.") with the literal source type, without elaboration or message chains.
+<code>CheckerDiagnostic</code> has no related information, so "Did you forget to use 'await'?" and the chained <code>this</code>-context detail of a thenable error are dropped.
+The diagnostic list does not deduplicate as upstream's <code>DiagnosticsCollection.Add</code> does, so a node whose type is computed twice can report twice.</li>
+<li><strong>Deferred diagnostics.</strong>
+Reading <code>Checker.Diagnostics</code> produces them; the statement stream's getDiagnostics should call <code>ProduceDeferredDiagnostics</code> after checkSourceFile.</li>
+<li><strong>Callers that are the statement stream's.</strong> checkAsyncFunctionReturnType and checkGeneratorInstantiationAssignabilityToReturnType with an error node (checkSignatureDeclaration, with "A generator cannot have a 'void' type annotation."), and isUnwrappedReturnTypeUndefinedVoidOrAny (checkReturnStatement and the missing-return checks). checkGrammarYieldExpression is a grammar check.</li>
+<li><strong>Known gaps measured above that are other streams'.</strong> Async generators passed to a <code>const</code> type parameter keep widened literals because <code>Awaited&lt;T&gt;</code> is not assignable to <code>T</code> in the simplified relater, which filters the contextual return type away (<code>typeParameterConstModifiersReturnsAndYields</code>).
+Shadowed type parameters print unrenamed (<code>T_1</code>), and declared type nodes are not reused (the printer).
+Narrowing of iterated values is flow.</li>
+<li><strong>Upstream differences kept deliberately.</strong> getPropertyNameForKnownSymbolName (flow.go, in <code>Checker.Seams.cs</code>, unchanged) returns null where upstream returns an internal name no property has; the slow iterable path treats null as no method, which is the same result. isValidBigIntString recognises upstream's scanner's bigint literals directly rather than running a scanner.
+A placeholder with no delimiter consumes one code point of a UTF-16 string, as upstream's DecodeJSStringRune does over UTF-8.</li>
+</ul>
+</section>
+<section id="0DJASW57N3" data-kind="section">
+<h2>4. Interfaces other streams rely on</h2>
+<ul>
+<li><code>GetIteratedTypeOrElementType(use, inputType, sentType, errorNode, checkAssignability)</code> and <code>CheckIteratedTypeOrElementType(use, inputType, sentType, errorNode)</code>: signatures unchanged.</li>
+<li><code>GetIterationTypesOfIterable(t, use, errorNode)</code>, <code>GetIterationTypeOfIterable(use, kind, t, errorNode)</code>, <code>GetIterationTypesOfGeneratorFunctionReturnType(t, isAsync)</code> and <code>GetIterationTypeOfGeneratorFunctionReturnType(kind, t, isAsync)</code>, with <code>IterationTypes</code> and <code>IterationTypeKind</code>.</li>
+<li><code>CheckAwaitedType(t, withAlias, errorNode, diagnosticMessage = null)</code>: the message is optional, so wave-1 call sites still compile.
+Also <code>GetAwaitedType(Ex)</code>, <code>GetAwaitedTypeNoAlias(Ex)</code>, <code>GetAwaitedTypeOfPromise(Ex)</code>, <code>GetPromisedTypeOfPromise</code>, <code>UnwrapAwaitedType</code>, <code>CreatePromiseType</code>, <code>CreatePromiseLikeType</code>, <code>CreatePromiseReturnType</code>.</li>
+<li><code>CheckAsyncFunctionReturnType(node, returnTypeNode)</code>, <code>CheckGeneratorInstantiationAssignabilityToReturnType(returnType, functionFlags, errorNode)</code>, <code>IsUnwrappedReturnTypeUndefinedVoidOrAny(fn, returnType)</code>, <code>UnwrapReturnType(returnType, flags)</code>.</li>
+<li><code>ResolveReverseMappedTypeMembers(t)</code> (now in <code>Checker.Inference.cs</code>, an instance method), <code>GetTypeOfReverseMappedSymbol(symbol)</code>, <code>InferTypeForHomomorphicMappedType(source, target, constraint)</code>.</li>
+<li><code>AddIntraExpressionInferenceSite(context, node, type)</code> and <code>InferenceContext.IntraExpressionInferenceSites</code>.</li>
+<li><code>InstantiateSignatureInContextOf(signature, contextualSignature, inferenceContext, compareTypes)</code>, checker.go's form, beside the relater's simplified two-argument one in <code>Relater.cs</code>.</li>
+<li><code>IsTypeMatchedByTemplateLiteralType(source, target, compareTypes)</code>, <code>InferTypesFromTemplateLiteralType</code>, <code>IsValidNumberString</code>, <code>IsValidBigIntString</code>.</li>
+<li><code>GetExpandedParameters(signature, skipUnionExpanding)</code>.</li>
+</ul>
+</section>
+<section id="WPJTAK7C7S" data-kind="section">
+<h2>5. Notes for the integrator</h2>
+<p>Edits outside this stream's files:</p>
+<ul>
+<li><code>Checker.Seams.cs</code>: the awaited-type, iteration and reverse-mapped sections and the two caches are removed (moved to the files above); the header's function list and "Modified" sentence are updated.
+The flow stream edits the same header sentence, so expect a textual conflict there.</li>
+<li><code>Checker.Signatures.cs</code>: checkAndAggregateYieldOperandTypes, the promise type constructors, unwrapReturnType, the iteration widening helper and createGeneratorType are removed (moved); in getReturnTypeFromBody the async awaited checks pass upstream's message, the generator widening passes the iteration kind, and the next type falls back to the contextual iteration type.</li>
+<li><code>Checker.Expressions.cs</code>: intra-expression sites in checkArrayLiteral and checkObjectLiteral, their clearing in checkExpressionWithContextualType, the await message in checkAwaitExpression; the instantiateTypeWithSingleGenericCallSignature stub and checkYieldExpression (moved) removed.</li>
+<li><code>Checker.Contextual.cs</code>: the YieldExpression case of getContextualType, the generator branches of getContextualTypeForReturnExpression and getContextualReturnType, and the header.</li>
+<li><code>Checker.Instantiation.cs</code>: instantiateTypeWorker calls instantiateReverseMappedType.</li>
+<li><code>Checker.TypeOfSymbol.cs</code>: checkRightHandSideOfForOf uses ForAwaitOf for <code>for await</code>.</li>
+<li><code>Checker.TypeConstruction.cs</code>: isTypeMatchedByTemplateLiteralOrStringMapping uses the three-argument matcher.</li>
+<li><code>Checker.cs</code>: the <code>Diagnostics</code> getter produces the deferred diagnostics first.</li>
+<li><code>TypePrinter.cs</code>: reverse mapped property and index placeholders (shouldUsePlaceholderForProperty, which stops unbounded printing of recursive reverse mapped types) and getExpandedParameters in SignatureToText.</li>
+<li><code>Ast/AstBuilder.cs</code>: a type alias whose type is <code>intrinsic</code> builds an IntrinsicKeyword node, as upstream's parser does.
+Without it every intrinsic lib alias (Uppercase, Lowercase, Capitalize, Uncapitalize, NoInfer) was an error.</li>
+<li><code>tests/.../TypeBaselineTests.cs</code>: the floors.</li>
+</ul>
+<p>Duplicates to expect, keeping the other stream's translation:</p>
+<ul>
+<li>Relater stream: everything in <code>Relater.TemplateLiterals.cs</code>, <code>CheckTypeAssignableTo</code> and its relatives and <code>ReportDiagnostic</code> in <code>Checker.ReportingSupport.cs</code>, and possibly the four-argument <code>InstantiateSignatureInContextOf</code>.
+Once the relater translates isTypeMatchedByTemplateLiteralType, its two-argument simplification in <code>Relater.cs</code> goes.</li>
+<li>Statement stream: <code>AddDeferredDiagnostic</code>, <code>ProduceDeferredDiagnostics</code>, <code>ErrorAndMaybeSuggestAwait</code>, <code>NewDiagnosticForNode</code>, and any message in <code>Diagnostics.Iteration.cs</code> it also adds.</li>
+<li>Flow stream: <code>IncludeUndefinedInIndexSignature</code> (flow.go) in <code>Checker.Iteration.cs</code>.</li>
+</ul>
+</section>
+</article>

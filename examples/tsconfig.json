@@ -1,0 +1,21 @@
+{
+    "compilerOptions": {
+        "strict": true,
+        "noEmit": true,
+        "noLib": true,
+        "target": "esnext",
+        "module": "esnext",
+        "moduleResolution": "bundler",
+        "moduleDetection": "force",
+        "allowImportingTsExtensions": true,
+        "types": [],
+        "paths": {
+            "caldril:*": ["../components/caldril-compiler/src/csharp/Caldril.TypeScript.Runtime/Library/*.ts"],
+            "Carriers/*": ["./dispatch/*"]
+        }
+    },
+    "include": [
+        "**/*.ts",
+        "../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Library/lib.profile.d.ts"
+    ]
+}

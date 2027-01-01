@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Register reuse and call-window costs</title>
+<article id="WBMZ9HJHBM" data-kind="log">
+<h1>Register reuse and call-window costs</h1>
+<p>Measured on <code>61929d1e</code> (2026-12-02).
+This is the analysis for D12 and the frame cap of C0 metering.
+D8 is the opcode list planned for the v7 break; D12, measuring the call window and locals first.
+</p>
+<p>Two hand-edited RMOD v6 bodies took the 30-scope request from <strong>2,722 to 2,202 dispatches</strong> (<strong>19.10%</strong> fewer) and from <strong>96.5460 to 84.5680 µs</strong> median on the Release Host ABI.
+The same two bodies yielded a <strong>1,680-dispatch</strong> projection with the v7 call and array forms.
+The benchmark still made 63 native calls and returned the same host decision.
+For the whole program, the model assigns 480 saved dispatches to reuse and local promotion, and another 555 to v7.
+Those estimates include the shipped interpreter's preservation of ordinary caller registers, which needs to be stated in the execution rule before promotion across calls becomes an emitter guarantee.</p>
+<section id="2DH41KQERP" data-kind="section">
+<h2>1. Inputs and baseline</h2>
+<p>The Set policy and the 3- and 30-scope facade requests are the prepared-program benchmark fixtures.
+The request operation was <code>createOrder</code> and the final scoped input was <code>orders.write</code>.
+The benchmark verified the typed decision and the native call counts.
+The corpus cases, <code>grid-astar</code> and <code>access-policies</code>, exercise array indexing and run-time type tests heavily, respectively.
+Their native stdout matched the checked-in <code>expected.txt</code> files byte for byte.</p>
+<p>The policy trace uses the benchmark's native callbacks, prepared loading, the root-isolate trace callback and one-unit stepped Host ABI drives.
+The corpus trace uses <code>bin/caldril-trace</code> with dependencies and grants as in the assessment.
+For each trace event the analysis joins module, function, PC and opcode to the RMOD instruction and operands.
+For shared display names it checks the next boundary within the same body where that can distinguish them.
+Every dispatched PC/opcode matched static code.
+The call-window counts use actual call arities from the function/import metadata or the instruction.
+For patched template calls it uses the target template's physical frame arity.
+An argument move writes a Transport window slot subsequently read by a call.
+A result move reads the producing call's <code>r0</code>.
+A move serving both roles is counted once.
+The raw split is resolved for every case.
+Remaining ambiguity affected only estimated savings at 46 grid-astar and 44 access-policies dispatches, including movements classified as retained when the candidate bodies disagreed.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Dispatches</th><th align="right">MOV (% of dispatches)</th><th align="right">LD_LOCAL (%)</th><th align="right">ST_LOCAL (%)</th><th align="right">All three</th><th align="right">Args only</th><th align="right">Result only</th><th align="right">Both</th><th align="right">Call window</th><th align="right">Window share</th><th align="right">Other MOV</th></tr>
+</thead>
+<tbody>
+</tbody>
+</table>
+<p>| Set | 1,122 | 257 (22.91%) | 135 (12.03%) | 40 (3.57%) | 38.50% | 122 | 99 | 0 | 221 | 19.70% | 36 | | 3 scopes | 751 | 177 (23.57%) | 60 (7.99%) | 14 (1.86%) | 33.42% | 48 | 95 | 0 | 143 | 19.04% | 34 | | 30 scopes | 2,722 | 690 (25.35%) | 384 (14.11%) | 95 (3.49%) | 42.95% | 372 | 284 | 0 | 656 | 24.10% | 34 | | grid-astar | 1,610,135 | 423,221 (26.28%) | 315,651 (19.60%) | 72,066 (4.48%) | 50.36% | 263,410 | 116,286 | 2,222 | 381,918 | 23.72% | 41,303 | | access-policies | 822,893 | 248,240 (30.17%) | 126,928 (15.42%) | 27,778 (3.38%) | 48.97% | 125,180 | 71,456 | 0 | 196,636 | 23.90% | 51,604 |</p>
+<p>Every count in this table is a dispatch.
+The Host ABI separately charged <strong>1,597</strong>, <strong>1,209</strong> and <strong>3,720</strong> units for Set, 3 scopes and 30 scopes.
+Allocation, frame and variable-work charges explain why those totals exceed the trace lengths.
+For example, the runtime initializer accounts for 436 dispatches and 789 charged units in the Set request.
+The Caldril benchmark floor returned 1 in 11 dispatches and 30 charged units.
+Its 0.8220 µs median entry interval includes the ABI drive and result query, so it is a poor marginal cost for removing a move.</p>
+<section id="20TBXTSXDN" data-kind="section">
+<h3>Static RMOD code</h3>
+<p>The capture writes the full ordered trace, <code>caldril-disassemble</code> disassembly, decoded RMOD operands and frame metadata, a dispatch-weighted row for each executed site, and the opcode histogram.
+Static figures cover every closed and callable template body, regardless of whether it ran.
+The 3- and 30-scope requests load the same code.</p>
+<table>
+<thead>
+<tr><th>Module</th><th align="right">Closed bodies</th><th align="right">Callable template bodies</th><th align="right">Code bytes</th><th align="right">Instructions</th></tr>
+</thead>
+<tbody>
+<tr><td>policy</td><td align="right">7</td><td align="right">0</td><td align="right">5,536</td><td align="right">959</td></tr>
+<tr><td>ScopePolicy</td><td align="right">5</td><td align="right">0</td><td align="right">1,155</td><td align="right">205</td></tr>
+<tr><td>ScopeFacade</td><td align="right">5</td><td align="right">0</td><td align="right">85</td><td align="right">19</td></tr>
+<tr><td>GridAstar</td><td align="right">97</td><td align="right">8</td><td align="right">43,610</td><td align="right">7,636</td></tr>
+<tr><td>AccessPolicies</td><td align="right">171</td><td align="right">0</td><td align="right">77,833</td><td align="right">13,508</td></tr>
+<tr><td>Caldril.TypeScript.Runtime</td><td align="right">173</td><td align="right">11</td><td align="right">44,115</td><td align="right">7,723</td></tr>
+<tr><td>Std</td><td align="right">296</td><td align="right">95</td><td align="right">70,457</td><td align="right">13,210</td></tr>
+<tr><td>Prelude</td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">0</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="F9GC0SKJKR" data-kind="section">
+<h2>2. What the verifier permits</h2>
+<p>The TypeScript frontend uses <code>Caldril.Backend</code>.
+At this revision <a href="../components/caldril-compiler/src/csharp/Caldril.Backend/Emission/FunctionEmitter.cs"><code>FunctionEmitter.cs</code></a> already recycles expression temporaries in <code>Acquire</code> and <code>Release</code>, keyed by exact IR type.
+The amendment's roughly one register per 11 code bytes describes the reported frame-cap case.
+It does not describe the allocator here.
+For example, <code>check</code> declares 17 registers for 459 code bytes, and access-policies <code>main</code> declares 73 for 12,209 bytes.
+The emitter maps each IR variable to a typed local slot, emits <code>ST_LOCAL</code> for assignments, and issues a new <code>LD_LOCAL</code> for each expression read.
+It lowers tree expressions without tracking variable live ranges or coalescing the load with its uses.
+The VM fills argument locals on entry, the compiler evaluates all arguments before staging any, and nested calls can clobber the result window.
+These are the reasons for the local and staging traffic.</p>
+<table>
+<thead>
+<tr><th>Class</th><th>Counted opportunity</th><th>Constraint</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>(a)</strong> Reuse and coalesce in v6</td><td>Coalesce same-descriptor producer/copy pairs and remove scalar copies whose destination is dead. Route selected existing slot loads or small integer/Boolean constants straight to a fixed argument slot. Reusing a numbered register without removing an instruction saves a frame slot alone.</td><td><code>VM-VAL-002</code> and <code>VM-VER-013/014/015</code> fix a register's kind, role and exact type for its whole function. The allocator must check interference across branches, calls and handlers. An <code>i64</code> to <code>i32</code> move can mean low-half extraction, so matching liveness cannot turn it into a rename. <code>VM-VER-012(3)</code> requires typed wide arithmetic and conversions, so v6 Transport slots cannot generally take over computation.</td></tr>
+<tr><td><strong>(b)</strong> Keep variables in typed registers</td><td>Promote non-addressed ordinary scalar-slot variables and references. Alias a load to the current value when its lifetime permits, and route an assignment producer to that register when the producer's old value dies. Keep one entry load for each promoted incoming value.</td><td><code>VM-EXEC-004</code>, <code>VM-VER-004</code> and <code>VM-VER-008(1)</code> distinguish locals, registers and aggregate storage and require room for arguments as locals. Preserve address and capability roles under <code>VM-VER-005</code> and <code>VM-VER-011</code>. <code>VM-VER-014</code> and <code>VM-GC-004/005</code> require equivalent type evidence and a correctly traced slot for each live reference.</td></tr>
+<tr><td><strong>(c)</strong> Explicit argument base and result destination</td><td>Forward a result into its typed consumer slot. Point the call at a contiguous typed tuple where available. A tuple scattered across registers can still require packing or a different allocation.</td><td><code>VM-EXEC-005/006/008</code> and <code>VM-VER-008/009</code> mandate the v6 window and fixed indirect receiver. A v7 load must verify base plus arity without overflow, receiver and argument compatibility, and the exact result at the destination. Reuse the closure signature evidence in <code>VM-LOAD-015</code> and <code>VM-VER-019</code>. Read any overlapping inputs before writing the result. Preserve the call target, closure/virtual/interface rules, grant checks and aggregate-return copy.</td></tr>
+<tr><td><strong>(d)</strong> D8 opcodes</td><td>Replace an intrinsic dispatch with one opcode, then remove its remaining argument and result copies. For the matched shapes, fuse the exact index check, the length conversion or the exact type witness.</td><td>Keep element kinds, bounds, tag and reference/write barriers, as well as charge-before-work and trap behavior. An unrepresentable Number index follows today's <code>-1</code> path. <code>CAST</code> preserves null and checks assignability. Type tests and casts resolve a pinned exact type and retain the work charge for hierarchy/interface checks and any box. <code>F64_REM</code> keeps the current deterministic truncated-quotient operation and its signed zeros and NaNs.</td></tr>
+<tr><td><strong>(e)</strong> Retain</td><td>Keep address, capability, generic, narrowing, spills and unresolved or still-required packing moves where applicable. Keep copies when another use still needs the original slot or a staged tuple has multiple possible reaching definitions.</td><td>The analyzer leaves handler bodies and address-bearing locals out of promotion. Captured cells, addressable aggregates, module state and host borrowed values retain their existing representation and lifetime.</td></tr>
+</tbody>
+</table>
+<p><a href="../components/caldril-compiler/src/csharp/Caldril.Backend/Emission/FunctionEmitter.Structs.cs"><code>FunctionEmitter.Structs.cs</code></a> uses frame byte ranges and <code>LD_LOCAL_ADDR</code> for aggregate locals, with reference offsets for tracing.
+An alias local holds an address token.
+<code>VM-GC-008/009/010</code> tie that token to an extent and frame or heap owner.
+The analysis does not coalesce it with a value register or extend a borrow.
+The Host ABI's <code>CONTRACT-HOST-008(6)</code> limits native <code>rill_value</code> borrows to their callback.
+<code>VM-VAL-003</code> and <code>VM-GC-007(3)</code> distinguish live references, retired identities and pins.
+The GC scans declared slots in all live frames and includes stale contents until they are overwritten or the frame exits.
+Preserving live roots is required even when a copy is dead as a bytecode operand.
+Reusing a typed reference cell can change retention of dead roots and therefore heap peaks or GC accounting.
+Production verification should exercise collection and trap paths as well as successful requests.</p>
+<section id="Z0YPJ7RH7K" data-kind="section">
+<h3>Caller preservation</h3>
+<p><a href="../spec/50-virtual-machine/07-execution-and-calls.html#VM-EXEC-004"><code>VM-EXEC-004(3)</code></a> guarantees that a normally returning fixed-window call preserves every caller register outside its result and argument registers (<code>r0</code> and <code>r1</code> through <code>rN</code>).
+The measured interpreter pushes a separate frame in <a href="../components/caldril-vm/src/runtime/vm/opcodes/call_ops.h"><code>CallOpcodeHandler::enter</code></a>, then <a href="../components/caldril-vm/src/runtime/vm/opcodes/control_flow_ops.h"><code>RET</code></a> pops it and writes the caller's <code>r0</code>.
+The native handler similarly publishes its result to <code>r0</code> and the selected synchronous intrinsics use the fixed window.
+The baseline already relies on preservation, for example <code>check</code> loads the loop index into typed <code>r9</code> at <code>0x0040</code>, calls <code>ScopeFacade</code> at <code>0x0045</code>, then reads <code>r9</code> at <code>0x0052</code>.
+The verifier checks the declarations and instruction operands.
+It does not infer per-PC kinds or promise a liveness contract across calls.
+The hand edits use this existing ordinary-register behavior.
+The conservative model also reports the savings when every call is treated as clobbering a promoted value.
+Exception transfer and aggregate returns require their own effects.
+For the explicit-window calls subsequently shipped in v7, the rule preserves every caller register except the encoded result destination.</p>
+</section>
+</section>
+<section id="M8F7KNNM1F" data-kind="section">
+<h2>3. Savings model</h2>
+<p>The classifier builds a control-flow graph and computes operand liveness on static code, then weights each eligible site by its exact trace count.
+It takes each <code>MOV</code>, <code>LD_LOCAL</code>, and <code>ST_LOCAL</code> once.
+It gives coalescing priority over promotion.
+It then assigns residual staging for a D8 intrinsic to (d), with other call-window savings in (c).
+(c) only credits an existing contiguous argument tuple or an immediately extracted typed result.
+(d) also counts non-move instructions for a matched conversion/check or exact-witness sequence.
+One intrinsic dispatch becomes one opcode dispatch, so the call replacement alone saves zero dispatches.
+Class (e) means the site is retained in this model.
+For example, a different allocation can expose more contiguous bundles.</p>
+<p>This is an instruction estimate for the recorded inputs.
+It assumes the transformation preserves useful work and the executed branch paths except where an opcode directly implements a removed check.
+The classifier is deliberately local at conflicting copies and joins, with no speculative layout of cold edges, inlining, redundant-branch removal or policy changes.
+The hand replays check the exercised path against runnable RMOD before the model is used for projections.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">(a) moves removed</th><th align="right">(b) accesses removed</th><th align="right">(b) entry loads added</th><th align="right">(c) moves removed</th><th align="right">(d) moves removed</th><th align="right">(e) retained</th><th align="right">Ambiguous dispatches</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">35</td><td align="right">143</td><td align="right">8</td><td align="right">74</td><td align="right">103</td><td align="right">77</td><td align="right">0</td></tr>
+<tr><td>3 scopes</td><td align="right">23</td><td align="right">55</td><td align="right">3</td><td align="right">94</td><td align="right">16</td><td align="right">63</td><td align="right">0</td></tr>
+<tr><td>30 scopes</td><td align="right">131</td><td align="right">352</td><td align="right">3</td><td align="right">283</td><td align="right">151</td><td align="right">252</td><td align="right">0</td></tr>
+<tr><td>grid-astar</td><td align="right">118,506</td><td align="right">259,891</td><td align="right">41,963</td><td align="right">64,213</td><td align="right">181,946</td><td align="right">186,382</td><td align="right">46</td></tr>
+<tr><td>access-policies</td><td align="right">55,580</td><td align="right">95,893</td><td align="right">18,719</td><td align="right">37,496</td><td align="right">119,213</td><td align="right">94,764</td><td align="right">44</td></tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Array get</th><th align="right">Array set</th><th align="right">Array length</th><th align="right">F64 remainder</th><th align="right">Type test</th><th align="right">Cast</th><th align="right">Index-check dispatches saved</th><th align="right">Length conversions saved</th><th align="right">Type witnesses saved</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">8</td><td align="right">18</td><td align="right">12</td><td align="right">5</td><td align="right">0</td><td align="right">0</td><td align="right">64</td><td align="right">12</td><td align="right">0</td></tr>
+<tr><td>3 scopes</td><td align="right">3</td><td align="right">3</td><td align="right">1</td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">12</td><td align="right">1</td><td align="right">0</td></tr>
+<tr><td>30 scopes</td><td align="right">30</td><td align="right">30</td><td align="right">1</td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">120</td><td align="right">1</td><td align="right">0</td></tr>
+<tr><td>grid-astar</td><td align="right">31,106</td><td align="right">20,691</td><td align="right">18,852</td><td align="right">6,163</td><td align="right">300</td><td align="right">681</td><td align="right">127,172</td><td align="right">17,457</td><td align="right">981</td></tr>
+<tr><td>access-policies</td><td align="right">11,647</td><td align="right">2,848</td><td align="right">10,465</td><td align="right">658</td><td align="right">25,898</td><td align="right">581</td><td align="right">38,496</td><td align="right">8,224</td><td align="right">26,479</td></tr>
+</tbody>
+</table>
+<p>The first six numeric columns count dispatched intrinsics.
+The last three count projected companion savings in (d) and are additional to the move column above.
+For instance, grid-astar gives 181,946 + 127,172 + 17,457 + 981 = <strong>327,556</strong> saved dispatches for (d).
+The model retains a producer if it has another use.
+For a Number index, it only credits the full conversion/round-trip check where the rounded index is dead apart from the use being folded.
+It counts the <code>-1</code> assignment only on traced edges where it ran.
+It does not assume non-null narrowing sequences can always be collapsed.
+For example, access-policies <code>decide</code> dispatched the type test at <code>0x09a3</code> 2,909 times.
+The original sequence loads the exact witness, stages the witness and object, calls intrinsic 86, then copies <code>r0</code> into <code>r34</code>.
+Class (a) can already stage the object directly from its local.
+<code>TYPE_TEST r34, object, exactType</code> then removes the three remaining companion dispatches at this site, for 8,727 in (d), while leaving the following <code>BR_FALSE</code> and keeping the original exact-type patch's target.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Baseline measured</th><th align="right">After (a)</th><th align="right">After (a)+(b)</th><th align="right">(a)+(b) saved under conservative call clobbering</th><th align="right">After (a)+(b)+(c)</th><th align="right">After all four</th><th align="right">Share of projected saving from (a)+(b)</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">1,122</td><td align="right">1,087</td><td align="right">952</td><td align="right">51</td><td align="right">878</td><td align="right">699</td><td align="right">40.19%</td></tr>
+<tr><td>3 scopes</td><td align="right">751</td><td align="right">728</td><td align="right">676</td><td align="right">44</td><td align="right">582</td><td align="right">553</td><td align="right">37.88%</td></tr>
+<tr><td>30 scopes</td><td align="right">2,722</td><td align="right">2,591</td><td align="right">2,242</td><td align="right">206</td><td align="right">1,959</td><td align="right">1,687</td><td align="right">46.38%</td></tr>
+<tr><td>grid-astar</td><td align="right">1,610,135</td><td align="right">1,491,629</td><td align="right">1,273,701</td><td align="right">128,854</td><td align="right">1,209,488</td><td align="right">881,932</td><td align="right">46.20%</td></tr>
+<tr><td>access-policies</td><td align="right">822,893</td><td align="right">767,313</td><td align="right">690,139</td><td align="right">62,945</td><td align="right">652,643</td><td align="right">460,231</td><td align="right">36.61%</td></tr>
+</tbody>
+</table>
+</section>
+<section id="57CEGV8ST9" data-kind="section">
+<h2>4. Hand conversions</h2>
+<p>The <a href="../scripts/analysis/regalloc/examples/assemble.py">v6 edit lists</a> name original PCs and preserve their exact slot descriptors.
+The rewriter resolves branch targets and relocates type patches and indirect-call evidence.
+It submits the module to the repository's RMOD verifier and writer, then the native VM loads and verifies the rewritten bodies during preparation or <code>bin/caldril-trace</code> startup.
+Changing the edited <code>check</code> iterator register <code>r8</code> from <code>F64</code> to <code>I32</code> was refused by the assembler verifier at the constant and subsequent comparison.
+Debug spans are omitted on the four rewritten bodies.
+All other bodies, imports, dependency pins and declarations remain in their original modules.</p>
+<p>The <a href="../scripts/analysis/regalloc/examples/v7.py">v7 annotated lists</a> extend those same edits.
+They use symbolic register assignments, including three adjacent typed allocation arguments, and count the replacements at their original PCs.
+The script first checks that the old trace weights predict the observed v6 totals of each edited function.
+The VM accepts RMOD v6 here, so the v7 lists are projections.
+The untouched functions have their measured v6 dispatch counts in the full-case v7 column.
+The same applies to the prefix of <code>neighbours</code>, whose edits cover the final neighbour iteration and leave direction-array construction alone.</p>
+<table>
+<thead>
+<tr><th>Case and function</th><th align="right">Original dispatches</th><th align="right">v6 replay (a)+(b)</th><th align="right">v7 listing (a)+(b)+(c)+(d)</th><th>Original registers + locals</th><th>v6 registers + locals</th><th>Code bytes, original → v6</th></tr>
+</thead>
+<tbody>
+<tr><td>30 scopes <code>check</code></td><td align="right">1,258</td><td align="right">1,012</td><td align="right">705</td><td>17 + 2 = 19</td><td>14 + 0 = 14</td><td>459 → 384</td></tr>
+<tr><td>30 scopes <code>Array.includes&lt;string[]&gt;</code></td><td align="right">741</td><td align="right">467</td><td align="right">252</td><td>12 + 5 = 17</td><td>12 + 3 = 15</td><td>379 → 279</td></tr>
+<tr><td><strong>30 scopes, whole request</strong></td><td align="right"><strong>2,722</strong></td><td align="right"><strong>2,202</strong></td><td align="right"><strong>1,680</strong></td><td></td><td></td><td></td></tr>
+<tr><td>3 scopes <code>check</code></td><td align="right">151</td><td align="right">121</td><td align="right">84</td><td>17 + 2 = 19</td><td>14 + 0 = 14</td><td>459 → 384</td></tr>
+<tr><td>3 scopes <code>Array.includes&lt;string[]&gt;</code></td><td align="right">93</td><td align="right">62</td><td align="right">36</td><td>12 + 5 = 17</td><td>12 + 3 = 15</td><td>379 → 279</td></tr>
+<tr><td><strong>3 scopes, whole request</strong></td><td align="right"><strong>751</strong></td><td align="right"><strong>690</strong></td><td align="right"><strong>627</strong></td><td></td><td></td><td></td></tr>
+<tr><td>grid-astar <code>Set.has&lt;Constructed1&gt;</code></td><td align="right">156,049</td><td align="right">111,110</td><td align="right">58,627</td><td>20 + 10 = 30</td><td>20 + 2 = 22</td><td>920 → 680</td></tr>
+<tr><td>grid-astar <code>neighbours</code></td><td align="right">154,640</td><td align="right">140,978</td><td align="right">101,668</td><td>23 + 11 = 34</td><td>25 + 8 = 33</td><td>2,865 → 2,785</td></tr>
+<tr><td><strong>grid-astar, whole run</strong></td><td align="right"><strong>1,610,135</strong></td><td align="right"><strong>1,551,534</strong></td><td align="right"><strong>1,459,741</strong></td><td></td><td></td><td></td></tr>
+</tbody>
+</table>
+<p>In <code>check</code>, a typed register holds the scopes array and a second holds the iterator throughout the loop.
+The native <code>scope(i32)</code> still gets its original checked conversion and the same index.
+In <code>Array.includes</code>, the three incoming locals are copied once.
+The loop reuses the same typed iterator and retains the array and search string as roots.
+This is the array-get site in the edited body.
+The register numbers in the middle column are the ones the v6 VM executed.</p>
+<table>
+<thead>
+<tr><th>Original, from <code>0x00ed</code></th><th>v6 reuse and promotion</th><th>v7 array get</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LD_LOCAL r4, l0</code> and <code>LD_LOCAL r8, l2</code></td><td>Array and iterator already in <code>r4</code> and <code>r5</code></td><td>Same resident values</td></tr>
+<tr><td><code>F64_TO_I32</code>, <code>I32_TO_F64</code>, <code>F64_EQ</code>, <code>BR_TRUE</code>, optional <code>I32_CONST -1</code></td><td>Same check, with <code>r8</code> as the rounded index</td><td><code>ARR_GET_CHECKED_F64 r10, r4, r5</code></td></tr>
+<tr><td><code>MOV r1, r4</code>, <code>MOV r2, r5</code>, <code>CALL_INTRINSIC 11, 2</code>, <code>MOV r10, r0</code></td><td>Stages <code>r4</code> and <code>r8</code> in the fixed window and copies <code>r0</code> back to <code>r10</code></td><td>The opcode takes independent typed inputs and writes <code>r10</code> directly</td></tr>
+<tr><td><code>ST_LOCAL l4, r10</code> and <code>LD_LOCAL r10, l4</code></td><td>Compare the resident result directly</td><td>Same comparison</td></tr>
+</tbody>
+</table>
+<p>The <code>check</code> v7 allocation keeps the call groups <code>[witness, holdsRefs, size]</code> and <code>[operation, scopes, oneScopeArray]</code> contiguous.
+That lets <code>evaluate</code> use the first two members of the second group and <code>ArrayAppend</code> use the last two with no packing moves.
+For example, <code>CALL_IMPORT i6, index, 1, scopeString</code> takes the existing checked <code>i32</code> base and writes to a typed string register.
+<code>ARR_SET_I32</code> in the next operation takes independent array, index and string operands.
+The assertions and error paths are retained.</p>
+<p>In grid-astar, <code>Set.has</code> keeps its hash, probe, buckets, flags and found index resident.
+The v7 form lays out the hash witness next to its key and applies one <code>F64_REM</code> directly to the hash and Number length.
+<code>ARR_LEN_F64</code> and four checked array-get sites replace staging and conversions.
+The guarded nullable box-to-nonnull move stays.
+The edited portion of <code>neighbours</code> keeps iterator and offsets in <code>f64</code> registers.
+It retains the class/interface dispatch evidence and keeps the existing receiver and explicit argument adjacent at the two-argument calls.
+Its one-argument interface calls can name the existing receiver as the base.</p>
+<p>The native replays returned the exact scope result <code>kind=2 value=0 library=0 host_id=1</code> in both scoped cases.
+Charged units fell from 1,209 to 1,148 at 3 scopes and from 3,720 to 3,200 at 30. Native calls stayed at 9 and 63. Grid-astar exited 0 and its stdout SHA-256 <code>4694417cdc2197d97744ce938d4c1151f782fcad33d9fa732b63c46f074c214c</code> matched the original.
+The hand and model rows are independent.
+Hand placement removes local copies at joins where the classifier retains them.
+The whole-program model also gives credit to Runtime and facade bodies outside the examples.
+The validation used native execution.
+The v7 lists have no wall-clock or output measurement.</p>
+</section>
+<section id="GPE9DK7VBP" data-kind="section">
+<h2>5. Prepared-request time</h2>
+<p>Re-ran the <a href="prepared-program-design.html#EKE89WJ9G9">section 9 benchmark</a> with GCC 13.4.0 Release, Host ABI 2.5, pinned to logical CPU 7 on the same AMD Ryzen AI 9 HX 470 host.
+Preparation and destroy are outside the request interval.
+Each row uses 20 warm-ups and 200 trials.
+Set and both scope RMODs, Caldril.TypeScript.Runtime, Std and Prelude match the checksums in section 9. The separate rerun is the timing baseline used here.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Init dispatches</th><th align="right">Entry dispatches</th><th align="right">Init median / p95 (µs)</th><th align="right">Entry median / p95 (µs)</th><th align="right">Prepared request median / p95 (µs)</th><th align="right">Marginal slope used (ns/dispatch)</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">436</td><td align="right">686</td><td align="right">16.3405 / 19.8670</td><td align="right">20.4480 / 34.6450</td><td align="right">38.2820 / 61.0040</td><td align="right">22.79327</td></tr>
+<tr><td>3 scopes</td><td align="right">452</td><td align="right">299</td><td align="right">17.1370 / 22.6330</td><td align="right">11.6670 / 19.1160</td><td align="right">30.3060 / 52.5690</td><td align="right">25.63115</td></tr>
+<tr><td>30 scopes</td><td align="right">452</td><td align="right">2,270</td><td align="right">17.2620 / 22.5320</td><td align="right">77.5450 / 101.6300</td><td align="right">96.5460 / 124.3120</td><td align="right">22.79327</td></tr>
+</tbody>
+</table>
+<p>The hand-edited v6 requests measured <strong>28.6080 / 51.1160 µs</strong> median / p95 at 3 scopes and <strong>84.5680 / 109.8560 µs</strong> at 30. Their entry medians were 10.1035 and 65.6925 µs.
+The observed entry differences per removed dispatch were <code>(11.6670 − 10.1035) / 61</code> and <code>(77.5450 − 65.6925) / 520</code>.
+These are measured effective slopes for the two edits, including their frame effects.
+They come from adjacent independent benchmark series.
+The Set estimate borrows the 30-scope slope because there is no timed Set rewrite.</p>
+<p>For the following estimates, multiply cumulative saved dispatches from §3 by the slope and subtract from measured whole-request median.
+This treats the cost of the removed operations as similar to the hand edits, holds create/begin, native calls and useful intrinsic work at their baseline costs, and credits no extra benefit from a smaller frame or a cheaper replacement opcode beyond the calibrated rate.
+It does not assume p95 scales in the same way.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Baseline measured (µs)</th><th align="right">After (a)</th><th align="right">After (a)+(b)</th><th align="right">After (a)+(b)+(c)</th><th align="right">After all four</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">38.2820</td><td align="right">37.4842</td><td align="right">34.4071</td><td align="right">32.7204</td><td align="right">28.6404</td></tr>
+<tr><td>3 scopes</td><td align="right">30.3060</td><td align="right">29.7165</td><td align="right">28.3837</td><td align="right">25.9743</td><td align="right">25.2310</td></tr>
+<tr><td>30 scopes</td><td align="right">96.5460</td><td align="right">93.5601</td><td align="right">85.6052</td><td align="right">79.1547</td><td align="right">72.9550</td></tr>
+</tbody>
+</table>
+<p>With the conservative call-clobber rule, the same model gives <strong>37.1195</strong>, <strong>29.1782</strong> and <strong>91.8506 µs</strong> after (a)+(b) for Set, 3 scopes and 30 scopes.
+As a sensitivity check, attributing the entire measured phase time uniformly to its dispatches gives after-all medians of <strong>25.0904</strong>, <strong>22.6685</strong> and <strong>60.8672 µs</strong>, respectively.
+That calculation also apportions useful work, including native marshalling, across the removed copies.
+At 30 scopes it predicts 80.0803 µs after (a)+(b), compared with 84.5680 µs for the hand implementation.
+Use the marginal model for planning and measure the v7 build before drawing a latency or p95 conclusion.</p>
+</section>
+<section id="E2K194F1F0" data-kind="section">
+<h2>6. Frame headroom</h2>
+<p><code>VM-LOAD-019(5)</code> caps registers plus locals at 2,048 cells.
+The after column is a static interference-coloring estimate on the issued code.
+The model pins Transport, address, capability, token, type witness and GenericAbi registers, and shares an ordinary register only between equal descriptors with no interference.
+The model includes all encoded paths and retains handler frames.
+It does not translate locals in this column.
+Section 4 gives the actual v6 frames after doing so.
+The identity of the maximum can change when one large body compacts.</p>
+<table>
+<thead>
+<tr><th>Module</th><th align="right">Bodies</th><th>Largest original frame function</th><th align="right">Its code bytes</th><th>Original registers + locals</th><th>Largest after reuse</th><th align="right">Original headroom</th><th align="right">After headroom</th></tr>
+</thead>
+<tbody>
+<tr><td>AccessPolicies</td><td align="right">171</td><td>main</td><td align="right">12,209</td><td>73 + 41 = 114</td><td>main (73 + 41 = 114)</td><td align="right">1,934</td><td align="right">1,934</td></tr>
+<tr><td>GridAstar</td><td align="right">105</td><td>findPath</td><td align="right">3,301</td><td>36 + 20 = 56</td><td>main (40 + 15 = 55)</td><td align="right">1,992</td><td align="right">1,993</td></tr>
+<tr><td>ScopeFacade</td><td align="right">5</td><td>scope</td><td align="right">23</td><td>5 + 1 = 6</td><td>scope (5 + 1 = 6)</td><td align="right">2,042</td><td align="right">2,042</td></tr>
+<tr><td>ScopePolicy</td><td align="right">5</td><td>check</td><td align="right">459</td><td>17 + 2 = 19</td><td>check (16 + 2 = 18)</td><td align="right">2,029</td><td align="right">2,030</td></tr>
+<tr><td>Std</td><td align="right">391</td><td>decodeNextImpl</td><td align="right">3,173</td><td>305 + 13 = 318</td><td>normalize (127 + 11 = 138)</td><td align="right">1,730</td><td align="right">1,910</td></tr>
+<tr><td>Caldril.TypeScript.Runtime</td><td align="right">184</td><td>decimalText</td><td align="right">5,223</td><td>25 + 29 = 54</td><td>decimalText (18 + 29 = 47)</td><td align="right">1,994</td><td align="right">2,001</td></tr>
+<tr><td>policy</td><td align="right">7</td><td>Set.rebuild&lt;Constructed1&gt;</td><td align="right">1,962</td><td>22 + 15 = 37</td><td>Set.rebuild&lt;Constructed1&gt; (21 + 15 = 36)</td><td align="right">2,011</td><td align="right">2,012</td></tr>
+</tbody>
+</table>
+<p>Prelude contains no bodies.
+<code>frames.csv</code> gives the original and estimated reuse counts per function and template.
+The largest frame in these inputs is 318 cells, or 15.53% of the cap.
+The widest TypeScript body by frame count is access-policies <code>main</code> at 114 cells.
+Its estimated frame is still 114 under equal-descriptor reuse, which illustrates why reuse does not remove the need for the compile-time diagnostic.
+For the actual hand edits, the 30-scope <code>check</code> moves from 19 to 14 cells and the grid-astar Set lookup moves from 30 to 22.</p>
+</section>
+<section id="41RVM7BZZD" data-kind="section">
+<h2>7. Recommendation</h2>
+<p>Keep the 2,048-slot diagnostic first.
+Follow it with same-descriptor reuse, copy coalescing and promotion of non-addressed variables.
+On these prepared-program requests the estimated compiler-only gain is 170, 75 and 480 dispatches (15.15%, 9.99% and 17.63% of the originals), representing 40.19%, 37.88% and 46.38% of the total projected gain.
+With every call treated as clobbering, the corresponding gain is 51, 44 and 206 dispatches.
+Reconcile <code>VM-EXEC-004(3)</code> with the shipped caller preservation and specify the actual clobbers and roots before adopting promotion across calls.
+The two-function v6 replay shows that the larger saving can be made with today's VM and opcodes.</p>
+<p>Include D8 in the planned v7 break.
+The 30-scope case gains another 272 dispatches from D8 after the modeled reuse and general call work, while the two corpus extremes gain 327,556 and 192,412.
+Include the explicit base and destination in the v7 design for the ordinary call families, subject to the checks in §2.
+The disjoint estimates for that encoding are 74, 94 and 283 dispatches in the three prepared-program requests.
+Together (c)+(d) give a further 253, 123 and 555 dispatches, or about 5.77, 3.15 and 12.65 µs under the marginal model.
+The 30-scope hand listing independently finds 522 additional dispatches in its two edited bodies.
+The low-arity calls already offer gains with a base operand.
+The measured corpus also supports retaining the option to pack higher-arity calls when the register tuple is scattered.</p>
+<p>Plan the call encoding and opcode verifier together with the v7 change.
+Keep the existing trap order, grants, borrow boundaries, aggregate copies and C0 variable-work charges.
+The 30-scope v6 replay still measured 109.8560 µs at p95 with 63 native calls, so the separate per-scope facade work identified in the prepared-program assessment remains relevant.</p>
+</section>
+<section id="MAQHBANAT6" data-kind="section">
+<h2>As built</h2>
+<p>The before capture at <code>33db7fd0</code> reproduced all five dispatch totals in §1.
+The after capture used the same native development VM, fixtures, host callbacks and grants with the rebuilt compiler and libraries.
+All five stdout files matched byte for byte.
+The two corpus outputs also matched their checked-in expectations.</p>
+<table>
+<thead>
+<tr><th>Case</th><th align="right">Before</th><th align="right">After</th><th align="right">Saved</th><th align="right">Reduction</th><th align="right">§3 projected saving for (a)+(b)</th></tr>
+</thead>
+<tbody>
+<tr><td>Set</td><td align="right">1,122</td><td align="right">1,098</td><td align="right">24</td><td align="right">2.14%</td><td align="right">170</td></tr>
+<tr><td>3 scopes</td><td align="right">751</td><td align="right">741</td><td align="right">10</td><td align="right">1.33%</td><td align="right">75</td></tr>
+<tr><td>30 scopes</td><td align="right">2,722</td><td align="right">2,658</td><td align="right">64</td><td align="right">2.35%</td><td align="right">480</td></tr>
+<tr><td>grid-astar</td><td align="right">1,610,135</td><td align="right">1,525,034</td><td align="right">85,101</td><td align="right">5.29%</td><td align="right">336,434</td></tr>
+<tr><td>access-policies</td><td align="right">822,893</td><td align="right">804,928</td><td align="right">17,965</td><td align="right">2.18%</td><td align="right">132,754</td></tr>
+</tbody>
+</table>
+<p>At 30 scopes the emitter achieved 13.33% of the projected saving.
+Host ABI charged units were 1,597 → 1,573, 1,209 → 1,199 and 3,720 → 3,656.
+Each difference equals the number of removed dispatches.
+Native calls stayed at 0, 9 and 63.</p>
+<p>The allocator computes scalar interference across branches and loops and coalesces copies with equal descriptors.
+It promotes eligible non-addressed scalar locals, including values that survive calls under VM-EXEC-004(3).
+Parameter loads stay on the paths that read them.
+Within a block, a later read can reuse its parameter's loaded register until an assignment changes the parameter or overwrites that register.
+Moving a load to entry could add a unit under OPCODE-006(1) to paths that skip the read.
+The untaken-arm regression completes in 12 units on native and WebAssembly.
+An immediate reload into the same cell after a matching store can disappear because that reload writes the bits already there.
+Handler bodies and locals exposed through the <code>.rdbg</code> sidecar retain their slot layout.</p>
+<p>A frame holds only its pinned cells and the cells still in use.
+The emitter compacts an otherwise oversized frame where it can and reports VM-LOAD-019(5) on the resulting frame.</p>
+<table>
+<thead>
+<tr><th>Module</th><th>Largest frame</th><th>Registers + locals before</th><th>Registers + locals after</th></tr>
+</thead>
+<tbody>
+<tr><td>AccessPolicies</td><td><code>main</code></td><td>73 + 41 = 114</td><td>73 + 41 = 114</td></tr>
+<tr><td>GridAstar</td><td><code>findPath</code></td><td>36 + 20 = 56</td><td>36 + 20 = 56</td></tr>
+<tr><td>ScopeFacade</td><td><code>scope</code></td><td>5 + 1 = 6</td><td>5 + 1 = 6</td></tr>
+<tr><td>ScopePolicy</td><td><code>check</code></td><td>17 + 2 = 19</td><td>17 + 2 = 19</td></tr>
+<tr><td>Std</td><td><code>decodeNextImpl</code></td><td>305 + 13 = 318</td><td>305 + 13 = 318</td></tr>
+<tr><td>Caldril.TypeScript.Runtime</td><td><code>decimalText</code></td><td>25 + 29 = 54</td><td>25 + 29 = 54</td></tr>
+<tr><td>policy</td><td><code>Set.rebuild&lt;Constructed1&gt;</code></td><td>22 + 15 = 37</td><td>26 + 11 = 37</td></tr>
+</tbody>
+</table>
+<p>The comparison covered 868 closed and callable template bodies.
+<code>Array.includes&lt;string[]&gt;</code> went from 12 registers and 5 locals to 13 and 4, and from 379 to 354 code bytes.
+<code>Set.has&lt;Constructed1&gt;</code> in grid-astar went from 20 registers and 10 locals to 25 and 5, and from 920 to 800 code bytes.
+A separate compile probe with 2,048 numeric locals emitted 4 registers and no locals.</p>
+</section>
+<section id="V-3" data-kind="rule">
+<h2>V-3 direct and imported calls</h2>
+<p>The shared backend emits <code>CALL_WINDOW</code> and <code>CALL_IMPORT_WINDOW</code> for ordinary direct and imported calls.
+The caller can pass a contiguous group of typed values in place and select the result register.
+Arguments spread across the frame may still need packing.
+Closure, interface and virtual calls used fixed windows in this measurement.
+The following section measures the subsequent implementation of their explicit windows.</p>
+<p>The table compares the installed v7 compiler at <code>d513bcd3</code> with the direct-call implementation, using the same sources and native host options.
+Dispatches count executed instructions from the trace.
+Charged units include work done within instructions.
+Percentages use the original dispatch count.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">Dispatches before → after</th><th align="right">Reduction</th><th align="right">Executed MOV before → after</th><th align="right">Charged units before → after</th></tr>
+</thead>
+<tbody>
+<tr><td>Nested calls across two modules</td><td align="right">290 → 272</td><td align="right">6.21%</td><td align="right">76 → 58</td><td align="right">494 → 476</td></tr>
+<tr><td>Prepared request, 30 scopes</td><td align="right">959 → 954</td><td align="right">0.52%</td><td align="right">114 → 109</td><td align="right">1,759 → 1,755</td></tr>
+<tr><td>access-policies</td><td align="right">722,430 → 718,929</td><td align="right">0.48%</td><td align="right">201,680 → 198,070</td><td align="right">964,360 → 961,706</td></tr>
+<tr><td>grid-astar</td><td align="right">1,159,508 → 1,152,738</td><td align="right">0.58%</td><td align="right">227,051 → 214,244</td><td align="right">1,644,549 → 1,637,556</td></tr>
+</tbody>
+</table>
+<p>The two-module program prints <code>plusOne(twice(plusOne(3)))</code>, where the application defines <code>plusOne</code> and imports <code>twice</code> from a separately compiled library.
+Its entry body went from nine moves to zero.
+The whole-program counts include module initialization and printing.
+The prepared request uses the current string-array host API and makes three native calls.
+The 63-call request earlier in this document used an older host interface.
+The fiber and aggregate-copy metering fixture took 647 charged units, up from 631.
+Both VMs exhausted a 160-unit budget at 169 on that fixture.
+These counts measure VM work; wall-clock latency was not measured.</p>
+</section>
+<section id="6KFKQ7XP7J" data-kind="section">
+<h2>V-3 indirect calls</h2>
+<p>Closure, interface and virtual calls now take an explicit argument base and result destination.
+Their verified call-site signatures supply the arity.
+In the same native programs, enabling these three forms on top of the direct windows at <code>707d157f</code> gave the following counts.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">Dispatches before → after</th><th align="right">Reduction</th><th align="right">Executed MOV before → after</th><th align="right">Charged units before → after</th></tr>
+</thead>
+<tbody>
+<tr><td>Prepared request, 30 scopes</td><td align="right">954 → 954</td><td align="right">0.00%</td><td align="right">109 → 109</td><td align="right">1,755 → 1,755</td></tr>
+<tr><td>access-policies</td><td align="right">718,929 → 687,340</td><td align="right">4.39%</td><td align="right">198,070 → 166,481</td><td align="right">961,706 → 930,281</td></tr>
+<tr><td>grid-astar</td><td align="right">1,152,738 → 1,092,583</td><td align="right">5.22%</td><td align="right">214,244 → 154,089</td><td align="right">1,637,556 → 1,574,096</td></tr>
+</tbody>
+</table>
+<p>The scope request executes no indirect calls.
+Access Policies executes 15,369 interface calls, 285 virtual calls and 194 closure calls.
+Grid A* executes 20,491, 7,891 and 1,080 respectively.
+On both programs, the reduction in dispatches equals the number of eliminated moves.</p>
+</section>
+<section id="V-2" data-kind="rule">
+<h2>V-2 typed tests and casts</h2>
+<p>The shared compiler emits <code>TYPE_TEST</code>, <code>CAST</code> and <code>CAST_NONNULL</code> when it can name the target in the bytecode.
+A class, scalar, shape or type parameter can be such a target.
+The loader fills in type parameters when it instantiates a template.
+Runtime-computed type witnesses still use the intrinsic.
+A shape cast writes the raw object handle into its result register.</p>
+<p>The native trace and instruction meter gave these counts with all call windows already enabled at <code>34918380</code>.
+Each program produced its expected output.</p>
+<table>
+<thead>
+<tr><th>Program</th><th align="right">Dispatches before → after</th><th align="right">Reduction</th><th align="right">Executed MOV before → after</th><th align="right">Charged units before → after</th></tr>
+</thead>
+<tbody>
+<tr><td>Prepared request, 30 scopes</td><td align="right">954 → 954</td><td align="right">0.00%</td><td align="right">109 → 109</td><td align="right">1,755 → 1,755</td></tr>
+<tr><td>access-policies</td><td align="right">687,340 → 505,030</td><td align="right">26.52%</td><td align="right">166,481 → 71,852</td><td align="right">930,281 → 746,491</td></tr>
+<tr><td>grid-astar</td><td align="right">1,092,583 → 1,083,728</td><td align="right">0.81%</td><td align="right">154,089 → 150,554</td><td align="right">1,574,096 → 1,565,251</td></tr>
+</tbody>
+</table>
+<p>Access Policies executed 11,020 type tests, 227 casts and 15,546 non-null casts.
+Grid A* executed 8, 293 and 1,244 respectively.
+The scope request executed none and made three native calls.
+Across the call-window and typed-cast changes together, the dispatch reductions from <code>d513bcd3</code> were 30.09%, 6.54% and 0.52% for Access Policies, Grid A* and the scope request.
+These measurements cover executed instructions and metered work.
+Wall-clock latency was unmeasured.</p>
+</section>
+<section id="8QD8V2KTCS" data-kind="section">
+<h2>Reproduce</h2>
+<p>From the repository root on Linux with the usual GCC 15, .NET, and launcher:</p>
+<pre><code data-lang="bash">set -euo pipefail
+export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
+rl run dev.build -- --skip-wasm
+scripts/analysis/regalloc/capture.sh
+scripts/analysis/regalloc/check-examples.sh</code></pre>
+<p>The output directory defaults to <code>.tmp/regalloc</code>.
+<code>*.trace</code> records ordered execution.
+<code>*.caldril-disassemble</code> and the module JSON files record static operands and metadata.
+<code>opcode-mix.csv</code>, <code>*-sites.csv</code>, <code>frames.csv</code> and <code>report.json</code> carry the counted observations and estimates.
+The <code>hand</code> subdirectory contains the generated v6 RMODs and the v7 PC-annotated listings.
+Every listed file is reproducible from the committed scripts and source fixtures.
+The scripts are outside the registry.</p>
+<p>Use the benchmark README's Release build and compilation commands.
+It is enough to reuse <code>.tmp/regalloc/policy.rmod</code>, <code>.tmp/regalloc/ScopePolicy.rmod</code> and the captured facade.
+With the same facade and libraries, repeat the scope command with <code>.tmp/regalloc/hand/ScopePolicy.rmod</code> for the timed v6 comparison.</p>
+</section>
+<section id="W15QGQ667Q" data-kind="section">
+<h2>Appendix. Complete executed opcode mix</h2>
+<p>Each entry is the number of dispatches across the linked graph, including initializers.</p>
+<table>
+<thead>
+<tr><th>Opcode</th><th align="right">Set</th><th align="right">3 scopes</th><th align="right">30 scopes</th><th align="right">grid-astar</th><th align="right">access-policies</th></tr>
+</thead>
+<tbody>
+<tr><td><code>BOOL_CONST</code></td><td align="right">12</td><td align="right">5</td><td align="right">32</td><td align="right">10,992</td><td align="right">1,771</td></tr>
+<tr><td><code>BOOL_NOT</code></td><td align="right">1</td><td align="right">1</td><td align="right">1</td><td align="right">3,550</td><td align="right">6,137</td></tr>
+<tr><td><code>BR</code></td><td align="right">16</td><td align="right">5</td><td align="right">59</td><td align="right">25,404</td><td align="right">22,261</td></tr>
+<tr><td><code>BR_FALSE</code></td><td align="right">31</td><td align="right">20</td><td align="right">128</td><td align="right">74,881</td><td align="right">64,228</td></tr>
+<tr><td><code>BR_TRUE</code></td><td align="right">18</td><td align="right">6</td><td align="right">60</td><td align="right">46,527</td><td align="right">32,887</td></tr>
+<tr><td><code>CALL</code></td><td align="right">10</td><td align="right">9</td><td align="right">9</td><td align="right">9,803</td><td align="right">2,307</td></tr>
+<tr><td><code>CALL_CLOSURE</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">1,080</td><td align="right">194</td></tr>
+<tr><td><code>CALL_IFACE</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">20,491</td><td align="right">15,369</td></tr>
+<tr><td><code>CALL_IMPORT</code></td><td align="right">0</td><td align="right">9</td><td align="right">63</td><td align="right">1,988</td><td align="right">118</td></tr>
+<tr><td><code>CALL_INTRINSIC</code></td><td align="right">113</td><td align="right">78</td><td align="right">186</td><td align="right">101,330</td><td align="right">56,301</td></tr>
+<tr><td><code>CALL_NATIVE</code></td><td align="right">0</td><td align="right">9</td><td align="right">63</td><td align="right">0</td><td align="right">0</td></tr>
+<tr><td><code>CALL_VIRT</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">7,891</td><td align="right">285</td></tr>
+<tr><td><code>CONST_TID</code></td><td align="right">49</td><td align="right">44</td><td align="right">71</td><td align="right">16,269</td><td align="right">28,171</td></tr>
+<tr><td><code>F64_ADD</code></td><td align="right">13</td><td align="right">5</td><td align="right">59</td><td align="right">26,251</td><td align="right">7,176</td></tr>
+<tr><td><code>F64_DIV</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">581</td><td align="right">246</td></tr>
+<tr><td><code>F64_EQ</code></td><td align="right">24</td><td align="right">6</td><td align="right">60</td><td align="right">56,659</td><td align="right">11,537</td></tr>
+<tr><td><code>F64_GE</code></td><td align="right">3</td><td align="right">0</td><td align="right">0</td><td align="right">6,697</td><td align="right">177</td></tr>
+<tr><td><code>F64_GT</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">4,777</td><td align="right">570</td></tr>
+<tr><td><code>F64_LE</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">456</td><td align="right">1,642</td></tr>
+<tr><td><code>F64_LT</code></td><td align="right">5</td><td align="right">9</td><td align="right">63</td><td align="right">19,076</td><td align="right">9,857</td></tr>
+<tr><td><code>F64_MUL</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">3,308</td><td align="right">50</td></tr>
+<tr><td><code>F64_NE</code></td><td align="right">2</td><td align="right">1</td><td align="right">1</td><td align="right">4,067</td><td align="right">380</td></tr>
+<tr><td><code>F64_NEG</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">1,430</td><td align="right">0</td></tr>
+<tr><td><code>F64_SUB</code></td><td align="right">1</td><td align="right">0</td><td align="right">0</td><td align="right">7,775</td><td align="right">665</td></tr>
+<tr><td><code>F64_TO_I32</code></td><td align="right">18</td><td align="right">6</td><td align="right">60</td><td align="right">42,997</td><td align="right">10,006</td></tr>
+<tr><td><code>I32_ADD</code></td><td align="right">8</td><td align="right">0</td><td align="right">0</td><td align="right">5,550</td><td align="right">4,340</td></tr>
+<tr><td><code>I32_CONST</code></td><td align="right">17</td><td align="right">21</td><td align="right">102</td><td align="right">24,913</td><td align="right">23,387</td></tr>
+<tr><td><code>I32_EQ</code></td><td align="right">1</td><td align="right">5</td><td align="right">32</td><td align="right">8,344</td><td align="right">18,968</td></tr>
+<tr><td><code>I32_LT</code></td><td align="right">9</td><td align="right">0</td><td align="right">0</td><td align="right">4,197</td><td align="right">2,114</td></tr>
+<tr><td><code>I32_SHR</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">461</td><td align="right">132</td></tr>
+<tr><td><code>I32_TO_F64</code></td><td align="right">33</td><td align="right">14</td><td align="right">122</td><td align="right">69,305</td><td align="right">19,625</td></tr>
+<tr><td><code>I64_CONST</code></td><td align="right">58</td><td align="right">39</td><td align="right">93</td><td align="right">58,261</td><td align="right">15,060</td></tr>
+<tr><td><code>LD_FIELD</code></td><td align="right">92</td><td align="right">70</td><td align="right">70</td><td align="right">35,777</td><td align="right">20,317</td></tr>
+<tr><td><code>LD_FIELD64</code></td><td align="right">10</td><td align="right">0</td><td align="right">0</td><td align="right">31,205</td><td align="right">487</td></tr>
+<tr><td><code>LD_FIELD_WIDE</code></td><td align="right">1</td><td align="right">0</td><td align="right">0</td><td align="right">2,021</td><td align="right">898</td></tr>
+<tr><td><code>LD_LOCAL</code></td><td align="right">135</td><td align="right">60</td><td align="right">384</td><td align="right">315,651</td><td align="right">126,928</td></tr>
+<tr><td><code>MOV</code></td><td align="right">257</td><td align="right">177</td><td align="right">690</td><td align="right">423,221</td><td align="right">248,240</td></tr>
+<tr><td><code>NEW_OBJ_TID</code></td><td align="right">41</td><td align="right">40</td><td align="right">40</td><td align="right">3,747</td><td align="right">528</td></tr>
+<tr><td><code>RET</code></td><td align="right">12</td><td align="right">21</td><td align="right">75</td><td align="right">41,248</td><td align="right">18,270</td></tr>
+<tr><td><code>STRING_CONST</code></td><td align="right">3</td><td align="right">2</td><td align="right">2</td><td align="right">3,953</td><td align="right">9,342</td></tr>
+<tr><td><code>STR_EQ</code></td><td align="right">1</td><td align="right">4</td><td align="right">31</td><td align="right">4,065</td><td align="right">12,745</td></tr>
+<tr><td><code>ST_FIELD</code></td><td align="right">45</td><td align="right">41</td><td align="right">41</td><td align="right">1,085</td><td align="right">1,105</td></tr>
+<tr><td><code>ST_FIELD64</code></td><td align="right">39</td><td align="right">30</td><td align="right">30</td><td align="right">8,569</td><td align="right">83</td></tr>
+<tr><td><code>ST_FIELD_WIDE</code></td><td align="right">4</td><td align="right">0</td><td align="right">0</td><td align="right">2,028</td><td align="right">32</td></tr>
+<tr><td><code>ST_LOCAL</code></td><td align="right">40</td><td align="right">14</td><td align="right">95</td><td align="right">72,066</td><td align="right">27,778</td></tr>
+<tr><td><code>THROW</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">4</td><td align="right">3</td></tr>
+<tr><td><code>U8_WRAP</code></td><td align="right">0</td><td align="right">0</td><td align="right">0</td><td align="right">184</td><td align="right">176</td></tr>
+</tbody>
+</table>
+</section>
+</article>

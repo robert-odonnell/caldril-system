@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: Map and Set in the new compiler</title>
+<article id="9QWFXRKXJ7" data-kind="log">
+<h1>Phase 3: Map and Set in the new compiler</h1>
+<p>History: the design note of wave 6. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The profile says <code>Map</code> and <code>Set</code> iterate in insertion order, compare keys as <code>===</code> does, and work with <code>for…of</code> (03-profile.html, sections 2 and 5).
+The new compiler had neither.
+This note records how they are built, the rules they follow, what is refused, and the measurements.
+Branch <code>ts-phase3-w6-collections</code>, on <code>ts-phase3</code> at <code>18a18b39</code>.
+Date: 2026-11-27.</p>
+<p>The decisions are two:</p>
+<ul>
+<li>Map and Set are the runtime library's own tables, and the rules below.
+<strong>Settled</strong> under the standing rule.</li>
+<li>NaN is one key.
+<strong>Proposed; needs the owner.</strong>
+It is built as recommended, and the alternatives are one line each to switch to.</li>
+</ul>
+<section id="RA8S6N6FA1" data-kind="section">
+<h2>1. Std's classes, or the runtime library</h2>
+<p>The task left the choice open: Std's <code>Map&lt;K, V&gt;</code> and <code>Set&lt;T&gt;</code> (<code>std/collections.caldril</code>), or the TypeScript runtime library (<code>compiler/src/csharp/Caldril.TypeScript.Runtime</code>).
+The runtime library is simpler and exact; Std's classes are neither, today.</p>
+<table>
+<thead>
+<tr><th>Question</th><th>Std's classes</th><th>The runtime library</th></tr>
+</thead>
+<tbody>
+<tr><td>Can the backend reach them?</td><td>No. <code>ModuleEmitterContext.ImportedRequest</code> imports only generic <strong>free functions</strong> ("only those are imported yet"). A Std class needs an imported type template, its method templates and its contract types: a general import mechanism, which the modules stream is building</td><td>Yes. One closed class per key and value carrier, as the array helpers are closed per element type (19-runtime-library-start.html)</td></tr>
+<tr><td><code>===</code> on a union key (<code>Map&lt;number | string, V&gt;</code>)</td><td><code>equalsOf&lt;T&gt;</code> at <code>T = object</code> is <code>@equals_builtin&lt;object&gt;</code>, which compares two boxes of the number 1 by identity: unequal</td><td>The key comparison is <code>IrExpression.Binary</code> Equal on the key's carrier, which is the profile's <code>===</code> for every carrier by construction</td></tr>
+<tr><td>NaN</td><td>Never found (STD-COLL-005(3))</td><td>One key (section 3, rule 1)</td></tr>
+<tr><td>Changes during iteration</td><td>"may or may not be seen" (STD-COLL-007(2)); a rebuild under an iterator compacts entries and can skip one</td><td>Exact (section 3, rule 3)</td></tr>
+<tr><td>Entries</td><td><code>MapEntry&lt;K, V&gt;</code> objects</td><td><code>[key, value]</code> destructured in the loop head</td></tr>
+<tr><td><code>forEach</code>, chained <code>set</code></td><td>Absent; <code>set</code> returns void</td><td>Present</td></tr>
+<tr><td>Changing Std to fit</td><td>Changes Caldril behaviour and Std's digest</td><td>Std is untouched</td></tr>
+</tbody>
+</table>
+<p>So the collections are the runtime library's own (decision 1).
+One language-neutral backend operation was needed: a hash that agrees with Binary Equal.</p>
+<p><strong>Measured, the same work on the Debug VM</strong> (<code>vm/out/build/linux-gcc/Debug/caldril-run</code>): 100,000 <code>set</code> and 400,000 <code>has</code> take 38.7 s with the runtime library's <code>Map&lt;number, number&gt;</code>, and 58.3 s with Std's <code>Map&lt;i32, i32&gt;</code> from Caldril.
+The Debug VM is slow throughout: 400,000 calls of a one-line function take 4.6 s. Node takes well under a second.</p>
+</section>
+<section id="RYEF5WBM9Y" data-kind="section">
+<h2>2. What was built</h2>
+<table>
+<thead>
+<tr><th>Where</th><th>What</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.Backend/Ir/Hashing.cs</code>, <code>Emission/FunctionEmitter.Hashing.cs</code> (new)</td><td><code>IrExpression.SameValueHash(value)</code>: an integer Number that agrees with Binary Equal, -0 and 0 alike, and every NaN alike, through <code>@hash_builtin</code> (STD-CORE-009). A number, boolean or string hashes as itself; an Object carrier is dispatched on what it holds (a boxed scalar as the scalar, a string by content, anything else by identity); any other reference by identity. A type parameter's value is refused</td></tr>
+<tr><td><code>Caldril.TypeScript.Runtime/RuntimeLibrary.Collections.cs</code> (new)</td><td>The table (below), <code>create</code>, <code>fromArray</code>, <code>copy</code>, <code>insert</code> (set, add), <code>get</code>, <code>has</code>, <code>delete</code>, <code>clear</code>, <code>forEach</code>, <code>advance</code>, <code>keys</code>, <code>values</code>, <code>rebuild</code></td></tr>
+<tr><td><code>Caldril.TypeScript.Frontend/Library/lib.profile.d.ts</code></td><td>The iteration protocol (<code>Symbol.iterator</code>, <code>Iterable</code>, <code>Iterator</code>, <code>IterableIterator</code>, <code>IteratorObject</code>, <code>ArrayIterator</code>, <code>StringIterator</code>, <code>[Symbol.iterator]</code> on <code>Array</code>, <code>ReadonlyArray</code> and <code>String</code>); <code>Map</code>, <code>Set</code>, their constructors and iterators; <code>WeakMap</code> and <code>WeakSet</code>, declared to be refused</td></tr>
+<tr><td><code>Library/CollectionSymbols.cs</code> (new)</td><td>The library's Map, Set, Symbol, WeakMap and WeakSet, recognised by symbol</td></tr>
+<tr><td><code>Lowering/TsType.Collections.cs</code>, <code>CheckerTypes.Collections.cs</code> (new)</td><td><code>TsMap(K, V)</code> and <code>TsSet(T)</code> in the vocabulary, translated from references to the library's interfaces</td></tr>
+<tr><td><code>Lowering/Lowerer.Collections.cs</code> (new)</td><td>Construction, the methods, <code>size</code>, <code>for…of</code>, spread</td></tr>
+<tr><td><code>Lowering/ProfileCheck.Collections.cs</code> (new)</td><td>The refusals of <code>Symbol</code>, <code>WeakMap</code> and <code>WeakSet</code></td></tr>
+<tr><td>Edits to shared files</td><td>One arm or hook each, listed in section 7</td></tr>
+<tr><td><code>compiler/tests/Caldril.TypeScript.Frontend.Tests/MapAndSetTests.cs</code>, <code>Backend/HashingTests.cs</code> (new)</td><td>Six programs, sixteen refusals, and the hash's agreement with equality (section 6)</td></tr>
+</tbody>
+</table>
+<p><strong>The table.</strong>
+A Map or Set is an instance of a closed class <code>&lt;&gt;Map{n}</code> or <code>&lt;&gt;Set{n}</code> per key and value carrier; a Set is laid out as a Map whose values are all <code>true</code>.
+Its fields:</p>
+<table>
+<thead>
+<tr><th>Field</th><th>Holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>keys</code>, <code>values</code></td><td>Each entry's key and value, in insertion order. A reference is stored in its nullable form, so that a deleted entry's are cleared, and the collection keeps nothing reachable that it no longer holds</td></tr>
+<tr><td><code>hashes</code></td><td>Each entry's <code>SameValueHash</code></td></tr>
+<tr><td><code>order</code></td><td>Each entry's insertion number, strictly increasing along the entries, live or deleted, and never reused, even across <code>clear()</code></td></tr>
+<tr><td><code>live</code></td><td>Whether the entry still holds its key</td></tr>
+<tr><td><code>slots</code></td><td>An open-addressed index, twice the entries' capacity, probed linearly: 0 is empty, otherwise an entry plus one</td></tr>
+<tr><td><code>used</code>, <code>size</code>, <code>next</code></td><td>Entries written so far, live entries, the next insertion number</td></tr>
+</tbody>
+</table>
+<p>Entries are appended; a deleted one stays, dead, until the next rebuild.
+A rebuild happens when the entries are full, and compacts the live ones, in order, into tables sized for twice the live count.
+Lookups are O(1) expected and insertion amortized O(1).
+The probe is written into each method that looks a key up rather than called, since on this VM a call is the costly part of it (it took a third of the time off <code>set</code> and <code>has</code>).</p>
+<p><strong>Identity keys need no rehash.</strong>
+Std's Map asks a program to call <code>rehash()</code> after <code>@promote</code> or an isolate transfer copies its identity keys to new handles (STD-COLL-011).
+Neither copies in a TypeScript program: a program with an async function or a capture cell has relocating stores, and relocation keeps every handle (VM-RELOC-002(3)); one without has only the root store, where promotion reuses root-owned objects (VM-STORE-009); and the profile has no isolate transfer yet.
+<code>IdentityKeysSurviveATaskAndLargeTablesRebuild</code> builds a Map of class-instance keys in a task and finds them after it.
+When TypeScript gains isolate transfer, a transferred Map with identity keys must be rebuilt by the library on arrival (recorded as a follow-up in the record).</p>
+</section>
+<section id="E7VKD16SSK" data-kind="section">
+<h2>3. The rules</h2>
+<p>These are the profile's rules, written exactly (03-profile.html, section 5, Equality and Collections; the comments in <code>lib.profile.d.ts</code> say the same).</p>
+<ol>
+<li>
+<p><strong>Key equality.</strong>
+Keys and elements compare as <code>===</code> does: numbers and booleans by value, -0 equal to 0, strings by content, objects, functions and arrays by identity (a view by the object it addresses, P-1), and a union's member by its own rule.
+<strong>NaN is one key</strong>: every NaN finds every other NaN, however it was made (proposed).
+This is <code>includes</code>' equality, as built since wave 3.</p>
+</li>
+<li>
+<p><strong>An entry keeps the key it was created with.</strong>
+Setting an equal key replaces only the value.
+So after <code>set(0, a)</code> and <code>set(-0, b)</code> the key is 0, and <code>new Set([-0, 0])</code> holds -0, which prints as <code>-0</code> (14, item 36).
+Node stores +0 for either.
+A documented difference, not a shared semantic.</p>
+</li>
+<li>
+<p><strong>Iteration reads the collection as it goes.</strong>
+<code>for…of</code>, <code>forEach</code>, and a Map's or Set's <code>keys()</code>, <code>values()</code> and <code>entries()</code> visit entries in insertion order.
+An iteration visits each entry that is present when it reaches it:</p>
+<ul>
+<li>an entry added during the iteration is visited;</li>
+<li>an entry deleted before the iteration reaches it is not;</li>
+<li>a key deleted and set again is a new entry at the end, visited again if the iteration has not finished;</li>
+<li>a value replaced during the iteration is read as replaced when its entry is reached;</li>
+<li>after <code>clear()</code>, the iteration visits only what is added after it.</li>
+</ul>
+<p>The iteration remembers the insertion number of the entry it visited last and resumes after it, so rebuilds and <code>clear()</code> move nothing it has still to visit.</p>
+</li>
+<li>
+<p><strong><code>size</code></strong> is the number of entries; it is read-only.</p>
+</li>
+<li>
+<p><strong><code>clear()</code></strong> removes every entry; the collection keeps its identity.</p>
+</li>
+<li>
+<p><strong><code>forEach(f)</code></strong> calls <code>f(value, key, map)</code> for a Map and <code>f(value, value, set)</code> for a Set, in the order of rule 3, with as many arguments as <code>f</code> declares.
+<code>thisArg</code> is not declared: the profile does not rebind <code>this</code>.</p>
+</li>
+<li>
+<p><strong><code>set</code> returns the Map and <code>add</code> the Set</strong>, so calls chain.
+<code>delete</code> returns whether the key was present, <code>get</code> the value or <code>undefined</code>, <code>has</code> whether the key is present.</p>
+</li>
+<li>
+<p><strong>Construction.</strong></p>
+<ul>
+<li><code>new Map&lt;K, V&gt;()</code> and <code>new Set&lt;T&gt;()</code> are empty, and so is one made from <code>null</code> or <code>undefined</code>.
+Without type arguments, the types come from the context or the arguments, and a Map or Set of <code>unknown</code> is refused.</li>
+<li>A Map is made from <code>[key, value]</code> pair literals, set in order (a repeated key keeps its first place and takes the last value), from another Map of the same types, or from its <code>entries()</code>.</li>
+<li>A Set is made from an array literal or an array of its element type, from a string (its code points, as <code>for…of</code> reads them), from another Set of the same type, or from a Map's or Set's <code>keys()</code> or <code>values()</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Spread.</strong>
+A Set, and a Map's or Set's <code>keys()</code> and <code>values()</code>, spread into an array literal or a rest argument as the elements in order: a snapshot, which is all a spread can read, since nothing runs while it reads.
+Array destructuring reads the same snapshot.</p>
+</li>
+<li>
+<p><strong>Text.</strong>
+<code>console.log</code> of a Map or Set is refused, as for an array or an object: Node prints it with <code>util.inspect</code> (<code>Map(2) { 'a' =&gt; 1, 'b' =&gt; 2 }</code>), and the profile has no rule for compound values yet.
+Print its entries.</p>
+</li>
+<li>
+<p><strong><code>WeakMap</code> and <code>WeakSet</code> are separate tables.</strong>
+The VM holds their entries weakly, so they share no code with the runtime library's Map and Set.
+The profile states what they have (03-profile.md section 6).</p>
+</li>
+<li>
+<p><strong><code>Symbol</code> is refused</strong>, as the profile's section 2 defers well-known symbols as protocol hooks with user iterators (Q4).
+A program iterates the library's iterables; it does not implement <code>[Symbol.iterator]</code>.</p>
+</li>
+</ol>
+</section>
+<section id="MV3EJ6EJ7J" data-kind="section">
+<h2>4. Not yet</h2>
+<p>Each is refused where it is written, with what to write instead.</p>
+<table>
+<thead>
+<tr><th>Form</th><th>Why</th><th>Instead</th></tr>
+</thead>
+<tbody>
+<tr><td>A Map entry as a value (<code>for (const e of m)</code>, <code>[...m]</code>, <code>[...m.entries()]</code>, <code>new Map(arrayOfPairs)</code>)</td><td>The profile has no tuple values yet</td><td>Destructure in the loop head; spread <code>keys()</code> or <code>values()</code>; build from pair literals</td></tr>
+<tr><td>An iterator as a value (<code>const it = m.keys()</code>, <code>m.keys().next()</code>)</td><td>User iterators are deferred (Q4)</td><td>Iterate it where it is made, or spread it</td></tr>
+<tr><td>A default or rest element in an entry pattern</td><td>No tuple to fill from</td><td>Name the parts</td></tr>
+<tr><td>A Map or Set whose key, value or element type is a type parameter</td><td>The helpers are closed functions, as the array helpers are</td><td>Use it at concrete types; the library written in TypeScript (14, item 10) lifts this</td></tr>
+<tr><td>A Map or Set in a union with anything but the absent value</td><td>Union member access does not dispatch to the library's members</td><td>Narrow first</td></tr>
+<tr><td><code>ReadonlyMap</code>, <code>ReadonlySet</code></td><td>Not declared yet; their covariance needs the same refusal as <code>readonly T[]</code></td><td><code>Map</code>, <code>Set</code></td></tr>
+<tr><td>A labelled <code>continue</code> to a <code>for…of</code></td><td>Already so for arrays (Lowerer.ControlFlow.cs), not specific to collections</td><td>An unlabelled <code>continue</code>, or a flag</td></tr>
+</tbody>
+</table>
+</section>
+<section id="HPZSRFMC4P" data-kind="section">
+<h2>5. The iteration protocol in the library</h2>
+<p><code>for…of</code>, spread and array destructuring are typed by TypeScript's iteration protocol once the library declares <code>Iterable</code> (the checker's <code>getGlobalIterableType</code>).
+Before this, the library declared none, so the checker took arrays and strings only, and a Map was "not an array type". The declarations follow upstream's <code>lib.es2015.iterable.d.ts</code> in shape, with upstream's type-parameter defaults: the <code>any</code> in them is the library's, never a program's, and lowering represents no <code>next()</code> or return type.</p>
+<p>Two expectations of the suite change, each because the protocol now exists:</p>
+<ul>
+<li><code>const f = function* () { };</code> is refused by lowering ("does not support generator functions") instead of the checker's TS2318 for the missing <code>IterableIterator</code>.</li>
+<li><code>async function* g() { }</code> reports TS2552, "Cannot find name 'AsyncIterableIterator'. Did you mean 'IterableIterator'?", instead of TS2318: upstream's checker suggests a close name when it has one.</li>
+</ul>
+</section>
+<section id="T1F1XEVTAE" data-kind="section">
+<h2>6. Tests and verification</h2>
+<p><code>MapAndSetTests</code> compiles TypeScript source and runs it on the native VM; the modules are kept for the WASM VM's re-run.
+Each program's expected output is Node 24's (<code>node --experimental-strip-types</code>), and every line agrees except the one <code>-0</code> of rule 2.</p>
+<table>
+<thead>
+<tr><th>Test</th><th>What it shows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>MapsAndSetsKeepInsertionOrderAndReplaceValuesInPlace</code></td><td>size, get, set, has, delete, clear; chaining; a re-set key keeps its place, a deleted one goes to the end</td></tr>
+<tr><td><code>KeysCompareAsStrictEqualityWithNaNAsOneKey</code></td><td>NaN (from <code>NaN</code>, <code>0 / 0</code> and <code>Math.sqrt(-1)</code>) as one key; -0 and 0; strings by content; objects, functions and arrays by identity; a union carrier's number, string and boolean</td></tr>
+<tr><td><code>IterationReadsTheCollectionAsItGoes</code></td><td>adds, deletes, re-adds and replaced values during <code>for…of</code> and <code>forEach</code>; <code>clear()</code>; growth and dead entries rebuilding under an iteration; <code>break</code> and <code>continue</code></td></tr>
+<tr><td><code>CollectionsAreBuiltFromPairsArraysStringsAndOtherCollectionsAndSpread</code></td><td>every construction form; spread and destructuring; <code>keys()</code>, <code>values()</code>, <code>entries()</code>; holes and nested patterns; a new binding per turn</td></tr>
+<tr><td><code>CollectionsAreFieldsValuesOfUnionsAndTakeCallbacks</code></td><td><code>forEach</code>'s arities, a base-class callback; fields of classes and object types; a Map of Maps; <code>?.</code> and <code>if (m)</code> on a nullable Map; identity</td></tr>
+<tr><td><code>IdentityKeysSurviveATaskAndLargeTablesRebuild</code></td><td>class-instance keys through a task; 3,000 entries, a third deleted</td></tr>
+<tr><td><code>UnsupportedCollectionFormsAreRefusedAtTheirSource</code></td><td>sixteen refusals: WeakMap, WeakSet, Symbol, printing, iterators and entries as values, spread of a Map, entry patterns, type parameters, <code>unknown</code>, <code>Map</code> as a value, <code>size</code> assignment</td></tr>
+<tr><td><code>Backend/HashingTests.EqualValuesHashAlikeInEveryCarrier</code></td><td><code>SameValueHash</code> in IR: -0 and 0, two NaNs of different bits, strings made differently, boxed numbers, booleans and strings, the absent value; an i32-range integer</td></tr>
+</tbody>
+</table>
+<p><strong>Found on the way: a budgeted step drive runs a started task early.</strong>
+The WASM host drives the machine in steps of 50,000 instruction boundaries (<code>caldril-runtime.js</code>, <code>DEFAULT_BUDGET</code>).
+A fiber whose step budget runs out goes to the back of the ready queue (<code>vm_fibers.cpp</code>, <code>recordFiberStop</code>: a <code>Stepped</code> stop is <code>runQueue.push_back</code>), so the next step runs the next ready fiber: a task the caller started runs its body before the caller suspends or ends.
+Natively, <code>rill_machine_run</code> runs the caller until it suspends.
+So this program prints in a different order on the two VMs, against 14, item 4 ("the body runs when the caller's fiber next suspends") and the rule that native and WASM print the same:</p>
+<pre><code data-lang="ts">async function task(): Promise&lt;void&gt; { console.log("task"); }
+task();
+let s = 0;
+for (let i = 0; i &lt; 30000; i++) s += i % 7;
+console.log("main " + s);   // native: "main 89995", then "task"; WASM: "task" first</code></pre>
+<p>It predates this stream (no Map is involved) and is a VM scheduling question (VM-FIBER-001(2), HOST-STEP-002), so it is reported, not changed here: one fix is that a fiber stopped only by a spent step budget keeps the head of the ready queue.
+<code>IdentityKeysSurviveATaskAndLargeTablesRebuild</code> starts its task after its long synchronous part, so it does not depend on the answer.</p>
+<p><strong>Verification</strong>, at the stream's last commit:</p>
+<table>
+<thead>
+<tr><th>Check</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>839/839 (816 before, and the 23 new); the two expectations of section 5 changed</td></tr>
+<tr><td>The same on <code>bin/wasm/std</code>, with wasm parity</td><td>839/839; native = wasm on all 309 kept modules (302 before)</td></tr>
+<tr><td><code>rl run compiler.test</code></td><td>Caldril.Compiler.Tests 2280 of 2287, the 7 known failures by name; RMOD fragments 329/329; Index 58/58</td></tr>
+<tr><td><code>rl run vm.build</code>, <code>vm.test</code></td><td>8/8</td></tr>
+<tr><td><code>rl run wasm.build --test</code></td><td>portable tests 126/126 under Node</td></tr>
+<tr><td><code>rl run wasm.test</code>, <code>hosting.test</code>, <code>examples.test</code></td><td>39/39, 10/10, 20/20</td></tr>
+<tr><td><code>rl run docs.check</code>, <code>conformance.check</code>, <code>ids.check</code></td><td>pass; conformance gains rows for STD-CORE-009(2), (3) and VM-RELOC-002(3)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="148CWZ833G" data-kind="section">
+<h2>7. Edits to files other streams own</h2>
+<p>One arm or hook each:</p>
+<ul>
+<li><code>Caldril.Backend/Emission/FunctionEmitter.cs</code>: the <code>SameValueHash</code> arms of <code>EmitExpression</code> and <code>WidestCall</code>.</li>
+<li><code>Lowering/Lowerer.Shapes.Conversions.cs</code>: the <code>SameValueHash</code> arm of the conversion pass, which refuses a node it does not know.</li>
+<li><code>Lowering/CheckerTypes.cs</code>: <code>CollectionOf</code> in <code>TranslateWorker</code>, after <code>ArrayOf</code>.</li>
+<li><code>Lowering/CheckerTypes.Unions.cs</code>: a Map or Set is a union member only beside the absent value.</li>
+<li><code>Lowering/TsType.Unions.cs</code>: a nullable Map or Set is a nullable object for <code>if (m)</code>.</li>
+<li><code>Lowering/Lowerer.cs</code>: <code>TsMap or TsSet</code> in <code>IrTypeOf</code>.</li>
+<li><code>Lowering/Lowerer.Library.cs</code>: the runtime library's <code>DefineClass</code>.</li>
+<li><code>Lowering/Lowerer.Expressions.cs</code>: <code>new Map</code>/<code>new Set</code>; <code>Map</code> as a value; the methods in <code>MemberCall</code>; <code>size</code> in <code>Field</code>.</li>
+<li><code>Lowering/Lowerer.Arrays.cs</code>: spread in <code>AddElement</code>; <code>for…of</code> in <code>LowerForOf</code>.</li>
+<li><code>Lowering/Lowerer.Printing.cs</code>: what Node prints for a Map or Set, in the refusal.</li>
+<li><code>Lowering/ProfileCheck.cs</code>: the refused library names.</li>
+<li><code>Library/lib.profile.d.ts</code>: the declarations of section 5 and section 2.</li>
+<li><code>tests/.../SliceThreeTests.cs</code>, <code>AsyncLoweringTests.cs</code>: the two expectations of section 5.</li>
+</ul>
+<p>No VM, RMOD, intrinsic, Std or spec change.
+The reserved intrinsic ids are not used.</p>
+</section>
+</article>

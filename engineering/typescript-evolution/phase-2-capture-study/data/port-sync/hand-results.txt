@@ -1,0 +1,52 @@
+== h1-one-task
+21
+0
+   (WASM: identical)
+== h2-async-callback
+axy
+py
+2
+pxpy
+ayby
+cycle kept
+count 3
+10
+   (WASM: identical)
+== h3-two-children
+abaabb
+6
+17
+   (WASM: identical)
+== h4-nested
+top:m0i1i2
+mid:m1m2
+   (WASM: identical)
+== h5-isolate
+a-xy
+n 42
+a-x!
+9
+   (WASM: identical)
+== h6-owner-gone
+a: ServiceFailed (owner not serving)
+ok: applied
+2
+1
+4
+ab
+b: ServiceFailed (mailbox closed)
+ab
+   (WASM: identical)
+== h7-faulting-child
+axy
+4
+   (WASM: identical)
+== h8-never-served
+writer: ServiceFailed
+a
+   (WASM: identical)
+== h9-owner-finished
+6
+bump: ServiceFailed (owner finished)
+6
+   (WASM: identical)

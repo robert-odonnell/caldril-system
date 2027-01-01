@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Wave 12 representations and joins</title>
+<article id="B1PA62ZJWF" data-kind="log">
+<h1>Wave 12 representations and joins</h1>
+<p>History: the design note of wave 12. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<section id="CWS5C45JAS" data-kind="section">
+<h2>Selecting a generic value</h2>
+<p>In <code>available.find(test) ?? available[0]</code>, the present result of the search and the indexed fallback both have type <code>T</code>. Binary lowering used to read the fallback at its constraint before selecting the operator.
+For <code>T extends Copy</code> that erased the stamped type and left a <code>Copy</code> view where the join required <code>T</code>. Selection now precedes constraint reads.
+The left operand is evaluated once, absence selects the fallback, and either branch supplies the original value.</p>
+<p>Both conditional and nullish joins use the same carrier conversions as other slots.
+An unsupported conversion reports the source and destination at the expression.
+A linked subclass can enter its declared base, and an array of a generic interface can cross a stamped call at that declaration’s shared element view.</p>
+</section>
+<section id="GTJVQ19RE4" data-kind="section">
+<h2>Selecting a union member</h2>
+<p>Subtype reduction can choose a fresh literal as the representative for a structurally equivalent declared member.
+That choice matters for a tagged union because the member determines which view the compiler builds.
+When one branch is a union and a fresh object literal is a subtype of a member, the checker retains the union.
+The compiler applies its ordinary literal-member selection at the branch, including through parentheses and <code>as const</code>.
+Ambiguity and structural member checks apply there.
+The other branch supplies its existing value.
+Both branches enter the join's carrier.</p>
+</section>
+<section id="F38GQF25Y9" data-kind="section">
+<h2>Array storage</h2>
+<p>An array alias keeps its VM element type.
+A fresh array spread already copies the elements, so it can request a structural conversion for each object as it copies.
+Conformance checking validates the required slots, including hidden storage for optional fields on literal objects.
+The copy shares each element with the original array.
+A readonly function field may expose the original closure at a compatible call signature.
+A writable field remains invariant.</p>
+<p>A generic signature may require nullable boxed elements for a union that contains a type parameter.
+For example, at a call to <code>count&lt;string&gt;(xs)</code> with a parameter of type <code>(T | number)[]</code>, an existing <code>(string | number)[]</code> may use nonnullable boxed elements.
+The diagnostic names the two carriers.
+Passing <code>[...xs]</code> builds fresh storage at the signature's carrier and preserves the values.</p>
+<p>An empty nested literal obtains its allocation type from the checker’s resolved containing array or property.
+For example, <code>[[], ["west"]]</code> has a resolved string element type in both rows.
+More deeply nested literals project the containing element or property at each level.
+If the checker resolves only <code>never[]</code> and the container supplies no element type, the diagnostic suggests annotating that container.
+Direct evolving-array bindings continue to use the checker’s write evidence.</p>
+</section>
+<section id="ZZW9WPY4FE" data-kind="section">
+<h2>Corpus</h2>
+<p>All four assigned programs now compile, exit successfully and print their reference output.
+Compared with <code>6588d787</code>, the number passing rose from 78 to 82 of 90. The remaining eight have the same first diagnostics as on the base.
+Five use <code>Array.entries()</code>.
+The other three read a static method as a value, store a generic function property, or construct a map from an array of readonly pairs.</p>
+<p>The recorder passed 91/91 cases.
+All 82 emitted corpus modules also exited cleanly on Release WASM, matching all 64,415 native stdout bytes.
+Node 24.22.3 in strip-types mode reproduced the checked-in output for all four recovered programs (95 lines).
+The focused source tests exercised both directions of the conditional, the nullish fallback and its identity, nested object and array literals, callback variance, writable-member invariance, and the diagnostics and fixes for incompatible storage.</p>
+<p>The compiler build produced zero warnings and errors.
+The full TypeScript suite passed 1,428/1,428, Caldril.Compiler.Tests passed 2,333/2,333, RMOD fragments passed 361/361 and Index passed 58/58.
+The native VM passed 8/8 suites, including 176/176 portable tests.
+Release WASM passed 176/176 portable tests.</p>
+</section>
+</article>

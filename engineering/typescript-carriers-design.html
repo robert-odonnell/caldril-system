@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Checked carriers for TypeScript</title>
+<article id="GQHQQ3658X" data-kind="log">
+<h1>Checked carriers for TypeScript</h1>
+<section id="1Z3F2G7S14" data-kind="section">
+<h2>Status</h2>
+<p>Wave 2's carriers stream (29 November 2026) built four slices.
+Each is a profile rule with a focused test and its nearest invalid case.</p>
+<table>
+<thead>
+<tr><th>Slice</th><th>Commit</th><th>Profile</th></tr>
+</thead>
+<tbody>
+<tr><td>The returned function in fp-toolkit, as rows: each public overload of <code>compose</code> and <code>pipe</code> is a template of its own, holding the intersection or union as the member its result pairs it with, and folding the presence tests of omitted or required callbacks</td><td><code>a81df97e</code></td><td>§2.1, "An implementation signature that is not one template"</td></tr>
+<tr><td>parser-combinators' load failure: the cause was the class template listing <code>sepBy&lt;S&gt;(): Parser&lt;T[]&gt;</code>, whose class-only signature the loader stamps with the class. A local generic method is now requested by its calls, and both finite-closure checks see a listed signature</td><td><code>9a867815</code></td><td>§11, "Finite polymorphic recursion"</td></tr>
+<tr><td>The empty tuple, an array of never's placeholder</td><td><code>c0cb9630</code></td><td>§4, "Fixed tuples"</td></tr>
+<tr><td>Writes through a union, when the value fits every member</td><td><code>3b651b2e</code></td><td>§11, "Writes through a union"</td></tr>
+</tbody>
+</table>
+<p>Both corpus programs now print their expected output.
+Not reached in wave 2: trailing optional and rest tuple positions, shape and task fields, exact narrowings, joins, union calls, adapters, and compound writes through a union.
+Readonly reference-array views need the VM type proposed below.</p>
+</section>
+<section id="XD6KJ4DBV3" data-kind="section">
+<h2>The returned function in fp-toolkit</h2>
+<p>At <code>functions.ts:35:4</code> the compiler refuses the <strong>parameter of the returned closure</strong>.
+The implementation declares it as <code>T2 &amp; T3 &amp; T4</code>.
+Each parameter can be stamped with a different exact type when the generic is instantiated.
+The checker translation encounters that intersection while translating the declaration, before lowering the tests in the closure.
+Picking the first stamp would make the proof depend on the order of the intersection.
+<a href="../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/fp-toolkit/functions.ts">Corpus source, lines 22–42</a> · <a href="../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/known-failures.txt">First-cause ledger</a> · <a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/CheckerTypes.Generics.cs">Intersection translation</a></p>
+<p>The three public overloads determine the input of the returned function.
+The optional callbacks are captured parameters.
+Tracing the implementation gives the following obligations, in call order.
+Each arrow names the argument and result stamps of one actual invocation.</p>
+<table>
+<thead>
+<tr><th>Selected overload</th><th>Fact at invocation of the returned function</th><th>Uses of the one input and of intermediate results</th></tr>
+</thead>
+<tbody>
+<tr><td>Two callbacks, input <code>T2</code></td><td><code>f3</code> absent, line 39</td><td><code>f2(x): T2 → T1</code>, then <code>f1: T1 → R</code></td></tr>
+<tr><td>Three callbacks, input <code>T3</code></td><td><code>f3</code> present, <code>f4</code> absent, line 41</td><td>The conditional passes <code>x</code> at <code>T3</code> to <code>f3: T3 → T2</code>, then <code>f2: T2 → T1</code>, then <code>f1: T1 → R</code></td></tr>
+<tr><td>Four callbacks, input <code>T4</code></td><td>Both present, line 41</td><td><code>f4(x): T4 → T3</code> supplies the conditional's <code>T3</code> result to <code>f3: T3 → T2</code>, then <code>f2: T2 → T1</code>, then <code>f1: T1 → R</code></td></tr>
+</tbody>
+</table>
+<p>There is no overload with an absent third and present fourth callback.
+Each required callback is non-nullable.
+In the last two rows <code>f2</code> consumes a value produced by <code>f3</code>.
+Its parameter stamp imposes no second interpretation on the original input.</p>
+<p>In the corpus, line 118 calls <code>compose(show, unchanged)</code> with <code>(R,T1,T2) = (string,number,number)</code>.
+Line 117 calls <code>compose(show, double, add3)</code> with <code>(R,T1,T2,T3) = (string,number,number,number)</code> and <code>compose(size, show, double, add3)</code> with <code>(R,T1,T2,T3,T4) = (number,string,number,number,number)</code>.
+Each returned function receives the numeric law parameter.
+The shorter overloads impose no public type argument for the omitted callbacks.
+Agreement of numeric inputs in these examples cannot justify equating independent generic parameters in the declaration.
+<a href="../components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/fp-toolkit/main.ts">Call sites and callback definitions</a></p>
+<p><strong>Counterexample to a universal slot.</strong>
+Instantiate the four-callback overload at <code>(R,T1,T2,T3,T4) = (number,string,number,boolean,string)</code>.
+In order from first to fourth, suitable callbacks measure a string's length, format a number as text, map a boolean to one or zero, and test whether a string is empty.
+The returned function accepts the empty string.
+Its pipeline produces true, one, the text “1”, then one.
+A single ordinary slot for that input under the unconditional implementation signature would have to supply <code>number &amp; boolean &amp; string</code>.
+No such value exists.
+Boxing the string preserves its string tag and provides no boolean or number proof.
+The same substitution is sound under the last row of the table.</p>
+<p><strong>Proposed finite proof.</strong>
+Check the implementation once under each public overload's presence facts and binder substitution.
+Start with its declared parameter uses, follow capture, branch and value flow, and discharge every reachable use against the public input.
+At line 41 both routes into <code>f3</code> already produce its exact parameter type.
+Prove that the captures governing presence retain those facts for the whole life of the returned closure, including calls after the factory returns.
+Here neither parameter is assigned or exposed by reference.
+Check the public result against <code>R</code> on every exit.
+A branch that also feeds <code>x</code> directly to <code>f2</code> in the four-callback case fails at that use for the heterogeneous substitution above.</p>
+<p>Lower each proven row to an ordinary typed closure entry with one input slot at the last supplied callback's stamp.
+Select the entry at construction from the selected overload, evaluate the supplied callbacks once in source order, and capture the original callback values.
+The two-callback entry needs only R, T1 and T2.
+The three-callback entry also needs T3.
+Drop a binder only after checking that it is absent from every live signature, capture and operation in the residual entry.
+Erase a presence branch only with the proof above.
+The caller can store, forward and repeatedly invoke that same closure through the row's public signature.
+Type-check each row even if the project uses only one overload.
+This requires frontend work on overload-to-implementation inference and returned signature lowering.
+The number of entries is bounded by the three declaration rows, independent of the number of calls.
+Existing stamped templates, closure environments and mandatory site signatures can express the entries.
+No new VM operation or RMOD format is required for these project-local calls.</p>
+<p>For an independent intersection used without such a guard, require a witness for <strong>every</strong> use from the same source value after substitution.
+Identical exact stamps suffice.
+A reference can also satisfy several read interfaces when each view has checked dispatch on that object.
+Equal slot width, a shared object tag, or unreachable-looking calls with mutable guards supply no proof.
+Refuse at the first missing projection or escaping use, naming its source, required stamp, overload and guard if relevant.
+Publication needs evidence that an independent caller can reproduce.
+This design concerns the recorded first cause.
+Only a later replay can establish whether fp-toolkit passes.
+<a href="typescript-gaps-2026-11.html">Approved sequence</a> · <a href="typescript-evolution/phase-3/03-profile.html">Profile §§2.1, 3 and 10</a></p>
+</section>
+<section id="PJA5QE1JNS" data-kind="section">
+<h2>Storage and operations</h2>
+<p>A carrier witness records the source type after substitution, its exact storage descriptor, and the checked operations available at that use.
+Many witnesses are compiler facts discharged by ordinary typed loads, calls or branches.
+A witness needed by a template travels as a private type argument when today's template ABI can express it.
+Propagate finite dependencies back to the allocation, including a containing field or callable signature.
+For example a nested mutable array must be created with the same element descriptor that an instantiated reader and writer use later.
+Converting an existing container by copying it would split aliases.
+Detect growth on a recursive dependency and diagnose the growing argument.
+Reuse existing borrow, GC-root, visibility and isolate checks at each boundary.
+<a href="typescript-evolution/phase-3/57-compound-carriers.html">Compound carriers</a> · <a href="typescript-evolution/phase-3/14-owner-decisions-2026-11-26.html">Owner decisions 13, 64–65 and 74–84</a></p>
+<section id="KNNQWNFXS3" data-kind="section">
+<h3>Tuple lengths and positions</h3>
+<p>Keep the dense array and its identity.
+Describe a tuple by a required prefix, a finite sequence of trailing optional positions and, in a later slice, one homogeneous rest element descriptor.
+The legal construction lengths run from the required count to the number of fixed positions, or beyond with rest.
+Zero positions gives exactly length zero.
+Use a canonical empty array storage descriptor with no readable position for the empty tuple.
+For a nonempty type compute the common element carrier after substitution, choose it before allocation and check each supplied position on entry.
+An explicitly absent optional argument can occupy a present slot.
+An omitted tail contributes zero slots.
+<code>Parameters&lt;F&gt;</code> uses the same description as the corresponding written tuple.</p>
+<p>Observe current length at every length-dependent projection or spread since another alias may truncate.
+An optional binding with a default branches on missing or absent before extracting the value.
+Ordinary subscripting retains the profile's out-of-range trap.
+Spreading into a fixed call must establish the actual count fits and verify each positional conversion.
+Access to a missing required position keeps the bounds failure.
+A rest spread uses the checked descriptor for each remaining element.
+Preserve writable invariance for position types, optionality, rest and element storage.
+Validate the position on each permitted store and exclude mutators that could move incompatible elements into a position.
+A fresh literal can convert positions individually.
+An assertion on an existing array still needs proof of its length and positions.
+These are frontend checks and ordinary array operations.
+<a href="typescript-evolution/phase-3/03-profile.html">Profile §§3–5</a></p>
+</section>
+<section id="G8WR53FVKP" data-kind="section">
+<h3>Shape slots and tasks</h3>
+<p>Resolve each member to its declaring shape, name, kind, optionality, access rights and instantiated storage.
+An immutable read bridge invokes the selected getter once and converts its result using a proven projection.
+A writable view needs the exact member type in both directions, including nested containers and optionality.
+All access goes to the original object's slot.
+A structural constraint that only reads length can use the receiver's checked array length or code-point string length operation.
+Such evidence grants that one read.</p>
+<p>For a <code>Promise&lt;T&gt;</code> field carry the actual task reference and the checked result descriptor used by await.
+Generate the field, GC map and getter/setter signatures from the same task type.
+Through a generic shape slot with erased physical storage, require provenance from that instantiated field and its checked writes before recovering the task type.
+A writable alias can replace the task only at the identical result type.
+Retain the task across suspension by the ordinary traced reference, within its owning isolate.
+Storing, reading, copying a reference or overwriting the field does not join the task or consume a fault.
+Awaiting a saved reference still joins the original producer under the existing result and fault rules.
+Refuse a borrowed location escaping into a field, a fabricated handle or a result conversion justified only by a shared physical task layout.
+Use existing heap fields, shape dispatch and task descriptors wherever their exact signatures verify.
+<a href="../components/caldril-compiler/src/csharp/Caldril.TypeScript.Frontend/Lowering/Lowerer.Async.cs">Task lowering</a> · <a href="typescript-evolution/phase-3/03-profile.html">Profile §§4, 6 and 11</a></p>
+</section>
+<section id="84M70X7A78" data-kind="section">
+<h3>Readonly reference arrays</h3>
+<p>For a read of <code>readonly Base[]</code> backed by <code>Derived[]</code>, keep the backing array's exact element descriptor.
+Prove nominal ancestry at view formation.
+For a listed interface require conformance and its dispatch slots for the element class.
+Read from the original array with its actual bounds and element type, then expose the same element reference at the proven view.
+Length, iteration and later writes through the original array remain observable.
+Equality compares the backing array and the original elements.
+Apply the proof at every nested layer.
+Never provide a writable base array from that evidence.
+Decision 75 excludes an existing numeric array viewed at a boxed union element type.</p>
+<p>A local read with statically known backing storage can keep the exact array-typed local.
+For a first-class readonly parameter that can receive different backing descriptors, the current exact array type alone cannot express the read permission.
+Proposed VM/verifier extension if this cannot be lowered to finite exact-array dispatch: a readonly array type with a checked element projection, accepting only verified reference ancestry or conformance.
+The loader must verify formation and reads, reject stores, mutable parameter passing and casts that recover a wider writable array, and retain the backing reference for identity and tracing.
+An escaping first-class view needs a distinguishable type in serialized signatures if existing types cannot encode that permission.
+Record and version that shared change before implementation.
+No new array data layout is implied.
+<a href="typescript-evolution/phase-3/03-profile.html">Profile §3</a> · <a href="typescript-evolution/phase-3/14-owner-decisions-2026-11-26.html">Owner decisions 75 and 83</a></p>
+<section id="664APZPSDY" data-kind="section">
+<h4>Proposal: a readonly reference-array view type (VM and verifier, not implemented)</h4>
+<p>Status: proposed by the carriers stream on 29 November 2026, for the owner and the VM owner.
+Nothing in the VM, the verifier or the RMOD format is changed by it yet.
+<code>Circle[]</code> as <code>readonly Shape[]</code> stays refused until it is decided.</p>
+<p><strong>Why today's array agreement is not enough.</strong>
+VM-VER-014(4) already lets a register move an <code>array&lt;D&gt;</code> into an <code>array&lt;B&gt;</code> slot when D and B are reference types that agree, and an element read through the <code>array&lt;B&gt;</code> slot yields the original D reference, which is a valid B. A frontend could pass the backing array unchanged.
+It would still be unsound, for three reasons found in the current VM:</p>
+<ul>
+<li>the VM's array operations keep the source's runtime element type: <code>ArraySlice</code> allocates its result at <code>arr.elemTypeId</code>, so <code>views.slice()</code>, whose TypeScript type is a writable <code>B[]</code>, would be a fresh <code>array&lt;D&gt;</code> that a later <code>push</code> of a B corrupts;</li>
+<li><code>ArrSet</code> checks the write barrier but not the stored object's class against the element type, so a writable alias at <code>array&lt;B&gt;</code> over <code>array&lt;D&gt;</code> stores a B where every D reader expects a D;</li>
+<li>a signature in a module contract says <code>array&lt;B&gt;</code>, not readonly, so a separately compiled TypeScript or Caldril callee may write through it.
+The permission must therefore travel with the type, where the loader can check it.</li>
+</ul>
+<p><strong>Type.</strong>
+Add one reference type constructor, <code>ArrayView(E)</code>: a readonly view of an array whose elements are E or descendants of E. A value of <code>ArrayView(E)</code> is the backing array's own handle: no new heap object or layout, the same identity for <code>===</code>, and the same tracing.
+The RMOD TYPES table gets a new kind for it, and a new image version that an older loader refuses.
+Function, field, element and template-argument positions can name it, and stamping substitutes inside it like <code>array</code>.</p>
+<p><strong>Formation (verifier, at load).</strong>
+A move, argument, result or field store from <code>array&lt;D&gt;</code> or <code>ArrayView(D)</code> into an <code>ArrayView(B)</code> slot is accepted when the loader proves D ≤ B from linked class chains, or when D is a class whose interface dispatch lists B (VM-LOAD-016).
+<code>array&lt;D&gt;</code> to <code>ArrayView(D)</code> is always accepted.
+Nothing else forms a view.
+In particular, a scalar or value-layout element never forms one, so item 75's boxed-union refusal is kept, and an interface view needs the class's interface dispatch, not a structural guess.</p>
+<p><strong>Use (verifier).</strong>
+<code>ArrLen</code> and <code>ArrGet</code> accept <code>ArrayView(B)</code> and type the element as B. <code>ld_element_addr</code>, whose address could be written, <code>ArrSet</code>, <code>ArrayPush</code>, <code>ArrayAppend</code>, <code>ArrayResize</code>, <code>ArrayTruncate</code>, <code>ArrayPop</code> and every other mutating intrinsic refuse it.
+So do the operations that allocate at the source's element type (<code>ArraySlice</code> and its kin): a compiler copies a view element by element into a fresh <code>array&lt;B&gt;</code> instead.
+No move takes an <code>ArrayView(B)</code> into an <code>array&lt;X&gt;</code> slot.
+A checked cast (<code>HasType</code> and <code>Narrow</code>) to <code>array&lt;X&gt;</code> tests the backing array's exact element type, so it can only recover the array the owner already had, never a wider writable one.</p>
+<p><strong>Malformed images to refuse.</strong>
+A view formed from an unrelated class, or from an interface the element class does not list.
+A mutating intrinsic on a view.
+A move of a view into an array slot.
+A view of a scalar element type.
+A contract signature whose view the importer's linked types do not support.</p>
+<p><strong>What the frontend does once it exists.</strong>
+Lower <code>readonly B[]</code> and <code>ReadonlyArray&lt;B&gt;</code> with a reference element as <code>ArrayView(B)</code>.
+Keep exact <code>array&lt;E&gt;</code> for writable arrays, for readonly arrays of primitives and boxed unions (whose element storage must already match under item 75), and wherever the backing type is statically known.
+Lower <code>slice</code>, <code>concat</code>, <code>filter</code> and the other copying methods of a view as fresh <code>array&lt;B&gt;</code> builds.
+Apply the rule at every nested layer (<code>readonly (readonly D[])[]</code>).
+Export view types only after the exports stream versions the contract.</p>
+<p><strong>Without the VM change.</strong>
+A project-local call whose argument's backing descriptor is known could be lowered with a finite set of exact-array instantiations: the callee becomes a template over its backing element type, as compound carriers already are.
+That serves direct calls only.
+A stored callback, a field of type <code>readonly B[]</code> that holds arrays of different classes, or a published signature has no finite set of descriptors, and the view type is the remaining route.
+Recommendation: decide the view type, give it a decision record and a VM conformance clause, and schedule it with the verifier owner.
+Do not admit the frontend pass-through described above, because of the three reasons listed.</p>
+</section>
+</section>
+<section id="R0MPP2BY60" data-kind="section">
+<h3>Exact narrowings and joins</h3>
+<p>An exact narrowing must prove the promised source-level predicate in both directions wherever control flow uses its complement.
+Identify the discriminant, the source value tested and its closed candidate types.
+Use an exact primitive/literal test, presence, checked shape tag, closure signature or stamped nominal test only to the extent it distinguishes those candidates.
+Testing the generic class family alone cannot establish its type arguments.
+Two instantiations sharing a layout need independent evidence for arguments that distinguish them.
+A user predicate returning true, or an assertion spelling the desired type, cannot supply missing evidence.
+A checked assertion fails on mismatch under its profile rule.
+For a value read as <code>T</code> and narrowed, keep the original stamped value available to pass back as <code>T</code>. Invalidate the proof on reassignment or a possibly aliasing write to the tested field.
+Preserve the profile's single absent value and its restriction on nullable object tests.</p>
+<p>For conditional, nullish and optional results choose the contextual or inferred join after substitution.
+Prove a total conversion into it from each reachable branch.
+Evaluate the condition or left operand once, take the selected branch and convert its value there.
+A primitive can enter its specified union box, a reference retains identity, and a branch that never returns contributes no store.
+Nullish selection tests absence, so zero and false pass through.
+Refuse if a conversion would reinterpret an aliased writable slot or the union lacks evidence needed to extract an arm.
+Existing typed tests, branches and private carrier arguments suffice when the evidence survives lowering.
+Report the erased distinction for other cases.
+<a href="typescript-evolution/phase-3/03-profile.html">Profile §§3, 5 and 11</a></p>
+</section>
+<section id="DZ1G47SKT4" data-kind="section">
+<h3>Union calls, writes and adapters</h3>
+<p>At a union method or function call, first prove the call is valid for <strong>every</strong> candidate, including arity, omissions and argument conversion.
+Determine each result and prove its conversion to the common result.
+Dispatch by an existing exact receiver/shape discriminator or checked callable signature.
+If two arms are indistinguishable, they must support the same call plan or the use needs stronger evidence.
+Evaluate the receiver/callee once, perform the member read at the normal point, evaluate arguments once left to right and invoke only the selected target with its verified site signature.
+Preserve optional-call short circuiting.
+Interface arms use their declared slots.
+A method read as a value binds the evaluated receiver once and follows ordinary method identity rules.</p>
+<p>For a dot write, resolve a visible writable slot in every arm.
+For a closed computed key check every possible receiver/key pair unless a proved correlation excludes it.
+Require the assigned value to fit each candidate's declared write type.
+A missing setter, readonly arm or incompatible stored type rejects the whole write.
+Retain the evaluated receiver and key across RHS evaluation, select the actual setter and write once.
+A compound update reads the selected member once before the RHS.
+This gives no widened writable alias.</p>
+<p>At a known invocation a bridge can convert arguments into the implementation signature and convert the result on return.
+Validate inputs contravariantly, results covariantly and dispatch on the original receiver.
+A library adapter for a callback is private to an invocation only where the library cannot retain, expose or compare the adapter.
+For a stored, returned or compared function, admit only existing identity-preserving function variance, including permitted dropped arguments and discarded results.
+No forwarding closure can stand in for that value, even for a readonly property.
+Reject a wider parameter requiring boxing under decision 74. Calls with omission/default behavior must retain supplied arity and run defaults exactly once in the callee.
+Support an adapter only when its full call protocol can be expressed and verified.
+These cases use existing dispatch, site signatures and conversions.
+Indistinguishable stored generic signatures remain a gap pending finite verifiable evidence.
+<a href="typescript-evolution/phase-3/03-profile.html">Profile §§2.1 and 10–11</a></p>
+</section>
+</section>
+<section id="MQE5NFB159" data-kind="section">
+<h2>Verification at implementation time</h2>
+<p>The local designs use existing executable signatures and ordinary verified instructions.
+The readonly array permission is the specific candidate for a new VM type relation.
+Published substitution evidence is a separate RMOD contract need.
+Neither requires an opcode allocation in this design.
+If a loader cannot derive an exact type, dispatch target or permission from the proposed evidence, refuse that case.
+Document implemented admissions and refusals in the profile with diagnostics at the failing operation.</p>
+<p>Use the three composition rows and the heterogeneous four-callback example as positive controls, and the extra direct use of the wrong stamp as the negative control.
+For the other mechanisms exercise a missing optional tuple tail versus an explicitly absent slot, a task saved across field replacement, a readonly view observing element replacement, an erased generic test, a short-circuited join and a union with one readonly setter target.
+Check call order and function equality through a stored method value.
+Exercise source cases on native and WASM against profile expectations.
+For any new loader relation, include a malformed image claiming broader rights.
+Replay the corpus before revising its ledger.</p>
+</section>
+<section id="92MF6QN24B" data-kind="section">
+<h2>Block 6 — a published generic contract for schema-derived arguments</h2>
+<p>A separately compiled Parts consumer needs to instantiate a library's argument-object type from its own closed schema.
+For example, suppose the consumer explicitly declares a required numeric width and an optional textual label.
+The imported mapping must yield a width slot accepting numbers and an optional label slot accepting text.
+Selecting the width key must recover its numeric type.
+A boolean width, a missing required width or a key outside that schema fails at the consumer.
+Optionality and readonly status come from the mapping's declared modifiers and the source fields.
+This is compile-time derivation from declarations.
+The owner's permanent exclusion of runtime closed-shape enumeration applies.
+The worked generator ABI already serves its model.
+<a href="typescript-gaps-2026-11.html">Inventory and owner decisions</a></p>
+<p>Publish a versioned finite type-expression graph per template.
+Its root identifies the pinned provider, declaration, public binders in order, bounds, parameters, result and required private carrier arguments in ABI order.
+Nodes must describe closed literal keys and their canonical order, key projection, indexed access with its key/field correlation, bounded mapped fields and modifiers, and the supported tuple, array, nominal instantiation, callable, union and absence constructions.
+Include finite descriptor-to-value cases when a schema field selects an argument type.
+Reject ambiguous key remaps and growing substitutions.
+Retain nominal identities, writable invariance, typed member/dispatch slots, and any equality or text operation the template requires at its binder.
+A shared storage descriptor alone cannot authorize those operations.</p>
+<p>The producer derives the graph from the checked body and public signature, proves every required carrier has a recipe, and diagnoses an unsupported dependency at the export.
+The source-free importer substitutes its closed schema, checks bounds and operations, computes field types and exact storage, and supplies the private arguments.
+At load, validate version, references, dependency pins, finite bounds and substitutions against the stamped callee signature, field layout and dispatch evidence.
+Reject forged slots and missing or inconsistent arguments before execution.
+Canonical construction and bounded graph traversal must give the same evidence on both targets.</p>
+<p>Exercise a provider and independent consumer of the two-field example, a second consumer with a different schema, an invalid argument object and a tampered recipe.
+Old images with no recipe-dependent exports keep their existing contract.
+A use requiring missing metadata must identify the provider to rebuild.
+An older reader must reject an unsupported required version.
+Agree the encoding and compatibility tests with the exports stream in block 6. This paper design allocates no section kind.</p>
+</section>
+</article>

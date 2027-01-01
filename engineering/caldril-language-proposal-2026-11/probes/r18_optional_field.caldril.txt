@@ -1,0 +1,2 @@
+record Opt(name: string, note: string?);
+fn main() -> i32 { let o: Opt = { name = "a" }; return o.note == null ? 0 : 1; }

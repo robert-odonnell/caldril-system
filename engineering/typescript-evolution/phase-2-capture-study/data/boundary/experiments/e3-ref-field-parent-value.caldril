@@ -1,0 +1,13 @@
+// E3: a child task writes a reference that is PARENT-owned (or root-owned literal) into a parent-owned object.
+using Std;
+class Box { mut n: i32; mut s: string; mut other: Box?; }
+async fn link(b: Box, c: Box) -> i32 { b.other = c; b.s = "literal"; return 0; }
+fn main() -> i32 {
+  let b = new Box();
+  let c = new Box();
+  c.n = 5;
+  link(b, c).get();
+  @print_i32(b.other!.n);
+  @print_i32(b.s.length());
+  return 0;
+}

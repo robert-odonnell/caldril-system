@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Value intrinsics</title>
+<article id="CONTRACT-INTRINSIC-VALUES" data-kind="specification">
+<h1>Value intrinsics</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Value intrinsics</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-INTRINSICS</li></ul></td></tr>
+</table>
+<section id="ZC5DY9R6AN" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter states what the value intrinsics of the VM do: casts and type tests, boxing, equality and hashing, math, strings, arrays and results.
+<code>CONTRACT-INTRINSICS</code> owns their identities, signatures, grants and costs, and the semantics of the groups it describes itself (providers, weak tables, JSON, bigints, regular expressions and byte buffers).
+An intrinsic is written here by the name the intrinsic table gives it.</p>
+</section>
+<section id="AYE52V6EB7" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="INTRINSIC-CORE-001" data-kind="rule">
+<h3>INTRINSIC-CORE-001 — Token identity</h3>
+<ol>
+<li id="INTRINSIC-CORE-001(1)" data-kind="clause">Intrinsic 73 is retired.
+Reject it in a call.
+Declaration identity is resolved at link time under RMOD-SECTIONS-010.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-002" data-kind="rule">
+<h3>INTRINSIC-CORE-002 — scalar boxing</h3>
+<ol>
+<li id="INTRINSIC-CORE-002(1)" data-kind="clause"><code>@box_bool</code> and <code>@box_f64</code> box a scalar, and <code>@to_object</code> (<code>INTRINSIC-CORE-010</code>) boxes one of any scalar type.</li>
+<li id="INTRINSIC-CORE-002(2)" data-kind="clause">A box call allocates a fresh <code>handle</code> under the VM's single generic box type and writes the compiler-supplied type witness together with the value's whole cell into it — an <code>i64</code> or <code>f64</code> keeps all 64 bits — without independently re-validating the witness at runtime; the handler traps only if the box layout itself is unconfigured.</li>
+<li id="INTRINSIC-CORE-002(3)" data-kind="clause">A box gives its value back through a cast to its own scalar type (<code>INTRINSIC-CORE-003(3)</code>), which gives zero (<code>0.0</code> or <code>false</code>) for an absent reference and traps <code>TypeMismatch</code> for a box of any other type.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-003" data-kind="rule">
+<h3>INTRINSIC-CORE-003 — a cast passes null and traps a mismatch</h3>
+<ol>
+<li id="INTRINSIC-CORE-003(1)" data-kind="clause"><code>@cast&lt;T&gt;(value: object) -&gt; T</code>, the instruction <code>CAST</code>, returns null for a null operand and traps <code>TypeMismatch</code> — naming the target type — when a non-null value is not assignable to <code>T</code>.
+A cast whose destination is a type parameter's cell keeps the value unchanged when the argument is <code>object</code>, a boxed scalar or interface value included.</li>
+<li id="INTRINSIC-CORE-003(2)" data-kind="clause">Assignability must account for these runtime value shapes: boxed scalar, aggregate struct, string, array, result, object/class (walking the base-type chain), closure, or interface.</li>
+<li id="INTRINSIC-CORE-003(3)" data-kind="clause">A boxed scalar cast to its own type returns the value's whole cell (<code>INTRINSIC-CORE-002(2)</code>): an <code>i64</code> or <code>f64</code> keeps all 64 bits.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-004" data-kind="rule">
+<h3>INTRINSIC-CORE-004 — a type test reports without trapping</h3>
+<ol>
+<li id="INTRINSIC-CORE-004(1)" data-kind="clause"><code>@type_test&lt;T&gt;(value: object) -&gt; bool</code>, the instruction <code>TYPE_TEST</code>, returns false for both a null operand and a genuine type mismatch, never trapping in either case; it traps only for a malformed type witness or a malformed operand handle.
+It classifies a value as <code>@cast</code> does and reports the verdict instead of raising <code>TypeMismatch</code>.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-008" data-kind="rule">
+<h3>INTRINSIC-CORE-008 — portable f64 math</h3>
+<ol>
+<li id="INTRINSIC-CORE-008(1)" data-kind="clause"><code>sqrt</code>, <code>floor</code>, <code>ceil</code>, <code>trunc</code>, <code>pow</code>, <code>remainder(x, y)</code>, <code>exp</code>, <code>expm1</code>, <code>log</code>, <code>log2</code>, <code>log10</code>, <code>log1p</code>, <code>cbrt</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>atan2(y, x)</code>, <code>sinh</code>, <code>cosh</code>, <code>tanh</code>, <code>asinh</code>, <code>acosh</code>, and <code>atanh</code> take and return <code>f64</code>: each names the intrinsic <code>@f64_</code> of the same name, except that <code>remainder</code> is the instruction <code>F64_REM</code>.
+Angles are in radians; <code>sqrt</code> and the logarithms of a negative argument give NaN, and <code>log(0.0)</code> gives <code>-inf</code>.
+They never trap, and every NaN they produce is the same quiet NaN.</li>
+<li id="INTRINSIC-CORE-008(2)" data-kind="clause">There are no <code>f32</code> math intrinsics: a program converts to <code>f64</code>.</li>
+<li id="INTRINSIC-CORE-008(3)" data-kind="clause"><p>Each function of clause 1 returns the same bits for the same arguments in every environment, including native and WebAssembly builds.
+The following rules apply.</p>
+<ul>
+<li>the functions IEEE 754 defines exactly — <code>sqrt</code> correctly rounded, and <code>floor</code>, <code>ceil</code>, <code>trunc</code>, and <code>remainder</code>, whose results are representable — may be computed by any conforming C library;</li>
+<li>every other function uses the VM's bundled <code>ieee754</code> library (fdlibm).
+Host transcendental functions can differ in the last bit.</li>
+<li>The bundled <code>pow</code> returns NaN for <code>pow(x, NaN)</code> even for <code>x == 1</code>. Both <code>pow(1.0, inf)</code> and <code>pow(-1.0, -inf)</code> return NaN.
+<code>pow(NaN, 0.0)</code> returns <code>1.0</code>.</li>
+<li>arithmetic is IEEE 754 binary64 with every operation rounded once: an implementation must not contract a multiply and an add into a fused multiply-add or otherwise reassociate, so the VM is built with <code>/fp:precise</code> by Visual C++ and <code>-ffp-contract=off -fno-fast-math</code> by Clang and GCC.</li>
+</ul></li>
+<li id="INTRINSIC-CORE-008(4)" data-kind="clause"><code>@random_next() -&gt; f64</code> (250) returns the isolate's next number, a multiple of 2^-53 in [0, 1), and needs no grant.
+The seed the host gives the run fixes the numbers, which are the same in every build of the machine; an isolate the program spawns has a seed derived from its spawner's. In a run without a seed it traps <code>GrantMissing</code>.
+The numbers are not for secrets.</li>
+</ol>
+<p><strong>Why.</strong>
+The same bits on every host let two hosts agree on a computed model.
+<code>Math.round</code> is computed from <code>@f64_floor</code> by the TypeScript runtime library.</p>
+</section>
+<section id="INTRINSIC-CORE-009" data-kind="rule">
+<h3>INTRINSIC-CORE-009 — builtin equality and hashing by exact type witness</h3>
+<ol>
+<li id="INTRINSIC-CORE-009(1)" data-kind="clause"><code>@equals_builtin&lt;T&gt;(a, b)</code> reports <code>a == b</code> for the exact type <code>T</code> supplied by the compiler's type witness, and <code>@hash_builtin&lt;T&gt;(value)</code> returns an <code>i32</code> hash that agrees with it.
+A comparison of two references either of which may hold an interface value (an interface, <code>object</code> or <code>handle</code> operand, or a union with such a member) uses <code>@equals_builtin&lt;object&gt;</code>.
+Neither runs user code.</li>
+<li id="INTRINSIC-CORE-009(2)" data-kind="clause">A scalar compares by value, with <code>f32</code> and <code>f64</code> compared as their <code>==</code> operators do; a <code>string</code> compares by content; a <code>bigint</code> compares by its integer value, including through a type parameter or an erased reference; a record or struct compares field by field, each field by its own <code>==</code>, reading the field types the module records (<code>RMOD-SECTIONS-007</code>); and every other reference, including a class, array, closure, and interface value, compares by identity, with each absent reference equal only to itself.
+The identity of an interface value is that of the object it addresses, not of its <code>IfaceBox</code> (<code>VM-LAYOUT-008(1)</code>), so two boxes of one object, and a box and the object itself, compare equal and hash alike.</li>
+<li id="INTRINSIC-CORE-009(3)" data-kind="clause">Values that compare equal hash alike, so <code>-0.0</code> and <code>0.0</code> share a hash.</li>
+<li id="INTRINSIC-CORE-009(4)" data-kind="clause">A hash is deterministic: the same program computes the same hash for the same value on every run, with no per-process seed, so a program that hashes is reproducible from run to run.
+A reference that compares by identity hashes by a number it is given when the program first hashes it, so its hash does not depend on when the heap collects.</li>
+<li id="INTRINSIC-CORE-009(5)" data-kind="clause">The hash function itself is not part of the contract.</li>
+<li id="INTRINSIC-CORE-009(6)" data-kind="clause">Both trap only for an invalid type witness or value.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-010" data-kind="rule">
+<h3>INTRINSIC-CORE-010 — to_object</h3>
+<ol>
+<li id="INTRINSIC-CORE-010(1)" data-kind="clause">
+<p><code>@to_object&lt;T&gt;(value)</code> returns <code>value</code> as an <code>object</code>.</p>
+</li>
+<li id="INTRINSIC-CORE-010(2)" data-kind="clause">
+<p>A reference, or a struct's aggregate box, is returned unchanged, and a scalar is boxed under its type witness (<code>INTRINSIC-CORE-002</code>).</p>
+</li>
+<li id="INTRINSIC-CORE-010(3)" data-kind="clause">
+<p>It traps only for an invalid type witness or value.</p>
+</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-014" data-kind="rule">
+<h3>INTRINSIC-CORE-014 — the closure test</h3>
+<ol>
+<li id="INTRINSIC-CORE-014(1)" data-kind="clause"><code>@is_closure(value: object) -&gt; bool</code> is <code>true</code> exactly when <code>value</code> is a closure (<code>VM-LAYOUT-010</code>): a function value of any function type, whichever module declared that type, a named function used as a value and a capturing lambda alike.
+It is <code>false</code> for <code>null</code> and for every other value — a class instance, an interface value, a string, an array, a result and a boxed scalar or struct — and traps only for an invalid handle.
+It needs no type witness and allocates nothing.</li>
+</ol>
+</section>
+<section id="INTRINSIC-CORE-015" data-kind="rule">
+<h3>INTRINSIC-CORE-015 — an array of any element type</h3>
+<ol>
+<li id="INTRINSIC-CORE-015(1)" data-kind="clause"><code>@is_array(value: object) -&gt; bool</code> is <code>true</code> exactly when <code>value</code> is an array, whatever its element type and whichever module made it.
+It is <code>false</code> for <code>null</code> and every other value, traps only for an invalid handle, needs no type witness and allocates nothing.</li>
+<li id="INTRINSIC-CORE-015(2)" data-kind="clause"><code>@array_get_object(array: object, index: i32) -&gt; object?</code> gives the element at <code>index</code> as <code>VM-LAYOUT-011</code> says.
+It traps <code>InvalidArray</code> when <code>array</code> is not an array or <code>index</code> is outside it.
+<code>@array_length</code> gives the length of such an array.</li>
+<li id="INTRINSIC-CORE-015(3)" data-kind="clause">A successful array test gives length and checked reads under VM-LAYOUT-011(5).
+It gives no writable element evidence.
+ARRAY_VIEW requires the checked read contract even after the test.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-002" data-kind="rule">
+<h3>INTRINSIC-STRING-002 — no operation mutates a string in place</h3>
+<ol>
+<li id="INTRINSIC-STRING-002(1)" data-kind="clause">No string operation mutates its string operand in place.</li>
+<li id="INTRINSIC-STRING-002(2)" data-kind="clause"><code>@string_concat</code>, <code>@string_cut</code>, the case conversions, <code>@source_number_to_string</code> and <code>@bool_to_string</code> each allocate and return a new string; no intrinsic mutates a string.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-003" data-kind="rule">
+<h3>INTRINSIC-STRING-003 — length is a byte count</h3>
+<ol>
+<li id="INTRINSIC-STRING-003(1)" data-kind="clause"><code>@string_byte_length(s)</code> reports the string's raw byte length, not a count of Unicode codepoints or grapheme clusters; a multi-byte UTF-8 character adds more than one to the reported length.</li>
+<li id="INTRINSIC-STRING-003(2)" data-kind="clause">The code-point intrinsics count and step over well-formed text (INTRINSIC-STRING-014 to INTRINSIC-STRING-017).</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-005" data-kind="rule">
+<h3>INTRINSIC-STRING-005 — compare is a byte-lexicographic three-way ordering</h3>
+<ol>
+<li id="INTRINSIC-STRING-005(1)" data-kind="clause"><code>@string_compare</code> returns a three-way, byte-lexicographic comparison of its two operands as an <code>i32</code>.</li>
+<li id="INTRINSIC-STRING-005(2)" data-kind="clause">The result is exactly <code>-1</code>, <code>0</code> or <code>1</code>, as the left operand orders before, equal to or after the right, and is the same on every host.
+The C++ standard libraries of the native and WebAssembly builds return different magnitudes, so no host library's answer shows through.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-006" data-kind="rule">
+<h3>INTRINSIC-STRING-006 — prefix tests never trap on offset</h3>
+<ol>
+<li id="INTRINSIC-STRING-006(1)" data-kind="clause"><code>@string_starts_with_at(s, value, at)</code> tests a byte-level prefix match.</li>
+<li id="INTRINSIC-STRING-006(2)" data-kind="clause">An out-of-range <code>at</code> — negative, past the end of the string, or leaving too few trailing bytes for <code>value</code> — returns <code>false</code> rather than trapping; only an invalid string handle traps.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-007" data-kind="rule">
+<h3>INTRINSIC-STRING-007 — scalar-to-string and string-to-number conversions</h3>
+<ol>
+<li id="INTRINSIC-STRING-007(1)" data-kind="clause"><code>@bool_to_string</code> gives a Boolean's text, and <code>@format_builtin</code> (<code>INTRINSIC-STRING-012</code>) any scalar's by clauses 2 to 4.</li>
+<li id="INTRINSIC-STRING-007(2)" data-kind="clause">Integer formatting must produce a plain decimal representation without padding, width, or radix options.
+A <code>u8</code> is formatted as its zero-extended value.</li>
+<li id="INTRINSIC-STRING-007(3)" data-kind="clause">Floating-point formatting must produce the shortest decimal spelling that parses back to the same value of the same type.
+For example, <code>1.0</code> formats as <code>"1"</code>; <code>0.1 + 0.2</code> formats as <code>"0.3"</code> for <code>f32</code> and <code>"0.30000000000000004"</code> for <code>f64</code>; <code>1e20</code> formats as <code>"1e+20"</code>.</li>
+<li id="INTRINSIC-STRING-007(4)" data-kind="clause">Non-finite floating-point values format as <code>"inf"</code>, <code>"-inf"</code>, or <code>"nan"</code>. Boolean formatting produces exactly <code>"true"</code> or <code>"false"</code>.</li>
+<li id="INTRINSIC-STRING-007(5)" data-kind="clause"><code>@string_parse_f64_or_nan</code> (<code>INTRINSIC-STRING-019</code>) parses the entire string as one <code>f64</code>, by clauses 6 to 8.</li>
+<li id="INTRINSIC-STRING-007(6)" data-kind="clause">Parsing accepts decimal digits with an optional leading <code>-</code>, a fraction, an exponent, <code>inf</code>, <code>infinity</code>, and <code>nan</code>; it rounds to the nearest value and represents every parsed NaN by the canonical quiet NaN.</li>
+<li id="INTRINSIC-STRING-007(7)" data-kind="clause">Parsing must reject a leading <code>+</code>, whitespace, radix prefixes, or trailing content.</li>
+<li id="INTRINSIC-STRING-007(8)" data-kind="clause">A parse fails for text that is not a number, including empty text, and for a number outside the type's range.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-008" data-kind="rule">
+<h3>INTRINSIC-STRING-008 — text and bytes are copied verbatim</h3>
+<ol>
+<li id="INTRINSIC-STRING-008(1)" data-kind="clause"><code>@string_to_bytes_utf8(s)</code> and <code>@string_from_bytes_utf8(b)</code> convert between <code>string</code> and <code>array&lt;u8&gt;</code>, one element per byte, by copying the bytes verbatim in both directions.</li>
+<li id="INTRINSIC-STRING-008(2)" data-kind="clause"><code>@string_from_bytes_utf8</code> checks only that the array's element type is <code>u8</code>; it performs no UTF-8 well-formedness validation, so it can produce a string holding ill-formed UTF-8 (<code>VM-LAYOUT</code>: a string is a raw byte buffer).</li>
+<li id="INTRINSIC-STRING-008(3)" data-kind="clause">A caller that needs well-formed text validates it with <code>@string_advance</code> (INTRINSIC-STRING-016).</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-011" data-kind="rule">
+<h3>INTRINSIC-STRING-011 — byte access</h3>
+<ol>
+<li id="INTRINSIC-STRING-011(1)" data-kind="clause"><code>@string_byte_at(s, index)</code> returns the byte at byte offset <code>index</code> as a <code>u8</code> and traps with an invalid-string error when <code>index</code> is negative or <code>&gt;=</code> the string's byte length — unlike <code>@string_starts_with_at</code>, it does not return a sentinel.</li>
+<li id="INTRINSIC-STRING-011(2)" data-kind="clause"><code>@string_byte_length(s)</code> is the bound of those offsets (<code>INTRINSIC-STRING-003(1)</code>).</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-012" data-kind="rule">
+<h3>INTRINSIC-STRING-012 — @format_builtin formats without user code</h3>
+<ol>
+<li id="INTRINSIC-STRING-012(1)" data-kind="clause"><code>@format_builtin&lt;T&gt;(value)</code> returns a value's text for the exact type <code>T</code> supplied by the compiler's type witness, without running user code.</li>
+<li id="INTRINSIC-STRING-012(2)" data-kind="clause">An <code>i32</code>, <code>u8</code>, <code>i64</code>, <code>f32</code>, <code>f64</code>, or <code>bool</code> spells as <code>INTRINSIC-STRING-007</code> says; a <code>string</code> is itself, returned without a copy; a <code>bigint</code> is its signed decimal text, without a suffix; <code>null</code> is <code>"null"</code>; a reference to a boxed scalar formats the scalar; and any other value — a class, record, struct, array, closure, or interface value — is its runtime type's display name, such as <code>app.Point</code>.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-014" data-kind="rule">
+<h3>INTRINSIC-STRING-014 — well-formed sequences, boundaries and the code-point intrinsics</h3>
+<ol>
+<li id="INTRINSIC-STRING-014(1)" data-kind="clause">A well-formed sequence is one of Unicode's well-formed UTF-8 byte sequences (Table 3-7): one byte in the ASCII range, or a sequence of two, three or four bytes that is not overlong and encodes neither a surrogate (U+D800..U+DFFF) nor a value above U+10FFFF.</li>
+<li id="INTRINSIC-STRING-014(2)" data-kind="clause">A boundary of a string <code>s</code> is a byte offset <code>b</code> with <code>0 &lt;= b &lt;= byteLength(s)</code> where <code>b</code> is 0, <code>b</code> is <code>byteLength(s)</code>, or the byte at <code>b</code> is not a continuation byte (<code>0x80..0xBF</code>).</li>
+<li id="INTRINSIC-STRING-014(3)" data-kind="clause">The code-point intrinsics <code>@string_code_points</code>, <code>@string_advance</code> and <code>@string_index_of</code> (INTRINSIC-STRING-015 to INTRINSIC-STRING-017) take and return <code>i32</code> values, allocate nothing, and trap for an invalid string handle as every string intrinsic does.
+Every other failure is a hard trap with an invalid-string error (VM-TRAP-002(2)), never a catchable error: ill-formed text and offsets that are not boundaries are refused, never reinterpreted, and code that must accept arbitrary bytes validates them first.
+Their results are functions of the strings' bytes and the integer arguments alone; a cached text shape (VM-LAYOUT-003(1)) changes no result, so results are identical cold or warm and on every host.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-015" data-kind="rule">
+<h3>INTRINSIC-STRING-015 — @string_code_points counts well-formed sequences</h3>
+<ol>
+<li id="INTRINSIC-STRING-015(1)" data-kind="clause"><code>@string_code_points(s, fromByte, toByte)</code> is the number of well-formed sequences that make up the bytes <code>[fromByte, toByte)</code> of <code>s</code>; for a well-formed <code>s</code>, <code>@string_code_points(s, 0, @string_byte_length(s))</code> is its code-point length.</li>
+<li id="INTRINSIC-STRING-015(2)" data-kind="clause">It traps when either offset is outside <code>[0, byteLength(s)]</code>, when <code>fromByte &gt; toByte</code>, when either offset is not a boundary, or when those bytes are not wholly a run of well-formed sequences.
+Ill-formed bytes outside the range do not make it trap.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-016" data-kind="rule">
+<h3>INTRINSIC-STRING-016 — @string_advance steps over well-formed sequences</h3>
+<ol>
+<li id="INTRINSIC-STRING-016(1)" data-kind="clause"><code>@string_advance(s, fromByte, count)</code> is the byte offset after <code>count</code> well-formed sequences starting at <code>fromByte</code>, or <code>byteLength(s)</code> when the string ends first; a <code>count</code> of 0 returns <code>fromByte</code>.</li>
+<li id="INTRINSIC-STRING-016(2)" data-kind="clause">It traps when <code>fromByte</code> is outside <code>[0, byteLength(s)]</code> or not a boundary, when <code>count</code> is negative, or when it meets an ill-formed sequence among the bytes it walks; a sequence cut short by the end of the string is ill-formed.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-017" data-kind="rule">
+<h3>INTRINSIC-STRING-017 — @string_index_of is a byte search</h3>
+<ol>
+<li id="INTRINSIC-STRING-017(1)" data-kind="clause"><code>@string_index_of(s, needle, fromByte)</code> is the least <code>i</code> with <code>fromByte &lt;= i</code> and <code>i + byteLength(needle) &lt;= byteLength(s)</code> such that the bytes <code>[i, i + byteLength(needle))</code> of <code>s</code> equal <code>needle</code>, or -1 when there is none; an empty needle gives <code>fromByte</code>.</li>
+<li id="INTRINSIC-STRING-017(2)" data-kind="clause">It traps only when <code>fromByte</code> is outside <code>[0, byteLength(s)]</code>, and checks no well-formedness.
+For a well-formed <code>s</code> and <code>needle</code>, every match starts at a boundary, so it finds exactly the code-point matches.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-018" data-kind="rule">
+<h3>INTRINSIC-STRING-018 — @string_cut copies the bytes between two boundaries</h3>
+<ol>
+<li id="INTRINSIC-STRING-018(1)" data-kind="clause"><code>@string_cut(s, fromByte, toByte)</code> returns a new string of the bytes <code>[fromByte, toByte)</code> of <code>s</code>.</li>
+<li id="INTRINSIC-STRING-018(2)" data-kind="clause">It traps with an invalid-string error when either offset is outside <code>[0, byteLength(s)]</code>, when <code>fromByte &gt; toByte</code>, or when either offset is not a boundary (<code>INTRINSIC-STRING-014(2)</code>), and allocates nothing when it traps.
+It never splits a well-formed sequence, so a cut of well-formed text is well formed; it checks the two offsets only, not the bytes between them.
+A frontend's substring operations are written over it, so they can never produce ill-formed UTF-8.</li>
+<li id="INTRINSIC-STRING-018(3)" data-kind="clause">Its offsets are <code>i32</code> values, it traps for an invalid string handle as every string intrinsic does, and every other failure is a hard trap (<code>VM-TRAP-002(2)</code>), never a catchable error.
+Its result is a function of the string's bytes and the two offsets alone.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-019" data-kind="rule">
+<h3>INTRINSIC-STRING-019 — @string_parse_f64_or_nan is the f64 parse with the value as its result</h3>
+<ol>
+<li id="INTRINSIC-STRING-019(1)" data-kind="clause"><code>@string_parse_f64_or_nan(s)</code> returns the <code>f64</code> that the whole string spells as one number in the notation of <code>INTRINSIC-STRING-007(6)</code>, rounded to the nearest value.</li>
+<li id="INTRINSIC-STRING-019(2)" data-kind="clause">Where that parse fails (<code>INTRINSIC-STRING-007(8)</code>), it returns the canonical quiet NaN: for text that is not a number, including empty text, a leading <code>+</code>, whitespace and trailing content, and for a number outside the <code>f64</code> range, whether too large or too small.
+A NaN the text itself spells is the same value, so the result does not tell a failed parse from the text <code>nan</code>.</li>
+<li id="INTRINSIC-STRING-019(3)" data-kind="clause">It takes no type witness, returns no <code>result</code> and allocates nothing.
+It traps for an invalid string handle as every string intrinsic does, and has no other failure.
+Its result is a function of the string's bytes alone, identical on every host.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-020" data-kind="rule">
+<h3>INTRINSIC-STRING-020 — Unicode default case conversion</h3>
+<ol>
+<li id="INTRINSIC-STRING-020(1)" data-kind="clause"><code>@string_to_upper_case(s)</code> (239) and <code>@string_to_lower_case(s)</code> (240) return a new string by applying the Unicode 17.0.0 default uppercase or lowercase mapping to the scalars of the original string.
+Use the unconditional mapping in SpecialCasing.txt when present, then the simple mapping in UnicodeData.txt, then the scalar itself.
+A mapping can yield more than one scalar.
+For example, <code>"ß"</code> uppercases to <code>"SS"</code>. Use no language-specific mapping or normalization.
+U+00E9 and U+0065 U+0301 stay different after either conversion.</li>
+<li id="INTRINSIC-STRING-020(2)" data-kind="clause">Lowercase U+03A3 GREEK CAPITAL LETTER SIGMA to U+03C2 (<code>ς</code>) in the Final_Sigma context of <a href="https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/">Unicode 17.0 §3.13, Table 3-17 and the paragraph following it</a>.
+Otherwise use U+03C3 (<code>σ</code>).
+Look in each direction from the sigma in the original string.
+Skip every consecutive Case_Ignorable scalar, including those that are also Cased.
+Final_Sigma holds if the first remaining scalar before the sigma exists and is Cased, and the first remaining scalar after it is absent or is not Cased.
+U+02B0 (<code>ʰ</code>) is both Cased and Case_Ignorable.
+Thus <code>"1ʰΣ"</code> lowercases to <code>"1ʰσ"</code> and <code>"AΣʰ"</code> to <code>"aςʰ"</code>. Likewise <code>"ΟΔΟΣ ΣΑΣ"</code> becomes <code>"οδος σας"</code>, and <code>"Σ"</code> alone becomes <code>"σ"</code>. Uppercasing has no context condition.</li>
+<li id="INTRINSIC-STRING-020(3)" data-kind="clause">Either conversion traps <code>InvalidString</code> for malformed UTF-8 including an encoded surrogate, and before allocating a result whose byte count would exceed the signed <code>i32</code> limit.
+It raises no catchable error.
+An invalid string handle traps as for every string intrinsic.
+No grant is needed.
+The result depends only on the input bytes and is identical on every host.</li>
+</ol>
+<p>The case data is Unicode 17.0.0's UnicodeData.txt, SpecialCasing.txt, CaseFolding.txt and DerivedCoreProperties.txt (for Cased and Case_Ignorable), vendored in <code>components/caldril-vm/third_party/unicode-17.0.0</code>.
+The VM's and the compiler's tables are generated from those files alone (<code>rl run unicode.generate</code>), and <code>rl run unicode.check</code> fails when a generated table differs from them.</p>
+</section>
+<section id="INTRINSIC-STRING-021" data-kind="rule">
+<h3>INTRINSIC-STRING-021 — text as UTF-16 units</h3>
+<ol>
+<li id="INTRINSIC-STRING-021(1)" data-kind="clause">The units of a text are the UTF-16 code units that JavaScript counts: one for a sequence of one, two or three bytes, and two, a high and a low half, for a sequence of four.
+<code>@string_unit_length(s)</code> (251) is how many there are.</li>
+<li id="INTRINSIC-STRING-021(2)" data-kind="clause">Half of a pair that stands alone, which a cut inside a pair leaves, is no code point, and UTF-8 has no form for it.
+It is held as the three bytes that its number would have, <code>ED A0 80</code> to <code>ED BF BF</code>.
+A high half is never held right before a low one: together they are the four bytes of their code point.
+So two texts have the same units exactly when they have the same bytes.
+<code>@string_concat</code> joins the halves that meet where its two texts do.
+A string that holds a high half right before a low one is no text of units.</li>
+<li id="INTRINSIC-STRING-021(3)" data-kind="clause">Each unit intrinsic (251 to 257) traps <code>InvalidString</code> for a string that is no text: any bytes besides well-formed sequences and such halves.
+To every other intrinsic, and to a native, a half is ill-formed UTF-8, and they refuse it as they refuse any other.
+A conversion of case (INTRINSIC-STRING-020) leaves a half as it is.</li>
+<li id="INTRINSIC-STRING-021(4)" data-kind="clause">What the VM remembers of a string between two calls, its units and the place that was looked for last, changes no result.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-022" data-kind="rule">
+<h3>INTRINSIC-STRING-022 — units are read and cut by index</h3>
+<ol>
+<li id="INTRINSIC-STRING-022(1)" data-kind="clause"><code>@string_unit_at(s, index)</code> (252) is the unit at the index, from 0 to 65535.
+<code>@string_from_unit(unit)</code> (257) is the text of one unit.</li>
+<li id="INTRINSIC-STRING-022(2)" data-kind="clause"><code>@string_unit_slice(s, from, to)</code> (253) is a new string of the units <code>[from, to)</code>.
+Where an end of the range is inside a pair, the half on this side of it is there alone.</li>
+<li id="INTRINSIC-STRING-022(3)" data-kind="clause">They trap <code>InvalidString</code>, before anything is allocated, for an index outside <code>[0, length)</code>, for a range that is reversed or outside <code>[0, length]</code>, and for a unit outside <code>[0, 65535]</code>.
+No failure of theirs can be caught.</li>
+<li id="INTRINSIC-STRING-022(4)" data-kind="clause">An index into ASCII text costs nothing to find.
+In other text it is walked to from the nearest of the start, the end and the place that was looked for last in the same string, so a loop over the units of a text is linear in its bytes.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-023" data-kind="rule">
+<h3>INTRINSIC-STRING-023 — a search by units</h3>
+<ol>
+<li id="INTRINSIC-STRING-023(1)" data-kind="clause"><code>@string_unit_index_of(s, needle, from)</code> (254) is the least index at or after <code>from</code> where the units of the needle occur in <code>s</code>, or -1.
+An empty needle gives <code>from</code>.
+<code>@string_unit_last_index_of(s, needle, from)</code> (255) is the greatest such index up to <code>from</code>, or -1; an empty needle gives the smaller of <code>from</code> and the length.</li>
+<li id="INTRINSIC-STRING-023(2)" data-kind="clause">Half of a pair at either edge of the needle is found inside a pair of the text.</li>
+<li id="INTRINSIC-STRING-023(3)" data-kind="clause">They trap <code>InvalidString</code> for a <code>from</code> outside <code>[0, length]</code>.
+Their work is linear in the two lengths (INTRINSIC-007(2)).</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-024" data-kind="rule">
+<h3>INTRINSIC-STRING-024 — the order of texts by units</h3>
+<ol>
+<li id="INTRINSIC-STRING-024(1)" data-kind="clause"><code>@string_unit_compare(a, b)</code> (256) is -1, 0 or 1 by the first unit that differs, and a text that the other begins with comes first.
+This is the order of <code>&lt;</code> in JavaScript, and of a sort without a function.
+It differs from the order of the bytes (<code>@string_compare</code>) only between a pair and U+E000 to U+FFFF: by units the pair comes first.</li>
+</ol>
+</section>
+<section id="INTRINSIC-STRING-025" data-kind="rule">
+<h3>INTRINSIC-STRING-025 — a text that leaves the isolate</h3>
+<ol>
+<li id="INTRINSIC-STRING-025(1)" data-kind="clause"><code>@string_well_formed(s)</code> (258) is <code>s</code> with U+FFFD in the place of each half of a pair that stands alone, and <code>s</code> itself where there is none.
+It is JavaScript's <code>toWellFormed</code>.
+A program that counts by units passes a text through it before the text goes to a host, a native or a file as UTF-8, which has no form for a half.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-002" data-kind="rule">
+<h3>INTRINSIC-ARRAY-002 — allocation</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-002(1)" data-kind="clause"><code>@array_new&lt;T&gt;(length)</code> allocates a fresh <code>array&lt;T&gt;</code> of <code>length</code> zero-initialized elements; a negative <code>length</code> traps <code>InvalidArray</code>, and the compiler-supplied element-type or reference-flag operand traps <code>TypeMismatch</code> if it is invalid or self-contradictory (for example, a false reference flag paired with a definitely-reference element type).</li>
+<li id="INTRINSIC-ARRAY-002(2)" data-kind="clause">An <code>i64</code> or <code>f64</code> element type allocates 8-byte elements even when generic code passes a conservative reference flag, since the exact witness says the element is never a reference.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-003" data-kind="rule">
+<h3>INTRINSIC-ARRAY-003 — element access and in-place mutation</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-003(1)" data-kind="clause"><code>@array_get(array, index)</code> reads the element at zero-based <code>index</code>; <code>@array_set(array, index, value)</code> writes <code>value</code> at <code>index</code> into the array's existing storage, without allocating a new array.</li>
+<li id="INTRINSIC-ARRAY-003(2)" data-kind="clause">Both trap <code>InvalidArray</code> when the array handle is invalid or when <code>index</code> is negative or not less than the array's length.</li>
+<li id="INTRINSIC-ARRAY-003(3)" data-kind="clause"><code>@array_set</code> additionally traps <code>InvalidHandle</code> when a reference-typed <code>value</code> is stale.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-004" data-kind="rule">
+<h3>INTRINSIC-ARRAY-004 — length</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-004(1)" data-kind="clause"><code>@array_length(array)</code> returns the array's current element count as <code>i32</code> and traps <code>InvalidArray</code> only when the array handle itself is invalid.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-005" data-kind="rule">
+<h3>INTRINSIC-ARRAY-005 — slice allocates a new array</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-005(1)" data-kind="clause"><code>@array_slice(array, offset, length)</code> allocates and returns a new <code>array&lt;T&gt;</code>; it does not mutate the storage of the array it is given.</li>
+<li id="INTRINSIC-ARRAY-005(2)" data-kind="clause"><code>@array_slice</code> traps <code>InvalidArray</code> when <code>offset</code> or <code>length</code> is negative or when <code>offset + length</code> exceeds the source length, and otherwise copies <code>length</code> elements starting at <code>offset</code> into the new array.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-007" data-kind="rule">
+<h3>INTRINSIC-ARRAY-007 — array operations fail by trapping</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-007(1)" data-kind="clause">Every intrinsic of <code>INTRINSIC-ARRAY-002</code> to <code>INTRINSIC-ARRAY-005</code>, <code>INTRINSIC-ARRAY-008</code> and <code>INTRINSIC-ARRAY-009</code> fails by trapping, never through a sentinel value or a <code>result</code>.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-008" data-kind="rule">
+<h3>INTRINSIC-ARRAY-008 — in-place append</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-008(1)" data-kind="clause"><code>@array_append&lt;T&gt;(target, values)</code> appends a snapshot of the supplied elements to the existing array and returns its new <code>i32</code> length.
+The target handle and all aliases retain their identity.
+Empty append returns the current length; appending the target to itself duplicates its prior contents.</li>
+<li id="INTRINSIC-ARRAY-008(2)" data-kind="clause">Both arrays must have the same element type and packed width.
+The operation validates the signed 32-bit length limit and every reference write barrier before mutation, trapping on failure without partially changing the target.
+Packed byte, 32-bit and 64-bit elements retain all their bits.</li>
+<li id="INTRINSIC-ARRAY-008(3)" data-kind="clause">Backing storage growth participates in allocation pressure and heap byte statistics.
+Appended references remain reachable through the target at the next collection.</li>
+</ol>
+</section>
+<section id="INTRINSIC-ARRAY-009" data-kind="rule">
+<h3>INTRINSIC-ARRAY-009 — in-place truncation</h3>
+<ol>
+<li id="INTRINSIC-ARRAY-009(1)" data-kind="clause"><code>@array_truncate&lt;T&gt;(target, length)</code> shortens the existing array to its first <code>length</code> elements and returns <code>length</code>.
+The target handle and all aliases retain their identity and observe the shorter array; the dropped elements are no longer reachable through it.</li>
+<li id="INTRINSIC-ARRAY-009(2)" data-kind="clause">A negative <code>length</code>, or one greater than the current length, traps <code>InvalidArray</code> without changing the array.
+Truncating to the current length changes nothing.</li>
+<li id="INTRINSIC-ARRAY-009(3)" data-kind="clause">Truncation to zero releases the backing storage and resets the growth size.
+When the reserved size exceeds both 65,536 bytes and four times the new nonzero live size, replace it with a reservation of twice that live size.
+Otherwise retain the reservation.
+Reserve the temporary replacement against the heap budget first, charge for copying the retained bytes, then publish the shorter storage and refund the dropped logical bytes.
+A failure preserves the original length, contents and reservation for every alias.</li>
+</ol>
+</section>
+<section id="INTRINSIC-RESULT-001" data-kind="rule">
+<h3>INTRINSIC-RESULT-001 — the result carrier</h3>
+<ol>
+<li id="INTRINSIC-RESULT-001(1)" data-kind="clause">A <code>result</code> (role <code>ResultCarrier</code>) holds a success with a payload, or a failure with an <code>i32</code> error code.</li>
+<li id="INTRINSIC-RESULT-001(2)" data-kind="clause"><code>@result_ok</code>, <code>@result_error</code> and <code>@result_get</code> read one.
+Only the VM makes one: it is what an intrinsic that can fail returns, such as <code>@service_request</code> and <code>@bigint_parse</code>.</li>
+<li id="INTRINSIC-RESULT-001(3)" data-kind="clause"><code>result&lt;T&gt;</code> is this carrier with a payload type the compiler knows: a success carries a value of type <code>T</code>.
+Its identity in a module's contract is an interface template with one type parameter and no members that carries the role <code>TypedResult</code> (<code>VM-LOAD-009(6)</code>), whichever module exports it.
+The two have the same operations.</li>
+</ol>
+</section>
+<section id="INTRINSIC-RESULT-004" data-kind="rule">
+<h3>INTRINSIC-RESULT-004 — reading the outcome</h3>
+<ol>
+<li id="INTRINSIC-RESULT-004(1)" data-kind="clause"><code>@result_ok(r)</code> returns whether the result is a success and <code>@result_error(r)</code> returns its stored <code>i32</code> error code; both trap only for an invalid <code>result</code> handle — including a handle that resolves but is not a <code>result</code> value ("not a result value") — never because of the success/failure state itself.</li>
+<li id="INTRINSIC-RESULT-004(2)" data-kind="clause">Every success stores <code>0</code> as its error code, so <code>@result_error</code> of a success returns <code>0</code> rather than trapping.</li>
+</ol>
+</section>
+<section id="INTRINSIC-RESULT-005" data-kind="rule">
+<h3>INTRINSIC-RESULT-005 — extraction</h3>
+<ol>
+<li id="INTRINSIC-RESULT-005(1)" data-kind="clause"><code>@result_get&lt;T&gt;(r)</code> returns the stored payload.
+It traps <code>"result has error"</code> when the result is not Ok, checked before the independent <code>"result payload type mismatch"</code> trap, which fires only when both the stored and expected type ids are non-zero and disagree.</li>
+<li id="INTRINSIC-RESULT-005(2)" data-kind="clause">A zero payload type id means no payload type was recorded — zero is never a runtime type id — so extraction from a result carrying one succeeds under any <code>T</code>, without an exact-type check.
+The success result that <code>@service_request</code> returns records zero: the service contract, not a witness, guarantees that its success carries bytes (<code>CONTRACT-SERVICE-004(6)</code>).</li>
+</ol>
+<p><strong>Why.</strong>
+A typed producer records a witness because the payload crosses a type-erased slot, so extraction can check the type its caller expects against it.</p>
+</section>
+</section>
+<section id="AYMH641020" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="P7E77R13NF" data-kind="table-row"><td>INTRINSIC-CORE-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="FMJ7KZ9RQH" data-kind="table-row"><td>INTRINSIC-CORE-001(2)</td><td><code>vm_exec_tests::token_id rejects negative and out of range token indexes</code></td><td>structural</td></tr>
+<tr id="EHK7WDD34R" data-kind="table-row"><td>INTRINSIC-CORE-002(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="81Z04VX2RJ" data-kind="table-row"><td>INTRINSIC-CORE-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VHMM8YPPM5" data-kind="table-row"><td>INTRINSIC-CORE-002(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Y0KWCVWW3A" data-kind="table-row"><td>INTRINSIC-CORE-003(1)</td><td><code>scheduler_tests::a cast into a type parameter's cell keeps the value when the argument is object</code>, <code>vm_exec_tests::a CAST mismatch names the witness</code>, <code>vm_exec_tests::CAST returns null or a compatible class and traps on mismatch</code></td><td>structural and executable</td></tr>
+<tr id="1YGPSBJ1RY" data-kind="table-row"><td>INTRINSIC-CORE-003(2)</td><td><code>vm_exec_tests::CAST and TYPE_TEST use interface metadata and unwrap interface values</code>, <code>vm_exec_tests::reference kinds support exact object-top and handle type tests</code></td><td>structural and executable</td></tr>
+<tr id="6SSJVWGBEK" data-kind="table-row"><td>INTRINSIC-CORE-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GE3XE3E8BJ" data-kind="table-row"><td>INTRINSIC-CORE-004</td><td><code>vm_exec_tests::CAST and TYPE_TEST use interface metadata and unwrap interface values</code>, <code>vm_exec_tests::reference kinds support exact object-top and handle type tests</code>, <code>vm_exec_tests::TYPE_TEST returns compatibility without trapping on mismatches</code></td><td>structural and executable</td></tr>
+<tr id="TWVG1RV41W" data-kind="table-row"><td>INTRINSIC-CORE-008(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="QT1HN45H49" data-kind="table-row"><td>INTRINSIC-CORE-008(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CHMQ2G32J4" data-kind="table-row"><td>INTRINSIC-CORE-008(3)</td><td><code>f64_math_tests::exact f64 operations match the recorded f64 math</code>, <code>f64_math_tests::f64 transcendental functions match the recorded f64 math</code></td><td>structural</td></tr>
+<tr id="R1KRYKYH5J" data-kind="table-row"><td>INTRINSIC-CORE-009(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1RY0KNXQ3Z" data-kind="table-row"><td>INTRINSIC-CORE-009(2)</td><td><code>HashingTests.EqualValuesHashAlikeInEveryCarrier</code>, <code>MapAndSetTests.KeysCompareAsStrictEqualityWithNaNAsOneKey</code>, <code>safety_revisit_tests::builtin equality compares the object an interface value addresses</code></td><td>structural and executable</td></tr>
+<tr id="M98M4J9FJE" data-kind="table-row"><td>INTRINSIC-CORE-009(3)</td><td><code>HashingTests.EqualValuesHashAlikeInEveryCarrier</code>, <code>MapAndSetTests.KeysCompareAsStrictEqualityWithNaNAsOneKey</code>, <code>safety_revisit_tests::builtin hashing agrees: every box of one object hashes as the object</code></td><td>structural and executable</td></tr>
+<tr id="S7VGFPS31S" data-kind="table-row"><td>INTRINSIC-CORE-009(4)</td><td><code>open_intrinsics_tests::hashing by identity charges the same units and gives the same hash at every allocation threshold</code></td><td>structural</td></tr>
+<tr id="7YCKAAX0Z4" data-kind="table-row"><td>INTRINSIC-CORE-009(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="DR62ZRVTS9" data-kind="table-row"><td>INTRINSIC-CORE-009(6)</td><td><code>vm_exec_tests::generic equality hashing and object conversion reject invalid exact witnesses</code></td><td>structural</td></tr>
+<tr id="16SRTJ0BX8" data-kind="table-row"><td>INTRINSIC-CORE-010(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="784XZG3RHR" data-kind="table-row"><td>INTRINSIC-CORE-010(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="J0NEJBRVEV" data-kind="table-row"><td>INTRINSIC-CORE-010(3)</td><td><code>scheduler_tests::generic reference intrinsics reject a malformed packed reference value</code>, <code>vm_exec_tests::generic equality hashing and object conversion reject invalid exact witnesses</code></td><td>structural</td></tr>
+<tr id="4VN8RGCTNE" data-kind="table-row"><td>INTRINSIC-CORE-014</td><td><code>AnyClosureTests.TypeofFunctionHoldsForAClosureOfAnotherModulesFunctionType</code>, <code>safety_revisit_tests::is_closure is false for a class instance, an interface box and a boxed scalar</code>, <code>safety_revisit_tests::is_closure is true for a closure and false for every other value</code>, <code>safety_revisit_tests::is_closure traps for an invalid handle, as TYPE_TEST does</code></td><td>structural</td></tr>
+<tr id="F4QX7ZM16A" data-kind="table-row"><td>INTRINSIC-CORE-015(1)</td><td><code>array_object_tests::is_array and array_get_object trap for an invalid handle</code>, <code>array_object_tests::is_array holds for an array of every element type and for nothing else</code></td><td>structural</td></tr>
+<tr id="EXVGDG368G" data-kind="table-row"><td>INTRINSIC-CORE-015(2)</td><td><code>array_object_tests::array_get_object gives a reference as it is stored, and sees later writes</code>, <code>array_object_tests::array_get_object traps outside the array and on a value that is no array</code></td><td>structural</td></tr>
+<tr id="P8DYZN7ZBC" data-kind="table-row"><td>INTRINSIC-STRING-002(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XHRN13YKCP" data-kind="table-row"><td>INTRINSIC-STRING-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="67YE1N4RCY" data-kind="table-row"><td>INTRINSIC-STRING-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XND38VR1AQ" data-kind="table-row"><td>INTRINSIC-STRING-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7PP9R8YTT5" data-kind="table-row"><td>INTRINSIC-STRING-005(1)</td><td><code>safety_revisit_tests::string comparison returns exactly -1, 0 or 1 on every machine</code></td><td>structural</td></tr>
+<tr id="1043ZVM0TQ" data-kind="table-row"><td>INTRINSIC-STRING-005(2)</td><td><code>safety_revisit_tests::string comparison returns exactly -1, 0 or 1 on every machine</code>, <code>StringTests.StringsCompareByCodePoint</code></td><td>structural</td></tr>
+<tr id="3DXKNP25TJ" data-kind="table-row"><td>INTRINSIC-STRING-006(1)</td><td><code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>executable</td></tr>
+<tr id="063663DHQT" data-kind="table-row"><td>INTRINSIC-STRING-006(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TCYRSMR4Z5" data-kind="table-row"><td>INTRINSIC-STRING-007(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NWWDZ9XDGS" data-kind="table-row"><td>INTRINSIC-STRING-007(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="N3XRF4YMJJ" data-kind="table-row"><td>INTRINSIC-STRING-007(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="HC6HA12DEV" data-kind="table-row"><td>INTRINSIC-STRING-007(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="CVEJSDA8JQ" data-kind="table-row"><td>INTRINSIC-STRING-007(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2AZ7ZJB28G" data-kind="table-row"><td>INTRINSIC-STRING-007(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VP56JMX2S6" data-kind="table-row"><td>INTRINSIC-STRING-007(7)</td><td><code>parse_float_tests::the fallback separates an out-of-range number from an invalid one</code></td><td>structural</td></tr>
+<tr id="CRM2AM358Q" data-kind="table-row"><td>INTRINSIC-STRING-007(8)</td><td><code>parse_float_tests::the fallback separates an out-of-range number from an invalid one</code></td><td>structural</td></tr>
+<tr id="H99G1KBNAF" data-kind="table-row"><td>INTRINSIC-STRING-008(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VFA027GB4W" data-kind="table-row"><td>INTRINSIC-STRING-008(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="5QJ0S29HGG" data-kind="table-row"><td>INTRINSIC-STRING-008(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="HQ28NV4EKC" data-kind="table-row"><td>INTRINSIC-STRING-011(1)</td><td><code>StringMethodTests.AnOffsetTheIntrinsicRefusesTrapsInvalidString</code>, <code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>executable</td></tr>
+<tr id="15SECZRAQQ" data-kind="table-row"><td>INTRINSIC-STRING-011(2)</td><td><code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>executable</td></tr>
+<tr id="2M980TSTXW" data-kind="table-row"><td>INTRINSIC-STRING-012(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="3SEN0T0R0J" data-kind="table-row"><td>INTRINSIC-STRING-012(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="BF7X3D68PQ" data-kind="table-row"><td>INTRINSIC-STRING-014(1)</td><td><code>code_point_tests::code points count well-formed sequences between boundaries</code>, <code>code_point_tests::the intrinsics agree with Std.Utf8.decodeNext over generated byte strings</code></td><td>structural</td></tr>
+<tr id="9M161QVSF3" data-kind="table-row"><td>INTRINSIC-STRING-014(2)</td><td><code>code_point_tests::advance steps over well-formed sequences and saturates at the end</code>, <code>code_point_tests::code points count well-formed sequences between boundaries</code></td><td>structural</td></tr>
+<tr id="WR5VPA04CV" data-kind="table-row"><td>INTRINSIC-STRING-014(3)</td><td><code>code_point_tests::the code-point intrinsics trap for a null string handle as every string intrinsic does</code>, <code>code_point_tests::the text shape cache is computed once, reset on slot reuse, and changes no result</code>, <code>CodePointTests.ABadOffsetHardTraps</code>, <code>CodePointTests.IllFormedTextHardTrapsInTheStringMethods</code></td><td>structural</td></tr>
+<tr id="N5XS8GDY53" data-kind="table-row"><td>INTRINSIC-STRING-015(1)</td><td><code>code_point_tests::code points count well-formed sequences between boundaries</code>, <code>CodePointTests.ThePrimitivesCountAdvanceAndSearchInBytes</code>, <code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>structural and executable</td></tr>
+<tr id="PRHRKSFW8G" data-kind="table-row"><td>INTRINSIC-STRING-015(2)</td><td><code>code_point_tests::code points count well-formed sequences between boundaries</code>, <code>code_point_tests::the intrinsics agree with Std.Utf8.decodeNext over generated byte strings</code>, <code>CodePointTests.ABadOffsetHardTraps</code>, <code>StringMethodTests.AnOffsetTheIntrinsicRefusesTrapsInvalidString</code></td><td>structural and executable</td></tr>
+<tr id="PSNJYRG5CV" data-kind="table-row"><td>INTRINSIC-STRING-016(1)</td><td><code>code_point_tests::advance steps over well-formed sequences and saturates at the end</code>, <code>CodePointTests.ThePrimitivesCountAdvanceAndSearchInBytes</code>, <code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>structural and executable</td></tr>
+<tr id="XXWMSBW96B" data-kind="table-row"><td>INTRINSIC-STRING-016(2)</td><td><code>code_point_tests::advance steps over well-formed sequences and saturates at the end</code>, <code>code_point_tests::the intrinsics agree with Std.Utf8.decodeNext over generated byte strings</code>, <code>CodePointTests.ABadOffsetHardTraps</code>, <code>StringMethodTests.AnOffsetTheIntrinsicRefusesTrapsInvalidString</code></td><td>structural and executable</td></tr>
+<tr id="XX5W1MJ1XH" data-kind="table-row"><td>INTRINSIC-STRING-017(1)</td><td><code>code_point_tests::index_of is linear and agrees with the definition on every needle</code>, <code>code_point_tests::index_of is the least byte match at or after the start</code>, <code>CodePointTests.ThePrimitivesCountAdvanceAndSearchInBytes</code>, <code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>structural and executable</td></tr>
+<tr id="9X2FQX0MHB" data-kind="table-row"><td>INTRINSIC-STRING-017(2)</td><td><code>code_point_tests::index_of is the least byte match at or after the start</code></td><td>structural</td></tr>
+<tr id="7146X1D4X7" data-kind="table-row"><td>INTRINSIC-STRING-018(1)</td><td><code>code_point_tests::cut copies the bytes between two code-point boundaries and refuses any other range</code>, <code>StringMethodTests.EachMethodWorksInTheStringsBytes</code></td><td>structural and executable</td></tr>
+<tr id="ND90XP7QBN" data-kind="table-row"><td>INTRINSIC-STRING-018(2)</td><td><code>code_point_tests::cut copies the bytes between two code-point boundaries and refuses any other range</code>, <code>StringMethodTests.AnOffsetTheIntrinsicRefusesTrapsInvalidString</code></td><td>structural and executable</td></tr>
+<tr id="DNBE2P9N1S" data-kind="table-row"><td>INTRINSIC-STRING-018(3)</td><td><code>code_point_tests::cut copies the bytes between two code-point boundaries and refuses any other range</code>, <code>code_point_tests::the code-point intrinsics trap for a null string handle as every string intrinsic does</code></td><td>structural</td></tr>
+<tr id="0MER3EN6J8" data-kind="table-row"><td>INTRINSIC-STRING-019(1)</td><td><code>string_parse_tests::parse_f64_or_nan gives the value @string_parse_f64 gives</code>, <code>StringMethodTests.ParseF64OrNanReadsRillsNotationAndGivesNaNOtherwise</code></td><td>structural and executable</td></tr>
+<tr id="FCRG2XK4CA" data-kind="table-row"><td>INTRINSIC-STRING-019(2)</td><td><code>string_parse_tests::parse_f64_or_nan gives the one quiet NaN where the parse fails, and for the text nan</code>, <code>StringMethodTests.ParseF64OrNanReadsRillsNotationAndGivesNaNOtherwise</code></td><td>structural and executable</td></tr>
+<tr id="VX91BEKH37" data-kind="table-row"><td>INTRINSIC-STRING-019(3)</td><td><code>string_parse_tests::parse_f64_or_nan traps for a null string handle as every string intrinsic does</code></td><td>structural</td></tr>
+<tr id="KEDA1J5GG0" data-kind="table-row"><td>INTRINSIC-STRING-020(1)</td><td><code>code_point_tests::Unicode default case conversion on the interpreter</code></td><td>structural</td></tr>
+<tr id="H4A7640RT9" data-kind="table-row"><td>INTRINSIC-STRING-020(2)</td><td><code>code_point_tests::Unicode default case conversion on the interpreter</code></td><td>structural</td></tr>
+<tr id="0RZ4J6C845" data-kind="table-row"><td>INTRINSIC-STRING-020(3)</td><td><code>code_point_tests::Unicode default case conversion on the interpreter</code></td><td>structural</td></tr>
+<tr id="V760RS2KYD" data-kind="table-row"><td>INTRINSIC-ARRAY-002(1)</td><td><code>vm_exec_tests::vm_exec array_new consumes the compiler supplied layout contract</code>, <code>vm_exec_tests::vm_exec array_new rejects a false scan flag for a reference type</code></td><td>structural</td></tr>
+<tr id="H00Z5QYHHN" data-kind="table-row"><td>INTRINSIC-ARRAY-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PRDH5M5QKX" data-kind="table-row"><td>INTRINSIC-ARRAY-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PHZ23HTADC" data-kind="table-row"><td>INTRINSIC-ARRAY-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="SJA1KCVB97" data-kind="table-row"><td>INTRINSIC-ARRAY-003(3)</td><td><code>scheduler_tests::array mutation rejects a stale reference without changing the element</code></td><td>structural</td></tr>
+<tr id="74W6BWDJAF" data-kind="table-row"><td>INTRINSIC-ARRAY-004</td><td><code>vm_exec_tests::vm_exec array_new consumes the compiler supplied layout contract</code></td><td>structural</td></tr>
+<tr id="3BE27DEJ94" data-kind="table-row"><td>INTRINSIC-ARRAY-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="GGJNVKG6FX" data-kind="table-row"><td>INTRINSIC-ARRAY-005(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="G2Z7AK9YK4" data-kind="table-row"><td>INTRINSIC-ARRAY-007</td><td><code>LoopEmissionTests.SkippedLengthOperandAndZeroTripBodyDoNotTrap</code></td><td>structural</td></tr>
+<tr id="V073Z8K45J" data-kind="table-row"><td>INTRINSIC-ARRAY-008(1)</td><td><code>scheduler_tests::array append preserves aliases and packed element bits</code>, <code>scheduler_tests::array append rejects incompatible types and stale references before any mutation</code>, <code>vm_gc_tests::array backing growth counts for collection and retains appended references</code></td><td>structural</td></tr>
+<tr id="Y332TEF25W" data-kind="table-row"><td>INTRINSIC-ARRAY-008(2)</td><td><code>scheduler_tests::array append preserves aliases and packed element bits</code>, <code>scheduler_tests::array append rejects incompatible types and stale references before any mutation</code></td><td>structural</td></tr>
+<tr id="H3ME13P9N8" data-kind="table-row"><td>INTRINSIC-ARRAY-008(3)</td><td><code>vm_gc_tests::array backing growth counts for collection and retains appended references</code></td><td>structural</td></tr>
+<tr id="JF7Q7KB58Y" data-kind="table-row"><td>INTRINSIC-ARRAY-009</td><td><code>LoopEmissionTests.OnlyInvariantLengthsPrecedeTheBackedgeTarget</code></td><td>unattributed</td></tr>
+<tr id="K3VNKZ7V1S" data-kind="table-row"><td>INTRINSIC-ARRAY-009(1)</td><td><code>vm_gc_tests::array truncation drops elements from collection and rejects growth</code></td><td>structural</td></tr>
+<tr id="SAN1SGDZAS" data-kind="table-row"><td>INTRINSIC-ARRAY-009(2)</td><td><code>vm_gc_tests::array truncation drops elements from collection and rejects growth</code></td><td>structural</td></tr>
+<tr id="5GEC3TXV7F" data-kind="table-row"><td>INTRINSIC-RESULT-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1WNPBQJTNY" data-kind="table-row"><td>INTRINSIC-RESULT-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="876SQYXSEB" data-kind="table-row"><td>INTRINSIC-RESULT-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="Y81X0NXCYT" data-kind="table-row"><td>INTRINSIC-RESULT-004(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="2E7TQDS9RX" data-kind="table-row"><td>INTRINSIC-RESULT-004(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M946NRMNWB" data-kind="table-row"><td>INTRINSIC-RESULT-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="W4BNFX66JP" data-kind="table-row"><td>INTRINSIC-RESULT-005(2)</td><td><code>scheduler_tests::runtime result payload with zero type witness extracts under any expected type</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

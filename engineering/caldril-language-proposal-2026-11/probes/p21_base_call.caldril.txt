@@ -1,0 +1,3 @@
+class A { virtual fn m() -> i32 { return 1; } }
+class B : A { override fn m() -> i32 { return base.m() + 1; } }
+fn main() -> i32 { return new B().m(); }

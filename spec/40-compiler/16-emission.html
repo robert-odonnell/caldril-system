@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Emission</title>
+<article id="CMP-EMIT" data-kind="specification">
+<h1>Emission</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Emission</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.7</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CONTRACT-RMOD</li><li>CONTRACT-OPCODES</li><li>CONTRACT-INTRINSICS</li></ul></td></tr>
+</table>
+<p>The shared backend accepts a frontend's executable program, verifies its IR, emits function and template bodies and finalizes an RMOD module.
+A frontend supplies its checked source contract and layout facts.
+The opcode and RMOD contracts govern the resulting instructions and sections.</p>
+<section id="J1HKH5X6M1" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    IR["Executable program"] --&gt; Verify["Verify IR"]
+    Verify --&gt; Bodies["Emit functions and templates"]
+    Bodies --&gt; Assemble["Assemble identities, bodies, metadata and dependencies"]
+    Assemble --&gt; Finalize["Finalize witnesses, provenance and fingerprints"]
+    Finalize --&gt; Check["Verify module before publication"]</code></pre>
+</section>
+<section id="NRVCE2JKFJ" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-EMIT-001" data-kind="rule">
+<h3>CMP-EMIT-001 — Checked input to instruction selection</h3>
+<ol>
+<li id="CMP-EMIT-001(1)" data-kind="clause">Instruction selection consumes only typed executable IR.</li>
+<li id="CMP-EMIT-001(2)" data-kind="clause">Invalid IR identities, types and operands prevent emission.
+A contradiction in the compiler's own required facts is a compiler defect.</li>
+</ol>
+</section>
+<section id="CMP-EMIT-002" data-kind="rule">
+<h3>CMP-EMIT-002 — Portable identity projection</h3>
+<ol>
+<li id="CMP-EMIT-002(1)" data-kind="clause">Every reference written to a module resolves through the module's tables.</li>
+<li id="CMP-EMIT-002(2)" data-kind="clause">Type uses retain their projected identity, generic owner, arguments and nullability in each position required by the format.
+A source contract may retain distinctions erased by runtime storage.</li>
+<li id="CMP-EMIT-002(3)" data-kind="clause">Symbol identities include the declaring owner, name, kind and generic arity.
+Imports identify their declaring provider.</li>
+</ol>
+</section>
+<section id="CMP-EMIT-003" data-kind="rule">
+<h3>CMP-EMIT-003 — Deterministic register frame construction</h3>
+<ol>
+<li id="CMP-EMIT-003(1)" data-kind="clause">Emission reserves the transport registers required by instructions with a fixed call window.
+Expression evaluation acquires typed temporary registers in deterministic order.</li>
+<li id="CMP-EMIT-003(2)" data-kind="clause">Register descriptors describe the VM storage and tracing behavior of the values they carry.</li>
+<li id="CMP-EMIT-003(3)" data-kind="clause">Direct, imported, closure, virtual and interface calls encode the first register of their typed argument tuple and their result destination.
+A contiguous tuple can be used in place.
+A void call encodes the no-result sentinel.</li>
+<li id="CMP-EMIT-003(4)" data-kind="clause">Parameters occupy the initial local descriptors.
+A local may move to a typed register when its frame slot is not required for debugging.
+Every local is one cell: no frame has local memory (<code>VM-VER-004</code>).</li>
+</ol>
+</section>
+<section id="CMP-EMIT-004" data-kind="rule">
+<h3>CMP-EMIT-004 — Evaluation before call-frame transfer</h3>
+<ol>
+<li id="CMP-EMIT-004(1)" data-kind="clause">Emission evaluates arguments in source order and retains each value across nested calls.
+Packing scattered arguments preserves all values, including when a local supplies several positions.
+The result may reuse an input register once the call has consumed its arguments.</li>
+</ol>
+</section>
+<section id="CMP-EMIT-005" data-kind="rule">
+<h3>CMP-EMIT-005 — Representation-dependent instruction selection</h3>
+<ol>
+<li id="CMP-EMIT-005(1)" data-kind="clause">
+<p>Emission selects a concrete opcode from a typed IR operator together with the operand's runtime representation, not from the operator alone.</p>
+</li>
+<li id="CMP-EMIT-005(2)" data-kind="clause">
+<p>The same operator can lower to different opcodes by representation — <code>Equal</code> becomes <code>StringEqual</code> for <code>String</code> operands, a sequence of <code>BoolAnd</code>, <code>BoolNot</code> and <code>BoolOr</code> for <code>Bool</code> operands, which have no equality opcode, and <code>I32Equal</code> otherwise — and an operator with no representation-specific opcode reuses the closest bit-compatible one, as <code>Equal</code>/<code>NotEqual</code> of references compared by identity use <code>I32Equal</code>/<code>I32NotEqual</code>.</p>
+</li>
+<li id="CMP-EMIT-005(3)" data-kind="clause">
+<p><code>F64</code> operands select the <code>F64*</code> opcodes.
+There are none for <code>F32</code> and <code>I64</code> operands.</p>
+</li>
+<li id="CMP-EMIT-005(4)" data-kind="clause">
+<p><code>U8</code> operands reuse the <code>I32*</code> opcodes on their zero-extended values, and <code>Add</code> and <code>ShiftLeft</code> follow the operation with <code>U8Wrap</code> on the destination.</p>
+</li>
+<li id="CMP-EMIT-005(5)" data-kind="clause">
+<p>A <code>Convert</code> emits the matching conversion opcode, or a plain move when the bits already mean the same value (identity, and <code>u8</code> to <code>i32</code>).</p>
+</li>
+<li id="CMP-EMIT-005(6)" data-kind="clause">
+<p><code>f64</code> constants are emitted as <code>F64Const</code>.</p>
+</li>
+<li id="CMP-EMIT-005(7)" data-kind="clause">
+<p>An <code>I64</code> or <code>F64</code> object field is read and written with <code>LoadField64</code>/<code>StoreField64</code> over its two slots.</p>
+</li>
+<li id="CMP-EMIT-005(8)" data-kind="clause">
+<p>A <code>U8</code> array element is read and written by the array operations, which know its one-byte width (<code>VM-LAYOUT-003(2)</code>).</p>
+</li>
+<li id="CMP-EMIT-005(9)" data-kind="clause">
+<p>An object-field place of generic-ABI <code>Handle</code> representation — a field or capture typed by a template parameter — is loaded and stored with <code>LoadFieldWide</code>/<code>StoreFieldWide</code>.</p>
+</li>
+<li id="CMP-EMIT-005(10)" data-kind="clause">
+<p>Type tests and checked casts use <code>TYPE_TEST</code>, <code>CAST</code> or <code>CAST_NONNULL</code> with a source register, typed destination and an exact-type fixup.
+Template fixups carry the type parameter to stamp.
+The type is always an exact one (<code>CMP-IR-030(2)</code>).
+A checked cast that rejects null embeds the frontend's diagnostic string.
+A nullability refinement that must preserve a boxed or erased value's representation checks presence and keeps the value.</p>
+</li>
+<li id="CMP-EMIT-005(11)" data-kind="clause">A comparison <code>!== 0</code> of a value masked by a constant may use <code>I32_TEST</code>.
+A Number operand first undergoes ToInt32, and the mask is its low 32 bits.
+The operand is evaluated once, with its checked reads and source positions, and the test takes the comparison's position.
+A negated exact absence test may invert its comparison, which still distinguishes undefined from null.</li>
+<li id="CMP-EMIT-005(12)" data-kind="clause">An expression may write its consumer's register directly, or the consumer may read an existing register, only when each instruction accepts the register's descriptor and every path supplies the original value.
+Argument order, call inputs and results, exception and suspension edges, type witnesses, collector roots and debugger-visible locals are preserved.
+Leaving out a reference copy never leaves out a required presence check, cast or conversion.</li>
+</ol>
+</section>
+<section id="CMP-EMIT-006" data-kind="rule">
+<h3>CMP-EMIT-006 — One body-emission path for functions and open templates</h3>
+<ol>
+<li id="CMP-EMIT-006(1)" data-kind="clause">
+<p>An ordinary function body and an open, generic template body are lowered through the same body-emission path and share one body representation.</p>
+</li>
+<li id="CMP-EMIT-006(2)" data-kind="clause">
+<p>A template declares its owning type’s parameters followed by its own parameters in ordinal order.
+Emission preserves their owners in type references and refuses instantiation requests with a different arity.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-EMIT-007" data-kind="rule">
+<h3>CMP-EMIT-007 — Two-tier internal failure model</h3>
+<ol>
+<li id="CMP-EMIT-007(1)" data-kind="clause">
+<p>Every failure emission raises internally falls into one of two kinds.</p>
+</li>
+<li id="CMP-EMIT-007(2)" data-kind="clause">
+<p>A state that should be impossible given already-verified, already-typed executable IR is an unconditional compiler-defect failure; a well-typed program that exceeds the format or VM limits, such as a frame larger than the VM permits, produces a distinct, catchable failure.</p>
+</li>
+<li id="CMP-EMIT-007(3)" data-kind="clause">
+<p>Turning that second kind into a user-facing diagnostic is the driving pipeline's responsibility, not this phase's.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-EMIT-008" data-kind="rule">
+<h3>CMP-EMIT-008 — Producer self-verification before returning</h3>
+<ol>
+<li id="CMP-EMIT-008(1)" data-kind="clause">
+<p>Before this phase returns a module image, it independently re-derives the module's complete external-type dependency closure — requiring an import fingerprint for every external nominal type reachable from emitted metadata, even one that appears only inside a frame, signature, field, or body recipe — stamps the module's structural fingerprint, and verifies the whole assembled module as its own producer.</p>
+</li>
+<li id="CMP-EMIT-008(2)" data-kind="clause">
+<p>A self-verification failure here is a compiler defect: the compiler produced the invalid module itself, so there is no downstream diagnostic to raise instead.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-EMIT-010" data-kind="rule">
+<h3>CMP-EMIT-010 — constants and operand limits</h3>
+<ol>
+<li id="CMP-EMIT-010(1)" data-kind="clause">
+<p>A constant has no function kind of its own: an exported binding is published through a getter (CMP-HIL-024(6)).</p>
+</li>
+<li id="CMP-EMIT-010(2)" data-kind="clause">
+<p>An operand outside the unsigned 16-bit range is a clear emission refusal, reported as a compile diagnostic, rather than an unchecked compiler failure.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-EMIT-011" data-kind="rule">
+<h3>CMP-EMIT-011 — Generic publication</h3>
+<ol>
+<li id="CMP-EMIT-011(1)" data-kind="clause">Emission derives generic nominal witnesses.
+The complete module verifies before publication.</li>
+</ol>
+</section>
+<section id="CMP-EMIT-012" data-kind="rule">
+<h3>CMP-EMIT-012 — ERROR_CODES for declared and imported codes</h3>
+<ol>
+<li id="CMP-EMIT-012(1)" data-kind="clause">
+<p>A module's <code>ERROR_CODES</code> (<code>RMOD-ERRORS-001</code>) holds a definition for each of its declared codes, in declaration order, with its exported flag and its payload class, followed by an import entry, with its <code>IMPORTS</code> entry, for each other module's code its throws and catches name, in order of first use.
+<code>THROW</code> and catch handlers of a declared code carry the code operand <code>0x8000 + i</code>.</p>
+</li>
+<li id="CMP-EMIT-012(2)" data-kind="clause">
+<p>A throw with a payload attaches it with <code>@trap_set_payload</code> immediately before its <code>THROW</code>; a catch that binds a payload reads it with <code>@trap_payload</code> and gives it its class with a checked <code>CAST</code> (<code>VM-TRAP-015</code>).</p>
+</li>
+<li id="CMP-EMIT-012(3)" data-kind="clause">
+<p>A module that declares and names no code writes no <code>ERROR_CODES</code>, so its output is unchanged.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-EMIT-013" data-kind="rule">
+<h3>CMP-EMIT-013 — Reproducible output</h3>
+<ol>
+<li id="CMP-EMIT-013(1)" data-kind="clause">
+<p>RMOD bytes are a function only of the source contents and their project-relative names, the compiler version and its options.
+Build inputs include the project manifest and the exact referenced modules (VM-LOAD-012).
+Building those inputs in another directory, on another machine, under another user or locale, or at another time must produce the same bytes, including debug information, trap locations, metadata and dependency pins.</p>
+</li>
+<li id="CMP-EMIT-013(2)" data-kind="clause">
+<p>Stored source names use <code>/</code> separators and are relative to the project or configured source root.
+The toolchain libraries use their source-tree names, for example <code>number.ts</code>.
+A standalone TypeScript source uses its basename regardless of the invocation directory or argument spelling; the sources of an implicit project discovered from one (CMP-SOURCE-003(4)) use their names relative to its root.
+Compiler diagnostics may display the physical path.</p>
+</li>
+<li id="CMP-EMIT-013(3)" data-kind="clause">
+<p>Verified type re-exports deduplicate the defining identity, use the pinned provider bytes and order evidence by module-reference ordinal.
+Source aliases resolve to the same contract.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+A standalone TypeScript source is rooted at its own directory so that changing the working directory or checkout path produces the same debug name and RMOD bytes; an explicit source root can still retain more of the path.</p>
+</section>
+</section>
+<section id="9FXGYQ18TR" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="101G7Z0VWZ" data-kind="table-row"><td>CMP-EMIT-001(1)</td><td><code>BackendSmokeTests.AProgramBuiltInIrRunsOnTheNativeVm</code></td><td>structural</td></tr>
+<tr id="TVEZA4YME6" data-kind="table-row"><td>CMP-EMIT-001(2)</td><td><code>IrVerifierTests.ARefusedProgramIsAnInternalCompilerErrorBeforeAnythingIsEmitted</code></td><td>structural</td></tr>
+<tr id="XQEN69D8EC" data-kind="table-row"><td>CMP-EMIT-002(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="FCFEW6Q0N1" data-kind="table-row"><td>CMP-EMIT-002(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="683CVVKPK0" data-kind="table-row"><td>CMP-EMIT-002(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TWX3QVJWQW" data-kind="table-row"><td>CMP-EMIT-003(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NG51CXJQZQ" data-kind="table-row"><td>CMP-EMIT-003(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NFN2N5H40X" data-kind="table-row"><td>CMP-EMIT-003(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="HEQGZF22DY" data-kind="table-row"><td>CMP-EMIT-003(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="NRC5DSJQBG" data-kind="table-row"><td>CMP-EMIT-004</td><td>no test cites this rule</td><td>missing</td></tr>
+<tr id="Q7PD9S914X" data-kind="table-row"><td>CMP-EMIT-005(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="VSWZ2DY9N3" data-kind="table-row"><td>CMP-EMIT-005(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="R28PWEKRGP" data-kind="table-row"><td>CMP-EMIT-005(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="AGBK13NR2W" data-kind="table-row"><td>CMP-EMIT-005(4)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PF35WCVNV5" data-kind="table-row"><td>CMP-EMIT-005(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="HDVK95EN9P" data-kind="table-row"><td>CMP-EMIT-005(6)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1ZCT69XRWF" data-kind="table-row"><td>CMP-EMIT-005(7)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="F3SQ2J6FH8" data-kind="table-row"><td>CMP-EMIT-005(8)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="EGCT97SX9W" data-kind="table-row"><td>CMP-EMIT-005(9)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="MK51KNVQ1G" data-kind="table-row"><td>CMP-EMIT-005(10)</td><td><code>WitnessTests.AWitnessedBoxIsHeldInAHandleAndTestedByItsWitness</code></td><td>structural</td></tr>
+<tr id="VZ6SQW30Y4" data-kind="table-row"><td>CMP-EMIT-006(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="T9E4PPHTNX" data-kind="table-row"><td>CMP-EMIT-006(2)</td><td><code>GenericsTests.EveryTypeArgumentIsNamed</code></td><td>structural</td></tr>
+<tr id="W51R174ABN" data-kind="table-row"><td>CMP-EMIT-007(1)</td><td><code>IrVerifierTests.ARefusedProgramIsAnInternalCompilerErrorBeforeAnythingIsEmitted</code></td><td>structural</td></tr>
+<tr id="9A23PS2E5R" data-kind="table-row"><td>CMP-EMIT-007(2)</td><td><code>IrVerifierTests.ARefusedProgramIsAnInternalCompilerErrorBeforeAnythingIsEmitted</code></td><td>structural</td></tr>
+<tr id="CVN2KXPRZ6" data-kind="table-row"><td>CMP-EMIT-007(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="D98861XNB6" data-kind="table-row"><td>CMP-EMIT-008(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PF1GFVHGE7" data-kind="table-row"><td>CMP-EMIT-008(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="XVXBKXH49H" data-kind="table-row"><td>CMP-EMIT-010(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="1WJSA5P7AX" data-kind="table-row"><td>CMP-EMIT-010(2)</td><td><code>BytecodeAssemblerTests.Unsigned16BitOperandBoundaryIsExplicit</code></td><td>structural</td></tr>
+<tr id="FQMMHXJXJ1" data-kind="table-row"><td>CMP-EMIT-011</td><td>no test cites this rule</td><td>missing</td></tr>
+<tr id="BFWXBQCY3Y" data-kind="table-row"><td>CMP-EMIT-012(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="EDQ6RXAE34" data-kind="table-row"><td>CMP-EMIT-012(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="W4Y4R5MHET" data-kind="table-row"><td>CMP-EMIT-012(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="A2MN7QNJG8" data-kind="table-row"><td>CMP-EMIT-013(1)</td><td><code>ReproducibleOutputTests.RelocatedToolchainsAndProjectsProduceIdenticalModules</code>, <code>ReproducibleOutputTests.SymbolKeyedModulesAreIndependentOfEarlierCompilations</code></td><td>structural</td></tr>
+<tr id="ZCAE5JPTBS" data-kind="table-row"><td>CMP-EMIT-013(2)</td><td><code>CompileToolOptionTests.SourceRootDoesNotChangeAStdFreeProgramsBytes</code>, <code>DebugToolDebuggerTests.ThePromptFindsStandaloneTypeScriptInTheExplicitSourceDirectory</code>, <code>ManifestPathHardeningTests.AbsoluteSourceInAnAliasedProjectRetainsItsProjectRelativeName</code>, <code>ReproducibleOutputTests.RelocatedToolchainsAndProjectsProduceIdenticalModules</code>, <code>ReproducibleOutputTests.SingleTypeScriptTrapNamesTheInputEvenWithARenamedOutput</code>, <code>ReproducibleOutputTests.StandaloneTypeScriptBytesAreIndependentOfCheckoutAndInvocationDirectory</code>, <code>TypeScriptEntryTests.ImportsStayInsideTheSourceRoot</code></td><td>structural</td></tr>
+<tr id="4MJ0ZMCE5R" data-kind="table-row"><td>CMP-EMIT-013(3)</td><td><code>TypeReExportTests.ReExportRetainsProviderIdentityAndRoundTripsByteForByte</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

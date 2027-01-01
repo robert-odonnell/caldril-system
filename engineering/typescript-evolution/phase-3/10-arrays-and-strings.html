@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: raw arrays, code-point strings and math, the primitives of the runtime library</title>
+<article id="671VREZHJK" data-kind="log">
+<h1>Phase 3: raw arrays, code-point strings and math, the primitives of the runtime library</h1>
+<p>History: the design note of phase 3 (arrays and strings, with a wave 4 update).
+For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>The TypeScript runtime library (brief <a href="01-new-compiler.html">01</a> §7.4) is mostly TypeScript, over a small, explicit list of primitives bound to VM intrinsics or Std functions.
+This note records those primitives as built in the new backend (branch <code>ts-phase3-arrays</code>):</p>
+<ul>
+<li>their representation;</li>
+<li>the binding list the library's intrinsic-style declarations will use;</li>
+<li>a sketch of <code>Array&lt;T&gt;</code>;</li>
+<li>what it costs, the intrinsics worth adding, and what is deferred.</li>
+</ul>
+<p>No VM, spec or Std change was needed.</p>
+<section id="AX28J34X5Q" data-kind="section">
+<h2>1. Representation</h2>
+<section id="B7XGD9S5MV" data-kind="section">
+<h3>Raw arrays</h3>
+<ul>
+<li><strong>Type.</strong>
+A raw array is the VM's own array (VM-LAYOUT-003(2), VM-LAYOUT-009, STDLIB-ARRAYS).
+<ul>
+<li><code>IrType.ArrayOf(element)</code> is structural, with no program table.
+It holds its element <code>IrType</code> whole (a private field of the <code>IrType</code> partial, <code>Ir/Arrays.cs</code>), so the element can be any IR type: number, boolean, string, class, function value, another array, and, after the merge, nullable or generic types.
+Equality is structural.</li>
+<li>In RMOD it is a reference slot.
+Its type is composed from <code>Reference(element)</code>: the closed array identity when the element is closed, the open <code>ModuleTypeReference.Array</code> otherwise.
+Nothing casts the element's reference to <code>Closed</code>.</li>
+<li>The same type passes unchanged to a Std function declared with <code>array&lt;T&gt;</code> (tested with <code>Std.SourceMath.max</code>).</li>
+</ul>
+</li>
+<li><strong>Allocation.</strong>
+<code>@array_new</code> takes three operands:
+<ul>
+<li>the element type witness, CONST_TID with a patch;</li>
+<li>the element reference flag, from <code>IrType.IsReference</code>, which makes the collector trace the elements (VM-LAYOUT-003(4), VM-LAYOUT-009(1));</li>
+<li>the length.</li>
+</ul>
+</li>
+<li><strong>Dense, never null.</strong>
+<code>NewArray(length, fill)</code> fills every element, so a profile array has no holes and no null reference.
+A <code>+0</code> or <code>false</code> fill relies on the VM's zero fill and emits no loop.</li>
+<li><strong>Mutation and identity.</strong>
+<ul>
+<li>Only element assignment, <code>@array_append</code> and <code>@array_truncate</code> mutate, and all three do it in place, so every alias sees the change (STD-ARRAY-003, -008, -009).</li>
+<li><code>@array_slice</code> copies (STD-ARRAY-005).</li>
+<li><code>===</code> on arrays is identity.</li>
+</ul>
+</li>
+<li><strong>Indices.</strong>
+Indices, lengths and counts are Numbers in the IR and i32 for the VM.
+<ul>
+<li><code>Int32Operand</code> converts with <code>F64_TO_I32</code> and checks the round trip.
+A value that is not exactly an i32 becomes -1: a fraction, NaN, an infinity, or anything beyond the i32 range.</li>
+<li>The VM's own range check then traps it as <code>InvalidArray</code> (or <code>InvalidString</code>).</li>
+<li>So an out-of-bounds or non-integral read is an uncatchable trap and the element type stays <code>T</code> (profile Q2, Q6; VM-TRAP-002).
+An index is never truncated: <code>a[1.5]</code> traps, and <code>a[-0]</code> is <code>a[0]</code>.</li>
+<li>Assignment at <code>length</code> traps too: an assignment never grows the array.</li>
+</ul>
+</li>
+<li><strong>Byte arrays.</strong>
+<code>IrType.Bytes</code> is the VM's packed <code>array&lt;u8&gt;</code>.
+<ul>
+<li>Its elements are read as Numbers from 0 to 255.</li>
+<li>A store keeps the low byte of the i32 (<code>Uint8Array</code>'s ToUint8 for values within the i32 range).</li>
+<li>Strings convert to and from it, and it is the natural carrier for a future <code>Uint8Array</code>.</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="NCJ4ENVAQE" data-kind="section">
+<h3>Strings</h3>
+<ul>
+<li><strong>Storage.</strong>
+Strings stay the VM's UTF-8 byte buffers (VM-LAYOUT-003(1)).</li>
+<li><strong>Primitives in bytes.</strong>
+The backend's string primitives (<code>Ir/Strings.cs</code>) work in bytes.</li>
+<li><strong>Code points in the library.</strong>
+The runtime library (<code>Library/RuntimeLibrary*.cs</code>) builds the profile's code-point semantics on them (03-profile.html §5).
+<ul>
+<li>A position becomes a byte offset by walking lead bytes (<code>Advance</code>).
+ASCII takes the first branch, and a lead byte's range gives the width (1 to 4 bytes).</li>
+<li>Searches compare bytes with <code>@string_starts_with_at</code> (STD-STR-006).
+In UTF-8 a byte match of a valid needle can only start at a code-point boundary, so byte search finds exactly the code-point matches.
+<code>endsWith</code> needs no counting at all.</li>
+</ul>
+</li>
+<li><strong>UTF-8 is kept, not checked.</strong>
+The VM does not validate UTF-8 (<code>@string_from_bytes_utf8</code> copies verbatim), so keeping strings well formed is the library's duty.
+Every helper cuts only at code-point boundaries.
+<code>ByteSlice</code> and <code>FromBytes</code> are therefore library-only primitives.</li>
+<li><strong>Comparison.</strong>
+<code>@string_compare</code> is byte-lexicographic.
+For UTF-8 that is code-point order.
+<ul>
+<li>Only its sign was guaranteed (STD-STR-005(2)), and native (libstdc++) and WASM (libc++) did return different magnitudes, so the backend normalized it to -1, 0 or 1. Now the VM returns exactly -1, 0 or 1 on every host, and the backend only converts it (23-safety-revisits.html).</li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="0NPJ6T61WE" data-kind="section">
+<h3>Math</h3>
+<ul>
+<li>The math functions are VM intrinsics that return identical bits on every host (STD-CORE-008).</li>
+<li>The backend never evaluates math.
+Its only constants are the binary64 values of <code>Math.PI</code> and the others, written as their shortest round-trip literals.</li>
+<li>What ECMAScript defines beyond one intrinsic is a helper over them: <code>Math.round</code>'s ties, the signed zeros of <code>min</code>/<code>max</code>, and <code>parseFloat</code>'s prefix.</li>
+</ul>
+</section>
+</section>
+<section id="CXKZSN0ZRA" data-kind="section">
+<h2>2. The primitive binding list</h2>
+<p>All results arrive in r0, and arguments go in r1..rN.
+"i32" means <code>Int32Operand</code>'s checked conversion, and an i32 result is turned back into a Number with <code>I32_TO_F64</code>.</p>
+<section id="EVKATJK4E7" data-kind="section">
+<h3>Backend IR: arrays and strings</h3>
+<table>
+<thead>
+<tr><th>Library operation</th><th>IR</th><th>VM</th><th>ABI and failure</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[a, b]</code>, spread result</td><td><code>ArrayLiteral(T[], elems)</code></td><td><code>@array_new</code> (23), then <code>@array_set</code> (12) per element</td><td>new(r1 witness of T, r2 bool holds-references, r3 i32 length)</td></tr>
+<tr><td><code>new Array(n).fill(v)</code>, <code>Array.from</code> core</td><td><code>NewArray(T[], n, v)</code></td><td>23, then 12 in a loop unless <code>v</code> is <code>+0</code> or <code>false</code></td><td><code>InvalidArray</code> for a bad length</td></tr>
+<tr><td><code>a.length</code></td><td><code>ArrayLength(a)</code></td><td><code>@array_length</code> (13)</td><td>r1 array → i32</td></tr>
+<tr><td><code>a[i]</code></td><td><code>ArrayGet(a, i)</code></td><td><code>@array_get</code> (11)</td><td>r1, r2 i32 → element; <code>InvalidArray</code></td></tr>
+<tr><td><code>a[i] = v</code></td><td><code>IrStatement.ArraySet</code></td><td><code>@array_set</code> (12)</td><td>r1, r2 i32, r3 value; <code>InvalidArray</code>, <code>CrossStoreRef</code></td></tr>
+<tr><td><code>slice</code> core, <code>[...xs]</code>, rest</td><td><code>ArraySlice(a, start, count)</code></td><td><code>@array_slice</code> (56)</td><td>r1, r2 i32, r3 i32 → new array; <code>InvalidArray</code></td></tr>
+<tr><td><code>push(...items)</code>, <code>concat</code> core</td><td><code>ArrayAppend(a, items)</code></td><td><code>@array_append</code> (144)</td><td>r1, r2 → i32 new length; in place</td></tr>
+<tr><td><code>pop</code>/<code>splice</code>/<code>length = n</code> core</td><td><code>ArrayTruncate(a, n)</code></td><td><code>@array_truncate</code> (148)</td><td>r1, r2 i32 → i32; in place; <code>InvalidArray</code></td></tr>
+<tr><td><code>a === b</code></td><td><code>Binary(Equal)</code></td><td><code>I32_EQ</code> on the handles</td><td></td></tr>
+<tr><td>byte length</td><td><code>StringByteLength(s)</code></td><td><code>@string_byte_length</code> (45)</td><td>r1 → i32</td></tr>
+<tr><td>byte at</td><td><code>StringByteAt(s, i)</code></td><td><code>@string_byte_at</code> (46)</td><td>r1, r2 i32 → 0..255; <code>InvalidString</code></td></tr>
+<tr><td>byte slice</td><td><code>StringByteSlice(s, at, n)</code></td><td><code>@string_slice</code> (8)</td><td>r1, r2 i32, r3 i32; <code>InvalidString</code></td></tr>
+<tr><td>bytes match at</td><td><code>StringStartsWithAt(s, p, at)</code></td><td><code>@string_starts_with_at</code> (47)</td><td>r1, r2, r3 i32 → bool; false outside</td></tr>
+<tr><td><code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code>, default sort</td><td><code>StringCompare(a, b)</code> → -1/0/1</td><td><code>@string_compare</code> (9)</td><td>exactly -1/0/1</td></tr>
+<tr><td><code>===</code> on strings</td><td><code>Binary(Equal)</code></td><td><code>STR_EQ</code></td><td></td></tr>
+<tr><td><code>+</code>, templates</td><td><code>Intrinsic(StringConcat)</code></td><td>7</td><td></td></tr>
+<tr><td><code>String(n)</code></td><td><code>Intrinsic(SourceNumberToString)</code></td><td>145</td><td>ECMAScript notation</td></tr>
+<tr><td><code>String(b)</code></td><td><code>Intrinsic(BoolToString)</code></td><td>40</td><td></td></tr>
+<tr><td>to and from bytes</td><td><code>StringToBytes</code> / <code>StringFromBytes</code></td><td>36 / 37</td><td>no validation</td></tr>
+<tr><td>decimal text to number</td><td><code>ParseDecimal(s)</code></td><td><code>@string_parse_f64</code> (108), then <code>@result_get_or</code> (71) with NaN</td><td>r1 exact f64 witness; the result stays in r0..r3; NaN if invalid or out of range</td></tr>
+</tbody>
+</table>
+</section>
+<section id="MFEDA4EBC3" data-kind="section">
+<h3>Math intrinsics and constants</h3>
+<table>
+<thead>
+<tr><th>Library operation</th><th>Binding</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Math.floor</code> <code>ceil</code> <code>trunc</code> <code>sqrt</code> <code>cbrt</code> <code>pow</code> <code>exp</code> <code>expm1</code> <code>log</code> <code>log1p</code> <code>log2</code> <code>log10</code> <code>sin</code> <code>cos</code> <code>tan</code> <code>asin</code> <code>acos</code> <code>atan</code> <code>atan2</code> <code>sinh</code> <code>cosh</code> <code>tanh</code> <code>asinh</code> <code>acosh</code> <code>atanh</code></td><td><code>RuntimeLibrary.MathFunction(name)</code>: intrinsics 117–161, one each</td></tr>
+<tr><td><code>%</code> and <code>**</code></td><td><code>F64Remainder</code> (140) and <code>F64Pow</code> (122), as the frontend already lowers them</td></tr>
+<tr><td><code>Math.PI</code> <code>E</code> <code>LN2</code> <code>LN10</code> <code>LOG2E</code> <code>LOG10E</code> <code>SQRT2</code> <code>SQRT1_2</code>; <code>Number.EPSILON</code> <code>MAX_SAFE_INTEGER</code> <code>MIN_SAFE_INTEGER</code> <code>MAX_VALUE</code> <code>MIN_VALUE</code> <code>POSITIVE_INFINITY</code> <code>NEGATIVE_INFINITY</code> <code>NaN</code></td><td><code>RuntimeLibrary.Constants</code> (exact binary64; NaN is the VM's quiet NaN)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="XY9RG0R9TD" data-kind="section">
+<h3>Library helpers (IR now, TypeScript later)</h3>
+<p>Optional JavaScript arguments are passed explicitly, as the value that behaves as the default.</p>
+<table>
+<thead>
+<tr><th>Operation</th><th>Default to pass</th><th>Cost</th></tr>
+</thead>
+<tbody>
+<tr><td><code>s.length</code></td><td></td><td>O(n)</td></tr>
+<tr><td><code>charAt(p)</code>, <code>codePointAt(p)</code></td><td>p = 0</td><td>O(p)</td></tr>
+<tr><td><code>at(i)</code></td><td></td><td>O(p); O(n) for negative i</td></tr>
+<tr><td><code>slice(start, end)</code></td><td>end = +Infinity</td><td>O(end); O(n) if negative</td></tr>
+<tr><td><code>substring(start, end)</code></td><td>end = +Infinity</td><td>O(end)</td></tr>
+<tr><td><code>indexOf(search, pos)</code>, <code>includes(search, pos)</code></td><td>pos = 0</td><td>O(n·m) worst</td></tr>
+<tr><td><code>lastIndexOf(search, pos)</code></td><td>pos = +Infinity (NaN acts so)</td><td>O(n·m)</td></tr>
+<tr><td><code>startsWith(search, pos)</code></td><td>pos = 0</td><td>O(pos + m)</td></tr>
+<tr><td><code>endsWith(search, end)</code></td><td>end = +Infinity</td><td>O(end + m)</td></tr>
+<tr><td><code>padStart</code>, <code>padEnd(len, fill)</code></td><td>fill = " "</td><td>O(n + len)</td></tr>
+<tr><td><code>repeat(n)</code></td><td></td><td>O(result), by doubling</td></tr>
+<tr><td><code>trim</code>, <code>trimStart</code>, <code>trimEnd</code></td><td></td><td>ECMAScript white space and line terminators</td></tr>
+<tr><td><code>toUpperCase</code>, <code>toLowerCase</code></td><td></td><td>Unicode 17.0.0 default case conversion (P-9, STD-STR-020); the input itself when nothing changes</td></tr>
+<tr><td><code>split(sep, limit)</code></td><td>limit = 2³²−1</td><td>string separator only</td></tr>
+<tr><td><code>String.fromCodePoint(cp)</code></td><td></td><td>one code point per call</td></tr>
+<tr><td><code>Math.round</code> <code>sign</code> <code>abs</code></td><td></td><td></td></tr>
+<tr><td><code>Math.min</code>/<code>max(a, b)</code>, and <code>MinOf</code>/<code>MaxOf(number[])</code> for the spread form</td><td></td><td></td></tr>
+<tr><td><code>Number.isInteger</code> <code>isSafeInteger</code> <code>isFinite</code> <code>isNaN</code></td><td></td><td></td></tr>
+<tr><td><code>parseFloat(s)</code></td><td></td><td></td></tr>
+<tr><td><code>parseInt(s, radix)</code></td><td>radix = 0</td><td></td></tr>
+</tbody>
+</table>
+<p>Notes on these helpers:</p>
+<ul>
+<li><code>at</code> and <code>codePointAt</code> answer <code>""</code> and -1 where JavaScript has <code>undefined</code>; the library maps them once the IR has <code>string | undefined</code>.</li>
+<li>Every helper is defined once on first use and numbered from a given first function index (<code>new RuntimeLibrary(first)</code>).
+The program appends <code>library.Functions</code> after its own functions.</li>
+</ul>
+</section>
+</section>
+<section id="PWTZFAVB5W" data-kind="section">
+<h2>3. <code>Array&lt;T&gt;</code>, sketched</h2>
+<p><strong>Representation: the raw array itself.</strong>
+<code>T[]</code> and <code>Array&lt;T&gt;</code> are <code>IrType.ArrayOf(T)</code>, not a wrapper class holding a buffer and a length.</p>
+<ul>
+<li>VM arrays already grow and shrink in place with their identity kept (STD-ARRAY-008, -009), so JavaScript's aliasing behaviour comes for free.</li>
+<li><code>ArrayStorage::append</code> resizes a <code>std::vector</code>, so growth is amortized O(1) on both standard libraries.</li>
+<li>A raw array is exchanged with Std's <code>array&lt;T&gt;</code> without copying, and <code>===</code> is the array's identity.</li>
+<li>A wrapper would add an indirection and capacity bookkeeping.
+It would also need null slots beyond the length, which a non-null element type cannot express.</li>
+</ul>
+<p><strong>Methods.</strong>
+The methods are generic library functions with the raw array as receiver.
+Their intrinsic-style declarations name the IR primitives of section 2:</p>
+<pre><code data-lang="ts">declare function __append&lt;T&gt;(target: T[], values: T[]): number;      // ArrayAppend
+declare function __truncate&lt;T&gt;(target: T[], length: number): number; // ArrayTruncate
+declare function __slice&lt;T&gt;(a: T[], start: number, count: number): T[];
+
+push(...items: T[]): number { return __append(this, items); }        // the rest array is the appended snapshot
+pop(): T | undefined { const n = this.length; if (n === 0) return undefined;
+                       const last = this[n - 1]; __truncate(this, n - 1); return last; }
+map&lt;U&gt;(f: (v: T, i: number, a: T[]) =&gt; U): U[] {
+  const out: U[] = []; for (let i = 0; i &lt; this.length; i++) out.push(f(this[i], i, this)); return out; }
+filter(f: (v: T, i: number, a: T[]) =&gt; boolean): T[] { /* the same loop, pushing kept elements */ }
+sort(compare = defaultCompare): this {
+  // Stable: a bottom-up merge sort between this and one scratch copy (__slice(this, 0, n)),
+  // the comparator called as a closure; elements are written back with this[i] = v.
+}</code></pre>
+<ul>
+<li><strong><code>for…of</code>.</strong>
+The frontend lowers it to an index loop that reads <code>length</code> on every step.
+<ul>
+<li>For a dense array this is exactly JavaScript's array iterator, pushes during iteration included.</li>
+<li>It is STD-PROTO-003's shape for Caldril arrays.</li>
+</ul>
+</li>
+<li><strong>Default <code>sort()</code>.</strong>
+It compares the elements' string forms, as JavaScript does, but by code point (<code>StringCompare</code>).</li>
+<li><strong><code>includes</code> and <code>indexOf</code>.</strong>
+<code>includes</code> uses SameValueZero and <code>indexOf</code> strict equality, so only <code>includes</code> finds NaN.</li>
+<li><strong>Gating.</strong>
+It needs generics.
+A library function over <code>T[]</code> runs as a VM template, where a <code>T</code> element has the generic ABI's representation.
+The backend refuses an array whose element type is open until that is designed with the generics slice (P-7: templates where representable, specialised otherwise).</li>
+</ul>
+</section>
+<section id="RS091X7KS4" data-kind="section">
+<h2>4. Costs and decisions for the owner</h2>
+<ol>
+<li><strong>Code-point positions are O(position) and <code>s.length</code> is O(n).</strong>
+An index loop over a string (<code>for (i &lt; s.length) s.charAt(i)</code>) is therefore O(n²).
+For loops the library and frontend should prefer <code>for…of</code> over code points, which can walk bytes in one pass.
+<ul>
+<li>
+<p><strong>Resolved in wave 4</strong> by the code-point intrinsics (section 8): <code>s.length</code> is O(1) once the VM has classified a string, and the 1,000-character index loop that took 10 s takes 0.14 s.</p>
+</li>
+<li>
+<p>Measured on the Debug VM, a 100,000-byte ASCII string, on a shared and noisy machine:</p>
+<table>
+<thead>
+<tr><th>Operation</th><th>Time</th></tr>
+</thead>
+<tbody>
+<tr><td><code>length</code></td><td>about 0.65 s</td></tr>
+<tr><td><code>charAt(99999)</code></td><td>0.7 s</td></tr>
+<tr><td>a missing <code>indexOf</code></td><td>0.95 s</td></tr>
+<tr><td><code>toUpperCase</code></td><td>2.1 s</td></tr>
+<tr><td><code>split</code></td><td>0.6 s</td></tr>
+<tr><td>10,000 single-element pushes</td><td>0.08 s</td></tr>
+</tbody>
+</table>
+</li>
+<li>
+<p>The helpers run as interpreted bytecode, with one intrinsic call per byte.
+The intrinsic wishes in section 5 remove this cost.</p>
+</li>
+</ul>
+</li>
+<li><strong><code>Math.pow</code> and <code>**</code> use the VM's bundled fdlibm <code>pow</code>.</strong>
+The same arguments give the same bits in every environment.
+<ul>
+<li>For example, <code>10 ** -4</code> prints <code>0.00009999999999999999</code>.</li>
+<li>Native and WebAssembly tests check the recorded f64 results.</li>
+<li>A correctly rounded <code>pow</code> would remove the surprise, at the cost of a new math implementation in the VM.</li>
+</ul>
+</li>
+<li><strong><code>a[a.length] = v</code> traps.</strong>
+Assignment never grows an array, because arrays are dense.
+The lowering could map that exact form to <code>push</code> if authors need it.</li>
+<li><strong>A lone surrogate fails.</strong>
+<code>String.fromCodePoint(0xD800)</code> fails because UTF-8 cannot hold a lone surrogate; JavaScript allows it.</li>
+<li><strong>Further deliberate differences, all tested:</strong>
+<ul>
+<li>code-point comparison orders <code>"\uFFFF"</code> before <code>"😀"</code> (JavaScript, comparing UTF-16 units, orders it after);</li>
+<li><code>"a😀b".split("")</code> has 3 parts, not 4.</li>
+</ul>
+</li>
+<li><strong>Failures carry no message yet.</strong>
+JavaScript's <code>RangeError</code> cases (<code>repeat(-1)</code>, an over-long pad, an invalid code point) trap <code>AssertFail</code> without a message.
+The backend has no throw on this base, and the VM attaches a message only to THROW.
+<code>RuntimeLibrary.Fail</code> is the one place to switch to the exceptions slice's operation (P-3: then a catchable error).</li>
+<li><strong><code>parseInt</code> beyond 2⁵³ in a non-decimal radix fails</strong>.
+Decimal digits go to the VM's correctly rounded parse.</li>
+<li><strong>The library's home.</strong>
+The IR library lives in <code>Caldril.Backend/Library</code>: JavaScript semantics in the frontend-agnostic project, as an interim.
+It could move to a TypeScript runtime project when one exists.</li>
+</ol>
+</section>
+<section id="5D97F7GK5W" data-kind="section">
+<h2>5. Intrinsics worth adding</h2>
+<p>The first three are built (wave 4; section 8).
+The rest are not added.</p>
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td><code>@string_code_point_length(s)</code>, or a per-string ASCII flag or cached length set at allocation</td><td><code>s.length</code> in O(1) for ASCII and natively otherwise. <strong>Built</strong> as <code>@string_code_points(s, from, to)</code> (165) over a cached text shape</td></tr>
+<tr><td><code>@string_advance(s, fromByte, count)</code> (the library's <code>Advance</code>)</td><td>every positional method at native speed; with the ASCII flag, O(1). <strong>Built</strong> (166)</td></tr>
+<tr><td><code>@string_index_of(s, needle, fromByte)</code>, a native byte search</td><td><code>indexOf</code>, <code>includes</code>, <code>split</code>, <code>lastIndexOf</code>. <strong>Built</strong> (167)</td></tr>
+<tr><td><code>@array_push(target, value)</code>: a single value, in place</td><td><code>push(x)</code> without allocating a one-element array per call</td></tr>
+<tr><td><code>@string_ascii_case(s, upper)</code></td><td>case conversion without a byte-array round trip</td></tr>
+<tr><td><code>@string_from_code_point(cp)</code></td><td>minor: avoids a 1-to-4-element byte array</td></tr>
+</tbody>
+</table>
+</section>
+<section id="PYAYQ5Q9AE" data-kind="section">
+<h2>6. Spec ids relied on</h2>
+<ul>
+<li>Arrays: VM-LAYOUT-001, -003(2)–(4), VM-LAYOUT-009(1), (2), (4); STD-ARRAY-002, -003, -004, -005, -007, -008, -009.</li>
+<li>Strings: VM-LAYOUT-003(1); STD-STR-005(2), STD-STR-006, STD-STR-007.</li>
+<li>VM and math: VM-VAL-002, -005(2); VM-VER-008; VM-TRAP-002, -003; STD-CORE-008.</li>
+</ul>
+</section>
+<section id="08V29DQWP7" data-kind="section">
+<h2>7. Deferred</h2>
+<ul>
+<li><code>Array&lt;T&gt;</code> itself, and any operation on an array whose element is a type parameter.
+Both wait for generics; the backend refuses them clearly.</li>
+<li>Merge points:
+<ul>
+<li><code>IsNullable</code> of an array type itself (the unions slice) is not yet applied to the array's RMOD reference;</li>
+<li>the reference flag follows <code>IrType.IsReference</code>, so any new reference kind (<code>Object</code>, <code>Constructed</code>) must be in <code>IsReference</code>.</li>
+</ul>
+</li>
+<li><code>split</code> with a RegExp, <code>localeCompare</code>, <code>normalize</code>, and Unicode case mapping (P-9, Q5).</li>
+<li><code>String.fromCodePoint</code> with several arguments: a library loop over the one-argument form.</li>
+<li><code>Math.random</code>, <code>hypot</code> and <code>clz32</code>, and non-decimal <code>parseInt</code> beyond 2⁵³.</li>
+<li><code>Uint8Array</code> and the other typed arrays, over byte arrays.</li>
+</ul>
+</section>
+<section id="EJN93G394J" data-kind="section">
+<h2>8. The code-point intrinsics, built (wave 4)</h2>
+<p>Built on branch <code>ts-phase3-w4-traps-strings</code> (2026-11-26).
+Where TypeScript makes text well formed is decided in <a href="19-runtime-library-start.html">19-runtime-library-start.html</a>, section 9.</p>
+<section id="HBDMCSQ4N7" data-kind="section">
+<h3>The intrinsics</h3>
+<table>
+<thead>
+<tr><th>Intrinsic</th><th>Identity</th><th>Result</th><th>Hard trap (<code>InvalidString</code>) when</th></tr>
+</thead>
+<tbody>
+<tr><td><code>@string_code_points(s, fromByte, toByte)</code></td><td>165</td><td>the well-formed sequences in the bytes <code>[fromByte, toByte)</code></td><td>an offset is outside the string or not a boundary, <code>fromByte &gt; toByte</code>, or the range is not wholly well formed</td></tr>
+<tr><td><code>@string_advance(s, fromByte, count)</code></td><td>166</td><td>the byte offset after <code>count</code> well-formed sequences, saturating at the byte length</td><td><code>fromByte</code> is outside or not a boundary, <code>count &lt; 0</code>, or a sequence it walks is ill formed (a truncated one included)</td></tr>
+<tr><td><code>@string_index_of(s, needle, fromByte)</code></td><td>167</td><td>the least byte offset of <code>needle</code> at or after <code>fromByte</code>, or -1</td><td><code>fromByte</code> is outside the string</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Identities.</strong>
+164 to 167 are the next free identities when built (INTRINSIC-005(1)): <code>@trap_raise</code> is 164, and these three follow it.
+The records had proposed 168 to 170, after the error-code and task-fault intrinsics, which are not built; those take the next free identities when they are.</li>
+<li><strong>Definitions</strong> (STD-STR-014).
+A well-formed sequence is one of Table 3-7's, exactly what <code>Std.Utf8.decodeNext</code> accepts.
+A boundary is 0, the byte length, or an offset whose byte is not a continuation byte.</li>
+<li><strong>Where.</strong>
+The semantics are pure functions in <code>vm/src/runtime/vm/utf8_text.h</code>, a direct transcription of Table 3-7 by byte range, with no library decoder.
+The handlers are in <code>intrinsics/string_intrinsics.h</code>.
+<code>string_index_of</code> uses <code>std::string_view::find</code>, whose answer, the least index, is the same on libstdc++ and libc++.</li>
+<li><strong>Spec.</strong>
+STD-STR-014 to STD-STR-017 are new rules; VM-LAYOUT-003(1) and CONTRACT-INTRINSICS are amended.</li>
+</ul>
+</section>
+<section id="KJB224RTRR" data-kind="section">
+<h3>The cached text shape</h3>
+<ul>
+<li>Each <code>StrSlot</code> caches a shape (unknown, ASCII, well formed or ill formed) and the whole string's code-point count: 5 bytes in the slot's padding and one <code>int32_t</code>.</li>
+<li>The first code-point query on a string classifies it in one validating pass (<code>IMemoryManager::tryGetStringText</code>).
+Allocation resets the cache, slot reuse included, and so does the sweep.</li>
+<li><strong>ASCII:</strong> a count is <code>to - from</code>, an advance <code>min(from + count, length)</code>, and every offset is a boundary.</li>
+<li><strong>Well formed:</strong> the whole-string count is cached; other ranges and advances count lead bytes without validating.</li>
+<li><strong>Ill formed:</strong> each query validates only the bytes it walks, so the answer, and whether it traps, depends on the queried range alone.</li>
+<li>The cache changes no result.
+The portable tests answer every case three ways: warm, cold (the validating walk), and through the interpreter.</li>
+</ul>
+</section>
+<section id="5SQ4Q4YC29" data-kind="section">
+<h3>Tests</h3>
+<ul>
+<li><code>vm/tests/portable/code_point_tests.cpp</code> runs natively and in WASM, table driven.
+It covers:
+<ul>
+<li>ASCII, and 2-, 3- and 4-byte sequences;</li>
+<li>empty ranges, the end, saturation and <code>count == 0</code>;</li>
+<li>out-of-range, reversed and non-boundary offsets;</li>
+<li>all sixteen ill-formed classes the record lists, with ranges that avoid them;</li>
+<li><code>string_index_of</code>'s cases;</li>
+<li>the cache: cold, warm, and after collection and slot reuse;</li>
+<li>agreement with a transcription of <code>decodeNext</code> over all 406,901 strings of up to four bytes drawn from a 25-byte alphabet that reaches every boundary of Table 3-7.</li>
+</ul>
+</li>
+<li><code>CodePointAndTrapRaiseClauseConformanceTests</code> (old compiler, Caldril source) checks the intrinsics against Std's own <code>Utf8.decodeNext</code> over the 16,276 strings of up to three bytes.
+303 of them are well formed, which Python's strict decoder confirms.
+It also checks the traps.</li>
+<li><code>Backend/CodePointTests.cs</code> covers the IR primitives, and shows that ill-formed text hard-traps in the library's methods, past a catch.</li>
+</ul>
+</section>
+<section id="HK35B67WSV" data-kind="section">
+<h3>Measured (Debug VM, native, shared machine at load 6 to 18)</h3>
+<p>Each time is the whole run, including VM start and building the input with <code>repeat</code>, which alone takes about 0.1 s. Before is the base <code>5a28aec</code>; after is this branch.</p>
+<table>
+<thead>
+<tr><th>Program (ASCII unless noted)</th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>s.length</code>, 100,000 bytes</td><td>0.77 s</td><td>0.08 s</td></tr>
+<tr><td><code>charAt(99999)</code></td><td>0.99 s</td><td>0.13 s</td></tr>
+<tr><td>a missing <code>indexOf</code></td><td>1.23 s</td><td>0.17 s</td></tr>
+<tr><td>a missing <code>lastIndexOf</code></td><td>1.27 s</td><td>0.11 s</td></tr>
+<tr><td><code>slice(99990)</code></td><td>0.79 s</td><td>0.09 s</td></tr>
+<tr><td><code>split(",")</code> into 33,334 parts</td><td>1.1 to 1.6 s</td><td>0.8 to 1.1 s</td></tr>
+<tr><td><code>s.length</code>, 50,000 × <code>"é"</code></td><td>0.43 s</td><td>0.07 s</td></tr>
+<tr><td>a missing <code>indexOf</code>, 50,000 × <code>"é"</code></td><td>0.60 s</td><td>0.10 s</td></tr>
+<tr><td><code>for…of</code>, 100,000</td><td>1.8 to 2.6 s</td><td>2.0 to 2.3 s</td></tr>
+<tr><td>index loop <code>for (i &lt; s.length) s.charAt(i)</code>, 1,000</td><td>10.0 s</td><td>0.14 s</td></tr>
+<tr><td>the same, 2,000</td><td>46.5 s</td><td>0.17 s</td></tr>
+<tr><td>the same, 10,000</td><td>not run</td><td>0.59 s</td></tr>
+<tr><td>the same, 100,000</td><td>not run</td><td>3.34 s</td></tr>
+<tr><td>the same over <code>"é"</code>, 1,000 bytes</td><td>2.91 s</td><td>0.08 s</td></tr>
+<tr><td>the same over <code>"é"</code>, 2,000 bytes</td><td>11.33 s</td><td>0.12 s</td></tr>
+<tr><td>the same over <code>"é"</code>, 10,000 bytes</td><td>not run</td><td>0.37 s</td></tr>
+</tbody>
+</table>
+<ul>
+<li>An ASCII index loop is now linear: 100,000 steps take 3.3 s, about 33 µs each, all interpreted library code.</li>
+<li>Over non-ASCII text each step is still a native walk from the start, O(n²) in native byte steps, but each is nanoseconds: 5,000 code points take 0.37 s. <code>for…of</code> stays the recommended loop, and a per-string position cursor stays deferred.</li>
+<li><code>for…of</code> was already linear and is unchanged.
+<code>split</code> is dominated by its 33,334 appends, which <code>@array_push</code> (section 5) would remove.</li>
+</ul>
+</section>
+</section>
+</article>

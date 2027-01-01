@@ -1,0 +1,26 @@
+// M3: the same loop across an ISOLATE boundary. The entry closure captures the value (copied by the
+// bootstrap transfer) and the send-only capability (re-minted in the child, CONTRACT-DELEGATE-002).
+using Std;
+class Cell { mut n: i32; }
+fn main() -> i32 {
+  let x = new Cell(); x.n = 10;
+  let inbox = Port.create(4);
+  let update = Port.attenuate(inbox, Rights.send() | Rights.delegate());  // delegate is required to cross
+  let x0 = x.n;
+  let entry = fn(args: array<u8>) -> array<u8> {
+    let local = new Cell(); local.n = x0;        // child isolate's own cell
+    local.n = local.n + 10;
+    let msg = new array<u8>(8);
+    ServiceWire.putI32(msg, 0, 7);
+    ServiceWire.putI32(msg, 4, local.n);
+    Port.send(update, msg);
+    return new array<u8>(0);
+  };
+  let iso = Iso.spawnWith(entry, new array<u8>(0), Grants.none());
+  Iso.join(iso);
+  let m = Port.tryReceive(inbox);
+  if (m != null && m!.length() == 8 && ServiceWire.i32At(m!, 0) == 7) { x.n = ServiceWire.i32At(m!, 4); }
+  Port.close(inbox);
+  @print_i32(x.n);
+  return 0;
+}

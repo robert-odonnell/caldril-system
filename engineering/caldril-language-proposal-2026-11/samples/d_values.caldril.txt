@@ -1,0 +1,23 @@
+fn id<T>(x: T) -> T { return x; }
+class C { fn m(x: i32) -> i32 { return x; } static fn s<T>(x: T) -> T { return x; } }
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x); }
+fn main() -> i32 {
+  let f = id<i32>;
+  let g: fn(string) -> string = id<string>;
+  let hs = [id<i32>, id<i32>];
+  let c = new C();
+  let m = c.m;
+  let s = C.s<i32>;
+  let r = apply(id<i32>, 1) + apply(c.m, 2);
+  let t = cond ? id<i32> : id<i32>;
+  let cmp = a < b;
+  let cmp2 = a < b && c > d;
+  let call = id<i32>(3);
+  let nested = id<Box<i32>>;
+  let tern = a < b ? c : d;
+  let both = pick(a < b, c > d);
+  let both2 = pick(a < b, c > (d));
+  let sh = a >> b;
+  let ge = a >= b;
+  return f(1);
+}

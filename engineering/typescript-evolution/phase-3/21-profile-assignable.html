@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: the profile's relation, ProfileAssignable</title>
+<article id="C1Q914AVFD" data-kind="log">
+<h1>Phase 3: the profile's relation, ProfileAssignable</h1>
+<p>History: the design note of wave 3. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 3. The owner's decision 14, item 12 (and item 13): the profile's stricter relations live in a separate relation over upstream's relater, which stays an exact translation; the profile check uses it wherever TypeScript checks assignability.
+This builds what <a href="05b-checker-relater.html">05b</a> section 4 proposed.
+Branch <code>ts-phase3-w3-profile</code>, on <code>ts-phase3</code> at <code>6c2be9c</code>.
+Date: 2026-11-26.</p>
+<p><strong>Wave 4</strong> (branch <code>ts-phase3-w4-ts-followups</code>): polymorphic <code>this</code> is exempt, as the owner answered (14, item 21).
+A method parameter whose declared type names <code>this</code> relates as TypeScript relates it, so a subclass with such a method, or with fluent methods, stays assignable to its base (sections 1, 2 and 4).</p>
+<section id="1WFT5VMKMA" data-kind="section">
+<h2>1. What is built</h2>
+<table>
+<thead>
+<tr><th>File</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Profile/Relater.Profile.cs</code></td><td><code>ProfileRules</code>; the profile relations (one per set of rules); their variances (a copy of <code>getVariancesWorker</code>, measured under the profile relation); the hooks' bodies; <code>IsTypeProfileAssignableTo</code>; <code>CompilerOptions.ProfileAssignability</code></td></tr>
+<tr><td><code>Profiling/Detectors/ProfileRelationDetector.cs</code></td><td>The detector: the places, the rules that refuse each, and the profile's words for them</td></tr>
+<tr><td><code>Profile/Checker.RelationQuestions.cs</code></td><td>What the detector asks of the checker, through the profile stage's facade</td></tr>
+<tr><td><code>Lowering/CheckerTypes.Profile.cs</code></td><td>The conversions refused because of how each side is stored, beside the relation's</td></tr>
+</tbody>
+</table>
+<p>The relation is upstream's assignable relation with three rules more:</p>
+<table>
+<thead>
+<tr><th>Rule (<code>ProfileRules</code>)</th><th>Refuses</th><th>Still accepted</th></tr>
+</thead>
+<tbody>
+<tr><td><code>MethodParameters</code></td><td>A method, method signature or class constructor whose parameter is narrower than the target's (<code>handle(d: Dog)</code> as <code>handle(a: Animal)</code>): parameters relate contravariantly, as a function type's do</td><td>Wider parameters; callback parameters (the callback rule is unchanged, so <code>Promise&lt;T&gt;</code>-like types stay covariant); a parameter whose declared type names the polymorphic <code>this</code> (<code>same(other: this)</code>), which relates as upstream's relation relates it (wave 4; 14, item 21)</td></tr>
+<tr><td><code>WritableArrays</code></td><td><code>Dog[]</code> as <code>Animal[]</code>, <code>number[]</code> as <code>(number | string)[]</code>, a writable tuple as a wider writable array: <code>Array&lt;T&gt;</code> is invariant</td><td><code>ReadonlyArray&lt;T&gt;</code>, which stays covariant</td></tr>
+<tr><td><code>WritableTuples</code></td><td><code>[Dog, Dog]</code> as <code>[Animal, Animal]</code>: writable tuple elements are invariant</td><td>Readonly tuples, which stay covariant</td></tr>
+</tbody>
+</table>
+<p><strong>Fresh literals.</strong>
+A fresh array or tuple literal (<code>ObjectFlags.ArrayLiteral</code>) has no other reference, so it converts covariantly, as under upstream's relation: <code>const shapes: Shape[] = [new Circle()]</code>, <code>feed([dog])</code>, <code>return [dog]</code>, <code>[...dogs]</code>, <code>{ pets: [dog] }</code>, a rest parameter's collected arguments.
+A variable holding the literal has the widened, regular type, so <code>const shapes: Shape[] = circles</code> is refused.</p>
+</section>
+<section id="ACPZBW6VZ0" data-kind="section">
+<h2>2. How it hooks into the relater</h2>
+<p>Each hook is marked <code>// Profile hook</code> in <code>Relater.cs</code> or <code>Relater.Worker.cs</code> (one or two lines), and tests <code>Relation.Profile</code>, which is <code>None</code> for upstream's five relations:</p>
+<table>
+<thead>
+<tr><th>Where</th><th>Hook</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Relation</code></td><td><code>Profile</code>: the rules a relation applies</td></tr>
+<tr><td><code>isSimpleTypeRelatedTo</code>, <code>hasExcessProperties</code>, the indexed-access target of <code>structuredTypeRelatedTo</code></td><td>a profile relation is treated as <code>assignableRelation</code></td></tr>
+<tr><td><code>isTypeRelatedTo</code></td><td>a fresh literal is related, not looked up in the cache: its generic key is its regular type's (<code>writeGenericTypeReferences</code> writes the target's id)</td></tr>
+<tr><td><code>isRelatedTo</code>, before the structured comparison</td><td>the fresh-literal exception</td></tr>
+<tr><td><code>structuredTypeRelatedTo</code>, type references to one generic type and alias references</td><td>the profile relation's own variances: <code>Array</code> invariant, a type parameter used in a method parameter contravariant or invariant</td></tr>
+<tr><td>the array branch of <code>structuredTypeRelatedTo</code></td><td>a tuple related to a writable array: element types both ways</td></tr>
+<tr><td><code>propertiesRelatedTo</code>, tuple targets</td><td>a writable target tuple: element types both ways</td></tr>
+<tr><td><code>signatureRelatedTo</code>, <code>compareSignaturesRelated</code></td><td>a check mode of the profile's that makes <code>strictVariance</code> true for methods and constructors; per parameter, upstream's <code>strictVariance</code> again for a parameter whose declaration names <code>this</code> in either signature (<code>IsProfileThisParameter</code>, wave 4)</td></tr>
+<tr><td><code>checkTypeRelatedToEx</code>, <code>checkTypeRelatedToAndOptionallyElaborate</code></td><td>record the check's site (section 3)</td></tr>
+</tbody>
+</table>
+<p>Without a <code>ReadonlyArray</code> declaration the checker uses <code>Array</code> for readonly arrays too, and <code>lib.profile.d.ts</code> declares none yet.
+The profile then has no readonly array type: <code>readonly Animal[]</code> is <code>Animal[]</code> and invariant.
+Declaring <code>ReadonlyArray</code> makes readonly arrays covariant with no change here.</p>
+</section>
+<section id="Y2SSFP4YFW" data-kind="section">
+<h2>3. Where it is checked</h2>
+<p><code>ProfileCheck</code> asks the seam for every site of the file that TypeScript accepts and <code>ProfileAssignable</code> refuses.
+The checker finds them in three ways:</p>
+<ul>
+<li>
+<p><strong>Recorded.</strong>
+With the profile's options, every check of the assignable relation made at a node is recorded where upstream makes it.
+That covers initializers of variables, parameters and fields, returns (an async function's awaited type), assignments and destructuring assignments, property assignments, <code>for…of</code>, <code>satisfies</code>, property overrides, a class's static side, interface <code>extends</code>, and type arguments of type references and heritage clauses. checkSourceFile makes them all, so the pass runs it (<code>GetDiagnostics</code>, once).
+Its diagnostics are not reported here.</p>
+</li>
+<li>
+<p><strong>Checked by the pass.</strong>
+Upstream makes these checks without an error node when they hold:</p>
+<ul>
+<li>call, <code>new</code>, <code>super(...)</code> and tagged-template arguments against the resolved signature, as <code>getSignatureApplicabilityError</code> relates them;</li>
+<li>a call's type arguments, inferred or written, against their constraints (<code>addTo(dogs)</code> for <code>addTo&lt;T extends Animal[]&gt;</code>);</li>
+<li>a class's <code>extends</code> and <code>implements</code>, with a refusal per member where one member is the cause, as <code>issueMemberSpecificError</code> reports.</li>
+</ul>
+</li>
+<li>
+<p><strong>Implicit conversions.</strong>
+In some places the checker's union reduction (<code>UnionReduction.Subtype</code>) widens a value's type and makes no assignability check at all:</p>
+<ul>
+<li>a conditional's branches (<code>c ? dogs : animals</code> is <code>Animal[]</code>, since <code>Dog[]</code> is a subtype);</li>
+<li><code>??</code>'s operands;</li>
+<li>an array literal's elements, a spread by its elements (<code>[dogs, animals]</code>);</li>
+<li>the returns of a function without a return type annotation, whose type is the reduced union of what they return.</li>
+</ul>
+<p>Each operand relates to the type it takes there.
+Without this, <code>const all = c ? dogs : animals</code> would alias <code>dogs</code> as an <code>Animal[]</code> with no site to refuse it.</p>
+</li>
+</ul>
+<p>A site the assignable relation refuses is TypeScript's error and is skipped.
+A refusal is reported at the site, or where the relater's elaboration puts it, with <code>RILL0350</code> and no TypeScript code (12a section 4).
+The message is the relater's message chain under the profile's relation on one line, then the rule:</p>
+<blockquote>
+<p>Type 'Dog[]' is not assignable to type 'Animal[]'. Property 'bark' is missing in type 'Animal' but required in type 'Dog'. Profile rule: writable arrays are invariant in their element type.
+TypeScript lets them vary, but a write through the wider type could store an element the array cannot hold; copy the elements into a new array instead, for example '[...values]'.</p>
+</blockquote>
+<p>The rule is named by a relation of that one rule: each rule that refuses the site on its own is named.
+When only their combination refuses it, all three are named.</p>
+</section>
+<section id="389K507DZV" data-kind="section">
+<h2>4. Decisions</h2>
+<ol>
+<li><strong>The relation per set of rules.</strong>
+<code>ProfileRules.All</code> is the profile's relation; one-rule relations name the rule.
+Each has its own cache and its own variances (keyed by relation), so upstream's answers, including the variances inference reads, are never affected.</li>
+<li><strong>The variance worker is copied, not parameterised.</strong>
+Parameterising it would touch about 15 lines of the translation.
+The copy keeps <code>Relater.cs</code> a readable diff against upstream.
+Its cost is that a change to upstream's worker must be repeated in the copy.</li>
+<li><strong>Record, don't re-derive.</strong>
+Recording the checker's own checks reuses upstream's site logic (conditional returns, awaited types, destructuring, elaboration) instead of re-implementing it.
+Only checks without an error node are re-derived.</li>
+<li><strong>Fresh literals are covariant</strong> (section 1).
+Without this rule, <code>const xs: Shape[] = [circle, square]</code> would be refused, since the literal's type is <code>(Circle | Square)[]</code>.
+Lowering must build such a literal at its contextual element type, as it builds an object literal at its contextual shape (13 section 7).
+The arrays slice owns that.</li>
+<li><strong>Type-argument constraints are assignability sites.</strong>
+A <code>T extends Animal[]</code> instantiated with <code>Dog[]</code> would let the body write an <code>Animal</code> into a <code>Dog[]</code>.</li>
+<li><strong><code>satisfies</code> is included</strong>, since TypeScript checks it as assignability.
+It converts nothing, but one rule everywhere is simpler.</li>
+<li><strong>Union reduction is a conversion</strong> (section 3).
+This goes beyond "where TypeScript checks assignability": TypeScript checks nothing there, because under its own relation the reduction is sound.
+Under the profile's relation it is not.</li>
+<li><strong>The stub typer is not asked.</strong>
+It has no arrays, interfaces or generics, and it relates classes by inheritance, so none of these conversions reach it.
+The stub is deleted once checkSourceFile drives the seam.</li>
+</ol>
+<p><strong>Consequences worth knowing:</strong></p>
+<ul>
+<li>A class with a polymorphic <code>this</code> parameter (<code>same(other: this)</code>) is assignable to its base class, as in TypeScript.
+Wave 3 refused it; wave 4 exempts polymorphic <code>this</code> (14, item 21).
+Through the base type, <code>s.same(new Shape())</code> hands a <code>Shape</code> to a <code>Circle</code>'s method.
+That stays safe: lowering refuses <code>this</code> in a signature today ("this parameter", "this return type").
+Whatever lowers it later has to give the parameter the declaring class's slot, so that a use as the subclass is a checked narrowing.
+Only the <code>this</code> parameter is exempt: the method's other parameters relate strictly (test <code>MethodParametersAreNotBivariant</code>), and the writable-array rule still applies inside a type such as <code>this[]</code>.</li>
+<li>A generic call's result is not fresh.
+<code>const xs: Animal[] = wrap(new Dog())</code> infers <code>T = Dog</code> and is refused; write <code>wrap&lt;Animal&gt;(…)</code>.</li>
+<li>With <code>extends</code>, the seam's exact-override rule (TS2416, the VM's dispatch slot) and the profile's rule can both report one member.</li>
+</ul>
+</section>
+<section id="NVVQDR5FJC" data-kind="section">
+<h2>5. Measurements</h2>
+<table>
+<thead>
+<tr><th></th><th>Before</th><th>After</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Caldril.TypeScript.Frontend.Tests</code></td><td>311 passed</td><td>386 passed (75 new)</td></tr>
+<tr><td>The same on the stub seam (<code>RILL_TS_SEAM=stub</code>)</td><td>21 failed, 290 passed</td><td>21 failed (the same), 365 passed</td></tr>
+<tr><td>WASM parity of every module the tests run</td><td></td><td>118 of 118 identical</td></tr>
+<tr><td><code>.types</code>, default sample</td><td>10,581 of 10,691 lines (99.0%); 250 of 277 cases</td><td>unchanged (report identical but for timings)</td></tr>
+<tr><td><code>.errors.txt</code>, default sample</td><td>931 of 955 attempted (97.5%); 246 of 277 cases</td><td>unchanged (report identical but for timings)</td></tr>
+</tbody>
+</table>
+<p>The new tests:</p>
+<ul>
+<li><code>Checking/ProfileAssignableTests</code> has 69 tests, at the checker, over the profile's library (six over upstream's es5 lib):
+<ul>
+<li>40 programs the profile refuses, by site kind and rule;</li>
+<li>28 programs both accept;</li>
+<li>the relation's separation from upstream's: after the profile refuses <code>Box&lt;Dog&gt;</code> as <code>Box&lt;Animal&gt;</code>, upstream's relation and variances (<code>[Covariant]</code>) are unchanged.</li>
+</ul>
+</li>
+<li><code>ProfileRelationTests</code> has 6 tests through the compiler: the refusal's wording, code and position; a fresh literal that is not refused; and a class program both accept, run natively, in WASM and in Node with the same output.</li>
+</ul>
+<p>Every test program (68 at the checker, 6 through the compiler) is accepted by <code>tsc</code> 7.1 (<code>--strict --noImplicitOverride</code>, lib es2022), and each checker-level one by the ported checker (<code>GetDiagnostics</code> reports nothing).</p>
+<p><strong>Wave 4 measurements.</strong>
+<code>ProfileAssignableTests</code>: the <code>same(other: this)</code> refusal became an acceptance, with six more programs both accept (<code>PolymorphicThisRelatesAsTypeScriptRelatesIt</code>: a fluent subclass, a <code>this</code> parameter as an initializer, an argument with an override, a return, in a callback, in a union, and an interface's <code>this</code>) and one refusal of a narrower non-<code>this</code> parameter beside a <code>this</code> one. tsc 5.9.3 (<code>--strict --noImplicitOverride</code>, lib es2022) accepts all eight.
+With the hook disabled, five of the seven acceptances fail.
+The fluent and callback cases held already and guard that.
+The upstream type and error baselines pass unchanged.</p>
+</section>
+<section id="2C9XTHWYF0" data-kind="section">
+<h2>6. Deferred, and found elsewhere</h2>
+<p>The profile's other relation rules are not in this relation yet: mutable members are invariant, readonly converts to mutable, and union-of-shapes decomposition (R3, R5).
+Each is another <code>ProfileRules</code> flag with its hooks here.
+Writable index signatures (<code>Dog[]</code> as <code>{ [n: number]: Animal }</code>) belong with R3.</p>
+<p>Readonly array covariance across the VM (<code>Circle[]</code> as <code>readonly Shape[]</code>, refused for now) is a representation rule for lowering, not part of the type relation (03 section 3).
+It goes in the arrays slice.</p>
+<p>Found while testing, outside this work:</p>
+<ul>
+<li>With <code>lib.profile.d.ts</code>, a spread's elements in an array literal are <code>any</code>: <code>checkArrayLiteral</code> types them through <code>Array</code>'s number index signature, which the library does not declare.
+A value of <code>any</code> is tested where it enters a typed place, so nothing is compiled wrong, but the arrays slice needs <code>[n: number]: T</code>.</li>
+<li>The ported checker reports TS2322 for <code>const ones: (1 | 2)[] = [1];</code>, which <code>tsc</code> accepts.
+The seam reports the same.
+The cause is the literal element's contextual type in <code>checkArrayLiteral</code> or its widening.</li>
+<li>Elaboration into an array literal's elements needs <code>Array</code>'s number index signature, which <code>lib.profile.d.ts</code> does not declare, so such a refusal is reported at the whole initializer.</li>
+</ul>
+</section>
+<section id="Y6AH498WBF" data-kind="section">
+<h2>7. Interfaces, and edits outside this work's files</h2>
+<p>For others:</p>
+<ul>
+<li><code>Checker.IsTypeProfileAssignableTo(source, target)</code>;</li>
+<li><code>ProfileRelationDetector</code>, which reports each refusal as a finding;</li>
+<li><code>ProfileRules</code>;</li>
+<li><code>CompilerOptions.ProfileAssignability</code>, which <code>CompilerOptions.Profile</code> sets.
+A checker made without it refuses to answer and does not skip the check silently.</li>
+</ul>
+<p>Edits to shared files:</p>
+<ul>
+<li><code>Checking/Relater.cs</code>: 6 hooks, the header note, and one "would hook in here" comment removed.
+Wave 4 adds 2 hook lines to <code>compareSignaturesRelated</code> (<code>upstreamStrictVariance</code>, <code>parameterStrictVariance</code>), and the parameter loop's two reads of <code>strictVariance</code> read <code>parameterStrictVariance</code>.</li>
+<li><code>Checking/Relater.Worker.cs</code>: 8 hooks, and one "would hook in here" comment removed.</li>
+<li><code>Checking/Checker.cs</code>: <code>CompilerOptions.Profile</code> sets <code>ProfileAssignability</code>.</li>
+<li><code>Lowering/ProfileCheck.cs</code>: the class is <code>partial</code>, with one call and one comment line.</li>
+<li><code>THIRD-PARTY-NOTICES.md</code>: one row.</li>
+<li><code>05b-checker-relater.html</code>: a pointer to this note.</li>
+</ul>
+</section>
+</article>

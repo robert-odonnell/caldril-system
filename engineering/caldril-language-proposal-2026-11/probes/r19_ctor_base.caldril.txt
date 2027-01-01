@@ -1,0 +1,3 @@
+class A { constructor(n: i32) { this.n = n; } mut n: i32; }
+class B : A { constructor(n: i32) { this.n = n; } }
+fn main() -> i32 { return new B(3).n; }

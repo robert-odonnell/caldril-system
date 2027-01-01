@@ -1,0 +1,11 @@
+// E1: a child task (async fn => fiber + child store) writes a SCALAR field of a parent-owned object.
+using Std;
+class Box { mut n: i32; mut s: string; }
+async fn bump(b: Box) -> i32 { b.n = b.n + 41; return 0; }
+fn main() -> i32 {
+  let b = new Box();
+  b.n = 1;
+  bump(b).get();
+  @print_i32(b.n);
+  return 0;
+}

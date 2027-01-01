@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Executable IR</title>
+<article id="CMP-IR" data-kind="specification">
+<h1>Executable IR</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Executable IR</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CONTRACT-RMOD</li><li>VM-RELOCATING-STORES</li></ul></td></tr>
+</table>
+<section id="EZJYSMK8TY" data-kind="section">
+<h2>Purpose</h2>
+<p>The executable IR is the contract between a compiler frontend and the shared backend.
+A frontend lowers its checked program into one executable program per module.
+The backend verifies the program with the IR verifier, emits it as one RMOD module through one module emitter, and finalizes the module.
+The TypeScript frontend lowers into this IR.</p>
+<p>This chapter states what each construct of the IR means, what the IR verifier refuses, the order in which a module is finalized, and which facts a frontend declares instead of the backend deriving them.
+Each construct is described by the VM concept it expresses, never by the syntax of a source language.</p>
+</section>
+<section id="8H5AZHH3F0" data-kind="section">
+<h2>Scope</h2>
+<p>In scope: the executable program and its types, functions, statements, expressions, layouts, error codes and handlers; the declarations a frontend supplies; the IR verifier; the module finalizer; spans and debug names.</p>
+<p>Out of scope: how a frontend forms its IR (the TypeScript profile for TypeScript); the RMOD encoding (<code>CONTRACT-RMOD</code>); the VM's semantics (<code>VM-*</code>).</p>
+</section>
+<section id="FKV17HXGVJ" data-kind="section">
+<h2>Terminology</h2>
+<table>
+<thead>
+<tr><th>Term</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr id="VR00JEMMJN" data-kind="definition"><td>executable program</td><td>The IR of one module, as a frontend hands it to the backend</td></tr>
+<tr id="XYJ2S6P4AT" data-kind="definition"><td>construct</td><td>A node kind, a type kind, a flag or a declaration of the executable program</td></tr>
+<tr id="PCB0PYHPWX" data-kind="definition"><td>declared fact</td><td>A fact a frontend states in the executable program and the backend checks but does not derive</td></tr>
+<tr id="FMM7S9M48C" data-kind="definition"><td>IR verifier</td><td>The backend's check of an executable program before emission; it refuses a program that breaks a rule of this chapter</td></tr>
+<tr id="852X8YY1T0" data-kind="definition"><td>module finalizer</td><td>The backend's sequence of steps that turns an emitted image into a published module</td></tr>
+</tbody>
+</table>
+</section>
+<section id="CW7BJSQZTA" data-kind="section">
+<h2>Model</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    TS["TypeScript frontend"] --&gt; Program
+    Program --&gt; Verify["IR verifier"]
+    Verify --&gt; Emit["module emitter"]
+    Emit --&gt; Final["module finalizer"]
+    Final --&gt; RMOD["RMOD module"]</code></pre>
+</section>
+<section id="XAYVV63Y6X" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-IR-001" data-kind="rule">
+<h3>CMP-IR-001 — One IR for every frontend</h3>
+<ol>
+<li id="CMP-IR-001(1)" data-kind="clause">
+<p>A frontend hands the backend one executable program per module.
+The backend verifies it, emits it through one module emitter and finalizes it, with the same emitter and the same finalizer for every frontend.</p>
+</li>
+<li id="CMP-IR-001(2)" data-kind="clause">
+<p>The frontend declares object layouts, module references in order, checked narrowing and trap messages, provisions and whether the frontend completes the module after emission.
+Use those declarations.
+Derive provider images and digests from the references.
+Apply a default only where specified.
+The TypeScript frontend supplies the layouts and checks for its programming model.</p>
+</li>
+<li id="CMP-IR-001(3)" data-kind="clause">
+<p>The backend checks declared facts against the program.
+A disagreement, such as reference offsets inconsistent with the fields used, is a compiler defect (CMP-IR-002).
+The backend may neither strengthen nor weaken a declaration.</p>
+</li>
+<li id="CMP-IR-001(4)" data-kind="clause">
+<p>Each construct is selected by IR content.
+A frontend keeps the language behavior, calling conventions, module contracts and runtime checks specified for its profile.
+A given input builds deterministically under its stated toolchain and options.</p>
+</li>
+<li id="CMP-IR-001(5)" data-kind="clause">
+<p>Every construct the backend accepts has its meaning in this chapter, stated without reference to a frontend.
+The IR verifier refuses a construct that this chapter does not specify, and the backend has no default lowering for one.</p>
+</li>
+</ol>
+<p><strong>Why.</strong>
+Some facts disappear during lowering: no instruction tells the backend about an unused reference or an elided shared cell.
+Others depend on language policy, such as the layout a foreign module expects or the finalization order that reproduces an already published image.
+A backend that inferred the apparent minimum could therefore emit valid-looking bytecode with different dependencies, store behavior or field offsets.
+The frontend owns those decisions.
+The backend checks that their consequences are sufficient and consistent, then performs the derivations and finalization this chapter specifies.</p>
+</section>
+</section>
+<section id="4JDK4PPEEC" data-kind="section">
+<h2>The IR verifier</h2>
+<section id="CMP-IR-002" data-kind="rule">
+<h3>CMP-IR-002 — The IR verifier is the gate before emission</h3>
+<ol>
+<li id="CMP-IR-002(1)" data-kind="clause">
+<p>The backend verifies every executable program with the IR verifier before it lowers any part of it, whichever frontend built the program, and no configuration disables the verifier.
+It checks the program as the frontend built it, before the backend's own lowerings (async lowering).</p>
+</li>
+<li id="CMP-IR-002(2)" data-kind="clause">
+<p>Verification is total and changes nothing.
+Report each violation with the broken rule and clause and, where applicable, the function.
+Stop reporting at the caller's error budget, which defaults to 100.
+The program is valid exactly when there are no violations.</p>
+</li>
+<li id="CMP-IR-002(3)" data-kind="clause">
+<p>On rejection, <code>IrVerifier.Require</code> throws <code>CompilerInvariantException</code> listing the reported violations.
+The backend emits nothing.
+The TypeScript compiler reports the exception at the compiler boundary as an internal compiler error, without a source refusal kind.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-003" data-kind="rule">
+<h3>CMP-IR-003 — Only specified constructs</h3>
+<ol>
+<li id="CMP-IR-003(1)" data-kind="clause">
+<p>Every statement, expression and callee of a program is a node kind the IR verifier knows.
+A kind it does not know, whether a frontend defines it or a later construct adds it before the verifier learns it, is refused (<code>CMP-IR-001(5)</code>).</p>
+</li>
+<li id="CMP-IR-003(2)" data-kind="clause">
+<p>Every type is of a defined type kind.</p>
+</li>
+<li id="CMP-IR-003(3)" data-kind="clause">
+<p>Every unary, binary and logical operator is a defined operator.
+So is every other kind that a node or a declaration carries: a <code>TypeOf</code> test's kind, a function's kind and a local's declaration kind.
+The backend has no default lowering for an undefined one.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-004" data-kind="rule">
+<h3>CMP-IR-004 — What a program names exists</h3>
+<ol>
+<li id="CMP-IR-004(1)" data-kind="clause">
+<p>Every index names what exists.
+This covers a class's base, a dispatch slot, a closure environment's body, a function's owning class, and every function, template, class and function type a node names.
+A dispatch slot names a function of the program, or a template for a generic class, or holds <code>InheritedSlot</code>: a slot inherited unchanged, or in a root class a slot with no implementation.
+A constructor, method and static function have an owning class, unless the function is a local adapter for a linked module's member (<code>IrFunction.ImportedMember</code>).
+A base chain ends.</p>
+</li>
+<li id="CMP-IR-004(2)" data-kind="clause">
+<p>A function's locals are its slots in order: the local at slot <code>i</code> has index <code>i</code>. Its arguments, the receiver and then the declared parameters, are its first locals, and only an argument is declared a parameter (<code>IrLocal.Kind</code>).
+A local a node names is the function's own local at that slot, of the same type.</p>
+</li>
+<li id="CMP-IR-004(3)" data-kind="clause">
+<p>Every type names what exists: a class, function type, constructed type, shape or foreign type by an index in range, and a type parameter within the scope of the code that names it.
+That scope is the owning class's parameters and the function's own; a closure body made in generic code also sees its environment class's. A constructed type applies as many arguments as its class has type parameters.
+Only a reference-shaped type or a type parameter is nullable.</p>
+</li>
+<li id="CMP-IR-004(4)" data-kind="clause">
+<p>A span names one of the program's source names (<code>CMP-IR-014</code>).</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-005" data-kind="rule">
+<h3>CMP-IR-005 — Node typing</h3>
+<ol>
+<li id="CMP-IR-005(1)" data-kind="clause">
+<p>Each node's operands have the kinds the node takes:</p>
+<ul>
+<li>the conditions of <code>If</code>, <code>Loop</code> and <code>Conditional</code>, and the operands of <code>Logical</code> and <code>Not</code>, are Boolean;</li>
+<li>arithmetic, bitwise and ordering operands are Numbers; arithmetic and bitwise operators give a Number, and ordering and equality operators a Boolean;</li>
+<li>a string operation's text is a String, and its positions are Numbers or i32s; a UTF-8 decoding takes a byte array;</li>
+<li>an array operation's array is an array, and its indices, lengths and counts are Numbers; the values an append adds are an array of the target's array type;</li>
+<li>an i32 widening takes an i32;</li>
+<li>a constructor is never async, and an async function returns a task.</li>
+</ul>
+</li>
+<li id="CMP-IR-005(2)" data-kind="clause">
+<p>Where a value flows into a place, the two have one representation: the VM value kind of their slots.
+The places are a local (<code>Assign</code>, <code>Let</code>); a field that is read, written or stored by a construction without a constructor, of a class with no generic ancestor (a field of a constructed type, or one inherited through a generic base, is typed by each instantiation and is checked only for its ordinal); an argument and the result of a direct call of one of the program's functions; an array element; a conditional's arm; and a function's result (<code>Return</code>).
+Other call forms follow their declared signatures.
+The kinds are F64 for a Number, Bool for a Boolean, I32 for an i32, a handle for a function value or a type parameter's value, and a reference for a string, bigint, class, array, task, the object carrier, a constructed, shape or foreign type.
+Which class, nullable form or instantiation may stand for which is the frontend's typing, which the backend trusts.
+A change of representation is an explicit node (<code>Inject</code>, <code>Reinterpret</code>, a checked conversion).
+A <code>Return</code> gives a value exactly when the function's result is not Void; an async function's result is its task's result.</p>
+</li>
+<li id="CMP-IR-005(3)" data-kind="clause">
+<p>A node agrees with what it names.
+A call of one of the program's functions, virtual methods or templates, and a call of a function value, passes as many arguments as its callee takes; a linked module's callee is checked against its contract by the emitter and the module verifier.
+A construction runs a constructor of the class it allocates, or stores at most as many values as the class has fields.
+A closure stores one capture per field of an environment class that names a closure body.
+A field access names a field of its target's class.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-006" data-kind="rule">
+<h3>CMP-IR-006 — Definite assignment</h3>
+<ol>
+<li id="CMP-IR-006(1)" data-kind="clause">
+<p>A program declares whether its locals are definitely assigned (<code>ExecutableProgram.DefinitelyAssignsLocals</code>, true unless the frontend declares otherwise).
+When they are, every read of a local is reached only by paths that assign it:</p>
+<ul>
+<li>the arguments are assigned on entry, and <code>Assign</code>, <code>Let</code> and a catch's bindings assign;</li>
+<li>paths join by intersection at the arms of an <code>If</code> and a <code>Conditional</code>, around a <code>Logical</code>'s right operand, at a <code>Loop</code>'s exits (its condition, unless it is the constant true, and each <code>Break</code> of it), and at the end of a <code>Labelled</code> or <code>Breakable</code> statement (falling through, and each jump to it);</li>
+<li>a loop body is entered from its condition only, so its first iteration decides;</li>
+<li>an error may be raised anywhere in a try body, so a catch and a finally start from the state before the try;</li>
+<li>code no path reaches is not checked.</li>
+</ul>
+</li>
+<li id="CMP-IR-006(2)" data-kind="clause">
+<p>A frame starts zeroed (<code>VM-EXEC-004(2)</code>).
+In a program that does not declare definite assignment, a local read before any assignment therefore reads its slot's zero value: 0, false or undefined (handle 0).
+The TypeScript frontend declares that its programs do not, because some of its lowerings and its runtime library's helpers guard a local's write and its reads by one condition, which no path-insensitive analysis can follow.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-007" data-kind="rule">
+<h3>CMP-IR-007 — Jump targets</h3>
+<ol>
+<li id="CMP-IR-007(1)" data-kind="clause">
+<p>A <code>Break</code> leaves the innermost <code>Loop</code> or <code>Breakable</code> statement that encloses it, passing <code>Labelled</code> statements by.
+A <code>Continue</code> continues the innermost <code>Loop</code>, passing <code>Breakable</code> and <code>Labelled</code> statements by.
+A jump with no such target is refused.</p>
+</li>
+<li id="CMP-IR-007(2)" data-kind="clause">
+<p>A <code>BreakTo</code> or <code>ContinueTo</code> names an enclosing <code>Labelled</code> statement.
+A <code>ContinueTo</code> needs a <code>Loop</code> inside that statement that encloses the jump, and continues the outermost such loop.</p>
+</li>
+<li id="CMP-IR-007(3)" data-kind="clause">
+<p>A <code>Labelled</code> statement's label is not the label of a <code>Labelled</code> statement that encloses it.</p>
+</li>
+<li id="CMP-IR-007(4)" data-kind="clause">
+<p>No <code>Break</code>, <code>Continue</code>, <code>BreakTo</code>, <code>ContinueTo</code> or <code>Return</code> leaves a finally body: it would override the completion that ran the finally.</p>
+</li>
+<li id="CMP-IR-007(5)" data-kind="clause">
+<p>A <code>Sequence</code>'s effects are only <code>Evaluate</code>, <code>Assign</code>, <code>SetField</code>, <code>ArraySet</code>, <code>ShapeSet</code> and <code>SetForeignField</code> statements, which complete or throw but never jump, and <code>If</code>, <code>Loop</code> and <code>Try</code> statements whose every <code>Break</code>, <code>Continue</code>, <code>BreakTo</code>, <code>ContinueTo</code> and <code>Return</code> stays inside the effect: no jump leaves a sequence's effects.
+Spread arguments use such a sequence to copy the elements.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-008" data-kind="rule">
+<h3>CMP-IR-008 — Exception scopes</h3>
+<ol>
+<li id="CMP-IR-008(1)" data-kind="clause">
+<p>A try has a catch, a finally, or both.</p>
+</li>
+<li id="CMP-IR-008(2)" data-kind="clause">
+<p>A catch's message binding is a String local.
+A catch binds a payload only when the program's error code has a payload class, and binds it as that class or as the object carrier, never as a nullable type.</p>
+</li>
+<li id="CMP-IR-008(3)" data-kind="clause">
+<p>A throw's message is a String.
+A throw carries a payload exactly when the error code has a payload class: a non-null instance of that class or of a class derived from it, or the object carrier (<code>VM-TRAP-015</code>).</p>
+</li>
+<li id="CMP-IR-008(4)" data-kind="clause">
+<p>A <code>Rethrow</code> names the binding of a catch whose body encloses it, lexically, including a try or finally nested in that body.
+It is not valid in the body or the finally of the try that owns the catch.</p>
+</li>
+<li id="CMP-IR-008(5)" data-kind="clause">
+<p>A trap raises a catalog code other than <code>None</code>, <code>AssertFail</code> (<code>@assert</code>) and <code>ProgramCode</code>.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-009" data-kind="rule">
+<h3>CMP-IR-009 — Whole-program verification obligations</h3>
+<ol>
+<li id="CMP-IR-009(1)" data-kind="clause">The verifier checks the program's referenced entities, operand and result representations, places, calls, control flow, exception scopes and definite-assignment policy.</li>
+<li id="CMP-IR-009(2)" data-kind="clause">The verifier checks layout reference offsets, element tracing, pass styles and the frontend's declared initialization policy under <code>CMP-IR-006</code>.
+The emitter additionally verifies the assembled module before publication.</li>
+</ol>
+</section>
+</section>
+<section id="9FZ25EN0F1" data-kind="section">
+<h2>Module finalization</h2>
+<section id="CMP-IR-010" data-kind="rule">
+<h3>CMP-IR-010 — One finalizer and its order</h3>
+<ol>
+<li id="CMP-IR-010(1)" data-kind="clause">
+<p>The backend finishes every module it emits with one finalizer (<code>ModuleFinalizer</code> in the assembler).
+It performs these steps in order.</p>
+<ol>
+<li>Stamp the contract fingerprints of the exported types when the module has a contract.</li>
+<li>If the frontend supplies provision declarations, derive the conformance witnesses and write the provision rows, each with its witness.</li>
+<li>Close type imports.</li>
+<li>Pin dependency digests (RMOD-DEPENDENCY-001).</li>
+<li>Verify the image, subject to clause 4.</li>
+</ol>
+</li>
+<li id="CMP-IR-010(2)" data-kind="clause">
+<p>The frontend declares the inputs to each step.
+The finalizer derives conformance witnesses only when the frontend supplies provision declarations.
+It never infers a provision.</p>
+</li>
+<li id="CMP-IR-010(3)" data-kind="clause">
+<p>Every foreign nominal type the image names in any signature, layout, slot or body is imported and pinned to the contract fingerprint its defining module exports.
+The defining modules are the program's references.
+A type that none of them exports is refused.</p>
+</li>
+<li id="CMP-IR-010(4)" data-kind="clause">
+<p>The finalizer verifies the image with the module verifier.
+An image that fails is a compiler defect (CMP-EMIT-008).
+A frontend that completes the image after the backend declares this with <code>ExecutableProgram.CompletedAfterEmission</code> and verifies the completed image itself before publishing it.
+The TypeScript frontend does so when it attaches composition eligibility.</p>
+</li>
+<li id="CMP-IR-010(5)" data-kind="clause">
+<p>For provision declarations supplied to the finalizer, the finalizer derives the module's conformance witnesses (RMOD-CONFORMANCE-001) from its exported types, layouts, dispatch tables and constructors before resolving the declarations.
+A checked declaration without a matching witness is a compiler defect.
+Otherwise the frontend derives any conformance witnesses after finalization and verifies the image that carries them.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="39YFHRHKJA" data-kind="section">
+<h2>Declared facts</h2>
+<section id="CMP-IR-020" data-kind="rule">
+<h3>CMP-IR-020 — The module reference list</h3>
+<ol>
+<li id="CMP-IR-020(1)" data-kind="clause">
+<p>A program's references (<code>ExecutableProgram.References</code>) are the frontend's declaration of the module's reference list.
+The module lists every reference of the program from ordinal 0, in the program's order, whether or not the module imports anything from it.
+The backend neither drops an unused reference nor reorders the list.</p>
+</li>
+<li id="CMP-IR-020(2)" data-kind="clause">The TypeScript frontend declares the references its code names (<code>CMP-SOURCE-005(5)</code>).</li>
+</ol>
+</section>
+<section id="CMP-IR-011" data-kind="rule">
+<h3>CMP-IR-011 — The relocating-stores declaration</h3>
+<ol>
+<li id="CMP-IR-011(1)" data-kind="clause">
+<p>All fibers of an isolate use one heap.
+A reference stored into an object, array or box must be live in that heap or an allowed absence.
+Storing it preserves identity.
+Reachability keeps it alive across suspension and the end of the writing task.</p>
+</li>
+<li id="CMP-IR-011(2)" data-kind="clause">
+<p>The TypeScript frontend marks a capture cell with <code>IrClass.IsCell</code>.
+The backend preserves that property on layouts and templates (CMP-SHARE-006).
+An isolate transfer must reject a cell.
+Neither a cell nor an async function requires a store declaration.
+RMOD version 10 writers emit header flags 0x0003 and readers reject any other flags.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="1GM6WJBN1Z" data-kind="section">
+<h2>Spans and debug names</h2>
+<section id="CMP-IR-014" data-kind="rule">
+<h3>CMP-IR-014 — Source spans</h3>
+<ol>
+<li id="CMP-IR-014(1)" data-kind="clause">
+<p>A statement and an expression may carry a span: a range of one stored source, in UTF-8 bytes, that names the source by its index in the program's source catalog (<code>ExecutableProgram.SourceNames</code>).
+The catalog's entries are stored source names (<code>CMP-EMIT-013(2)</code>).</p>
+</li>
+<li id="CMP-IR-014(2)" data-kind="clause">
+<p>Each instruction the backend emits maps to the span of the innermost node that carries a span and emitted it.
+A node's span covers the instructions it emits itself and those of the nodes inside it that carry none.
+A function body's debug spans (<code>DebugSpans</code>) are these mappings in code order, with adjacent runs of one span joined.
+Code that no node with a span emitted, such as a default return, has none.
+There is one span per IR statement and terminator, so a trap's location is the operation that raised it (<code>VM-DIAG-007</code>).</p>
+</li>
+<li id="CMP-IR-014(3)" data-kind="clause">
+<p>A program whose nodes carry no source spans has no instruction-span records or source-name strings for those nodes.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-015" data-kind="rule">
+<h3>CMP-IR-015 — Debug names</h3>
+<ol>
+<li id="CMP-IR-015(1)" data-kind="clause">
+<p>When a frontend asks for them (<code>ModuleEmitter.Compile</code>; <code>ModuleEmitter.Emit</code> produces none), the backend produces with the module the names of its <code>.rdbg</code> sidecar, in the format of <code>CMP-DRIVER-005</code> (<code>rdbg 3</code>), which it does not change:</p>
+<ul>
+<li>every emitted function, by its emitted function index (a template has a <code>generic</code> record when the frontend states its variables), with its named locals in slot order, each as <code>arg</code>, <code>let</code> or <code>mut</code> by its declaration kind (<code>IrLocal.Kind</code>, which is <code>let</code> unless the frontend declares the local a parameter or mutable); a local with no name has no record;</li>
+<li>every class the module lays out from its source, with its named fields by ordinal in layout order.
+A linked module's class, a closure environment, a capture cell, a class the backend synthesizes and a class with no named field have no record.</li>
+</ul>
+</li>
+<li id="CMP-IR-015(2)" data-kind="clause">
+<p>A function is named by its identity's path: its namespace, then the owning class for a member, then its own name, joined by <code>.</code>. A class is named as the VM's loader names the type: its module, its namespace and its name joined by <code>.</code>, with a backtick and the arity for a generic class.</p>
+</li>
+<li id="CMP-IR-015(3)" data-kind="clause">
+<p>A frontend may state each function's variables (<code>IrFunction.Variables</code>, <code>ExecutableProgram.StatesVariables</code>): name, kind, place, source scope, and whether it holds a value on entry.
+The backend then names those instead of the locals.
+A variable is in range at an instruction when every path to it has stored the variable, the instruction's source lies in the variable's scope, and no variable of the same name in an inner scope hides it.
+The frontend may also state each file's module variables (<code>ExecutableProgram.ModuleVariables</code>).
+<code>ModuleEmitter.Emit</code> ignores both.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="ZD9GV8CH8T" data-kind="section">
+<h2>Instantiation roots</h2>
+<section id="CMP-IR-012" data-kind="rule">
+<h3>CMP-IR-012 — Instantiation roots in insertion order</h3>
+<ol>
+<li id="CMP-IR-012(1)" data-kind="clause">A module lists its instantiation roots, every closed constructed type it names and every closed instantiation it requests, in the order its emission first names them.
+That order is a function of the program alone, and no hash order decides it (<code>CMP-EMIT-013(1)</code>).</li>
+</ol>
+</section>
+</section>
+<section id="J7VFZ7JR4Z" data-kind="section">
+<h2>Scalars and numeric operations</h2>
+<section id="CMP-IR-018" data-kind="rule">
+<h3>CMP-IR-018 — The scalar kinds and their operations</h3>
+<ol>
+<li id="CMP-IR-018(1)" data-kind="clause">
+<p><strong>Kinds.</strong>
+<code>I32</code>, <code>U8</code> and <code>I64</code> are the VM's i32, u8 and i64 (<code>VM-VALUES</code>), beside <code>Number</code> (the VM's f64) and <code>Boolean</code>.
+A slot of each holds that VM value kind, and its contract reference is the built-in type of the same name (<code>Int32</code>, <code>UInt8</code>, <code>Int64</code>).
+Each kind may be the type of a local, a parameter, a result, a field and an array element.
+A field of <code>I64</code>, like one of <code>Number</code>, takes two 4-byte slots of its object.
+A <code>ScalarConstant</code> is a constant of an i32 or of a u8 (0 to 255).
+The existing <code>ExitCode</code> kind, TypeScript's spelling of the VM's i32, has the same slot and reference as <code>I32</code>.</p>
+</li>
+<li id="CMP-IR-018(2)" data-kind="clause">
+<p><strong>Operations.</strong>
+A <code>ScalarBinary</code> takes two i32 operands or two u8 operands and lowers to one VM opcode:</p>
+<ul>
+<li>addition wraps to 32 bits;</li>
+<li>shift left and shift right (arithmetic) mask their count to 31;</li>
+<li>bitwise and, or and xor also take two Booleans;</li>
+<li>equal, not equal and less give a Boolean, and every other operator gives the operands' kind;</li>
+<li>a <code>u8</code> operation runs on the zero-extended value, and addition and shift left keep only its low byte (<code>VM-LAYOUT-003(3)</code>).</li>
+</ul>
+<p>An <code>I64</code> has no operation: an intrinsic gives one, and it is converted (clause 3).
+The IR verifier refuses operands of two kinds, an operator a kind does not have, and a result type other than the one above.</p>
+</li>
+<li id="CMP-IR-018(3)" data-kind="clause">
+<p><strong>Conversions.</strong>
+A <code>Convert</code> changes an <code>I32</code> or a <code>U8</code> into the other or into a <code>Number</code>, an <code>I64</code> into a <code>Number</code>, and a <code>Number</code> into an <code>I32</code>, by the VM's conversion opcode for the pair, or by none where the bits already hold the value (<code>u8</code> to <code>i32</code>).
+An i32 or a u8 becomes the Number of the same value and an i64 the nearest one; a Number truncates and saturates as <code>F64_TO_I32</code> does, and an i32 converted to <code>u8</code> keeps its low byte.
+The <code>Number</code> bitwise operators apply ToInt32 with <code>F64_TO_I32_WRAP</code>.
+Unsigned right shift uses <code>I32_SHR_U</code> and converts its unsigned result with <code>U32_TO_F64</code>.
+Other bitwise results convert back to <code>Number</code> as signed i32 values.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-019" data-kind="rule">
+<h3>CMP-IR-019 — An array allocation states whether its elements are traced</h3>
+<ol>
+<li id="CMP-IR-019(1)" data-kind="clause">
+<p>An <code>AllocateArray</code> allocates an array of an <code>I32</code> length whose every element is its kind's zero value, with <code>@array_new</code>: the element type's witness, of RMOD's outer-witness purpose, as the intrinsic table declares <code>type_witness(0, T, outer)</code>, and the frontend's statement of whether its elements are references the collector traces (<code>ElementsAreReferences</code>), the table's <code>array_element_reference_flag(1, T)</code>.
+The length is evaluated first; the two compiler-supplied operands have no effect.</p>
+</li>
+<li id="CMP-IR-019(2)" data-kind="clause">
+<p>The IR verifier refuses an allocation whose statement differs from its element kind's traced-ness: the elements are traced exactly when the element kind is a reference or a type parameter's value, and never for a byte array (<code>VM-LAYOUT-003(4)</code>).
+A wrong flag would let the collector miss references or trace scalars.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="RSCYXVB930" data-kind="section">
+<h2>Error codes and handlers</h2>
+<section id="CMP-IR-026" data-kind="rule">
+<h3>CMP-IR-026 — The error code</h3>
+<ol>
+<li id="CMP-IR-026(1)" data-kind="clause">
+<p><strong>The code.</strong>
+<code>ExecutableProgram.ErrorCode</code> is the program's one error code: its namespace, its name, its payload class when it has one, and its provider when a linked module defines it.
+The IR verifier refuses a payload class that is not a closed class of the program, and a declared code that another module defines.</p>
+</li>
+<li id="CMP-IR-026(2)" data-kind="clause">
+<p><strong>Its uses.</strong>
+<code>Throw</code> and a catch of the program's own code (<code>IrCatch</code>, <code>CMP-IR-008</code>) name this code.</p>
+</li>
+<li id="CMP-IR-026(3)" data-kind="clause">
+<p><strong>ERROR_CODES.</strong>
+A code marked declared is entered in <code>ERROR_CODES</code> (<code>RMOD-ERRORS-001</code>) before any function is emitted.
+Any other is entered when the first throw or handler that names it is emitted: an exported definition with its payload type, or an import entry and its <code>ErrorCode</code> import.
+A code nothing declares or names is not entered.</p>
+</li>
+</ol>
+</section>
+<section id="CMP-IR-027" data-kind="rule">
+<h3>CMP-IR-027 — Catalog throws and the Finally handler</h3>
+<ol>
+<li id="CMP-IR-027(1)" data-kind="clause">
+<p><strong>Catalog throws.</strong>
+<code>ThrowCode(code)</code> throws a catalog code other than <code>None</code> and <code>ProgramCode</code> (<code>IrExceptionCode.Catalog</code>): a soft throw that a <code>Handler</code> finally runs for, unlike a <code>Trap</code>.
+It carries no payload.
+The message is the one <code>@trap_set_message</code> left pending (<code>VM-TRAP-012(2)</code>).</p>
+</li>
+<li id="CMP-IR-027(2)" data-kind="clause">
+<p>Reference: Removed on 2026-12-23.
+A try had catches keyed by code, for the Caldril language's front end.</p>
+</li>
+<li id="CMP-IR-027(3)" data-kind="clause">
+<p>Reference: Removed on 2026-12-23.
+A coded catch could throw the caught error again.</p>
+</li>
+<li id="CMP-IR-027(4)" data-kind="clause">
+<p><strong>The finally kind.</strong>
+A try's finally is entered, when an error leaves its body or a catch, as its <code>FinallyKind</code> says.
+<code>CatchOwnCode</code>, the default, is a catch of the program's own code that runs the finally and rethrows: it runs for no other code.
+<code>Handler</code> is the VM's <code>Finally</code> handler, ended by <code>END_FINALLY</code>: it runs for every code that is thrown, catalog and program codes alike, and for isolate cancellation (<code>VM-TRAP-005(2)</code>, <code>VM-TRAP-010</code>), and never for a hard trap.
+A <code>Handler</code> finally run on a normal exit or by a jump that leaves it is bracketed by <code>ENTER_FINALLY</code> and <code>END_FINALLY</code>, as a finally the VM entered, unless it is emitted inside another finally body; it is emitted once per exit, as every finally is (<code>CMP-IR-009</code>).
+The <code>Finally</code> handler's entry is an instruction of its own, a branch to the finally body: the VM takes the handler's pc as the boundary of the finally it enters and abandons that finally when a later catch or finally matches in a region that contains the boundary (<code>VM-TRAP-006(2)</code>), so a try at the very start of the body must not contain it.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="CXWH79BQ5T" data-kind="section">
+<h2>Records</h2>
+<section id="CMP-IR-028" data-kind="rule">
+<h3>CMP-IR-028 — Records and one-step construction</h3>
+<ol>
+<li id="CMP-IR-028(1)" data-kind="clause">
+<p><strong>Records.</strong>
+A class may be a record (<code>IrClass.IsRecord</code>): its layout carries the VM's record flag (<code>IsRecord</code> of its <code>HeapObject</code> layout), and it is otherwise a class like any other, laid out with a 4-byte header and its fields in order, its base's first.</p>
+</li>
+<li id="CMP-IR-028(2)" data-kind="clause">
+<p><strong>A record's fields are written once.</strong>
+The IR verifier refuses <code>SetField</code> and <code>SetForeignField</code> on a record instance.
+A record receives its field values during construction (clauses 3 and 5).</p>
+</li>
+<li id="CMP-IR-028(3)" data-kind="clause">
+<p><strong>One-step construction.</strong>
+<code>InitializeObject(class, values)</code> evaluates each value, in list order, then allocates an instance of the class (<code>NEW_OBJ</code> of its exact type) and stores each value into the field its entry names; a field no entry names stays zero, its type's absent or zero value.
+Its value is the instance.
+So the instance is never seen with some of its fields written, and every allocation a value makes comes before it.
+The IR verifier refuses one whose class is not a closed class the program lays out (a generic class, a linked module's class, a capture cell or a closure environment), that names a field twice or a field its class does not have, or whose value does not fit its field (<code>CMP-IR-005(2)</code>).</p>
+</li>
+<li id="CMP-IR-028(4)" data-kind="clause">
+<p><strong>What a frontend supplies about a class.</strong>
+A frontend may supply each field's type as the layout writes it (<code>IrClass.FieldTypes</code>, one per field, its own projection of the field's type); without them the backend writes each field's IR type.
+It may give a class a structural type identity (<code>IrClass.StructuralIdentity</code>, a tuple identity) in place of a nominal one: such a class has no constructor, methods or base, and its layout and dispatch table are written under that identity.
+It may name, in the <code>.rdbg</code> sidecar (<code>CMP-IR-015</code>), a class by its display name (<code>IrClass.DisplayName</code>) and a function by its debug name (<code>IrFunction.DebugName</code>) in place of the names of <code>CMP-IR-015(2)</code>, when its own debug names differ from them.</p>
+</li>
+<li id="CMP-IR-028(5)" data-kind="clause">
+<p><strong>A linked module's instance.</strong>
+<code>NewForeign</code> allocates an instance of a linked class and, when supplied, calls its exported constructor.
+<code>InitializeForeign</code> constructs a linked class or record in one step.
+It evaluates its field values in list order, allocates the instance, and writes each supplied value at its physical slot.
+Omitted fields retain their zero value.
+The verifier checks the slots and widths against the provider's pinned layout or template recipe, refuses duplicate slots, and checks each value's storage.
+A direct type-parameter field occupies two slots and receives its generic ABI value.
+A read or write of a foreign field names its physical slot, width and value type.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="63ENM2N3Z4" data-kind="section">
+<h2>Unions, boxes and witnesses</h2>
+<section id="CMP-IR-030" data-kind="rule">
+<h3>CMP-IR-030 — Erased references and type witnesses</h3>
+<ol>
+<li id="CMP-IR-030(1)" data-kind="clause">
+<p><strong>The erased reference.</strong>
+<code>IrType.Handle</code> is the VM's erased reference supertype (<code>VM-VAL-005</code>): a value of any reference, a scalar's box (<code>VM-VAL-008</code>) included, held in a <code>Handle</code> slot and written <code>handle</code>.
+It may be nullable; its absent values are the handles 0 (undefined) and 4 (null) (<code>VM-VAL-003(1)</code>).
+<code>Null</code> states which it is, <code>IsNull</code> tests for either, <code>IsAbsence</code> for one, and <code>AbsentAs</code> gives an absent value another type and keeps which it is.
+A frontend whose nullable scalars are boxes holds them in <code>IrType.Handle.OrNull()</code>.
+Any reference widens into it (<code>Inject</code>, a move), and it narrows to any other reference but <code>Object</code> by that reference's witness (<code>Narrow</code>, the VM's <code>@cast</code>).</p>
+</li>
+<li id="CMP-IR-030(2)" data-kind="clause">
+<p><strong>Type ids and witnesses.</strong>
+<code>IrType.TypeId</code> is a runtime type id, held in a <code>TypeWitness</code> slot and written <code>typeid</code>.
+<code>TypeWitness(type, purpose)</code> gives the runtime type id of <code>type</code> for <code>purpose</code> (an exact type, or an array allocation's outer witness): <code>CONST_TID</code>, which the loader resolves to the id of the type the patch names.
+A witnessed intrinsic (a box, a typed result, <code>@equals_builtin</code> and the like) takes its witness as an ordinary operand at the machine position its catalog gives, since an intrinsic call stages every operand into the call window untyped (<code>VM-EXEC-005</code>); its result is of the IR type the frontend states, which the value is moved into.
+A cast and a type test are the instructions <code>CAST</code>, <code>CAST_NONNULL</code> and <code>TYPE_TEST</code>, which name their type themselves, so their first operand is a <code>TypeWitness</code> of an exact type, never a computed type id.
+The IR verifier refuses any other operand there, and a witness whose purpose the loader does not know.</p>
+</li>
+<li id="CMP-IR-030(3)" data-kind="clause">
+<p>Reference: Removed on 2026-12-23.
+An operation compared two references, or two type ids, by their bits.</p>
+</li>
+<li id="CMP-IR-030(4)" data-kind="clause">
+<p>Reference: Removed on 2026-12-23.
+A front end could name the interface that an <code>Object</code> slot is written as.</p>
+</li>
+<li id="CMP-IR-030(5)" data-kind="clause">
+<p><strong>A frontend's narrowing message.</strong>
+A <code>Narrow</code> to a type that is not nullable traps <code>NullDeref</code> when its value is absent.
+Its message is the frontend's when it states one (<code>Narrow.NullMessage</code>), else the backend's, which names the target in TypeScript's terms.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="WS8MVG555K" data-kind="section">
+<h2>Cells</h2>
+<p>A closure environment is a class whose <code>ClosureBody</code> is the closure's body, made by <code>Closure</code> and called by <code>CallValue</code>, and a capture cell is a class marked <code>IsCell</code> (<code>CMP-IR-011(2)</code>).</p>
+</section>
+<section id="M7371S13P5" data-kind="section">
+<h2>Nominal interfaces</h2>
+<p>A nominal interface is a type that classes implement by name; TypeScript's interfaces are shapes (structural views, <code>ExecutableProgram.Shapes</code>).
+Its values are interface boxes, the VM's <code>IfaceBox</code> (<code>VM-LAYOUT-008(1)</code>): a box addresses an object of a class that implements the interface.
+The program declares its interfaces, the implementations of local and linked interfaces, boxes and calls (<code>Ir/Interfaces.cs</code>).</p>
+<section id="CMP-IR-032" data-kind="rule">
+<h3>CMP-IR-032 — Nominal interfaces</h3>
+<ol>
+<li id="CMP-IR-032(1)" data-kind="clause">
+<p><strong>Declarations.</strong>
+<code>ExecutableProgram.Interfaces</code> lists the program's nominal interfaces; <code>IrType.InterfaceOf(index)</code> names one.
+Each is a nominal type of the module, named by its namespace and name with no type parameter, and has its slots in order, each a member name and a signature without the receiver: parameters and a result, which may be <code>Void</code>.
+The slots of one interface have distinct names.
+A value of an interface is a reference: a slot holding one is typed by the interface's nominal identity, and null is among its values when it is nullable.
+The module writes no layout for an interface.
+A linked module's interface is a foreign type (<code>IrType.ForeignOf</code>) whose contract states its slots; a native interface's values are host objects, never boxes, and are not nominal interfaces of this rule.</p>
+</li>
+<li id="CMP-IR-032(2)" data-kind="clause">
+<p><strong>Implementations.</strong>
+<code>IrClass.Implementations</code> lists the nominal interfaces a class implements, each at most once, the program's own or a linked module's, with one function per slot in slot order.
+Each function is a method of the class or of a base, with no type parameter; for the program's interface, its parameters and its result are the slot's. A class implements every interface its base implements, since the VM reads only the exact class's itables (<code>VM-LAYOUT-008(2)</code>).
+A capture cell and a closure environment implement none.
+For a generic class the slots name method templates and are written as binding recipes.
+The backend writes each implementation as an itable of the class's dispatch table, each slot bound to its function with that function's signature; a linked module's interface is checked against the slots and signatures of its contract.</p>
+</li>
+<li id="CMP-IR-032(3)" data-kind="clause">
+<p><strong>Boxes.</strong>
+<code>MakeInterface(value, interface)</code> is the reference as a value of a nominal interface, the program's or a linked module's: <code>MAKE_IFACE</code> with the interface's exact type witness.
+It gives a box of the object, or the value itself when it is already a box of that interface; null stays null.
+The VM traps <code>TypeMismatch</code> when the object's class does not implement the interface.
+Its value is any reference, a <code>handle</code> included; a nullable value gives a nullable box.
+A class of the program that does not implement the interface is refused here, before it runs.</p>
+</li>
+<li id="CMP-IR-032(4)" data-kind="clause">
+<p><strong>Calls.</strong>
+<code>IrCallee.LocalInterface(interface, slot)</code> calls a slot of the program's interface: <code>CALL_IFACE_WINDOW</code> on the box (flags 0).
+Its first argument is a non-null box of that interface; the other arguments are passed as the slot passes them, and its result is the slot's. The call carries evidence of the interface, the slot and the slot's signature.
+A linked module's interface is called through <code>IrCallee.ForeignInterface</code> (<code>Ir/Foreign.cs</code>), whose receiver may be a box.</p>
+</li>
+<li id="CMP-IR-032(5)" data-kind="clause">
+<p>A program that declares no nominal interface has no interface rows.
+A TypeScript program declares one for each interface of its own that a provision token names (CMP-TOKEN-002(1)).</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="CK0Q4P3QZW" data-kind="section">
+<h2>Generic templates</h2>
+<section id="CMP-IR-033" data-kind="rule">
+<h3>CMP-IR-033 — Generic ABI cells and template arguments</h3>
+<ol>
+<li id="CMP-IR-033(1)" data-kind="clause">
+<p>A generic call holds each type-parameter value in one Handle slot with the GenericAbi role (<code>VM-GEN-008(1)</code>).
+A concrete value enters or leaves such a slot only by an explicit node (<code>CMP-IR-005(2)</code>).</p>
+</li>
+<li id="CMP-IR-033(2)" data-kind="clause">
+<p>The type argument identifies the concrete type independently of the cell used to pass it.
+The backend interns closed requests supplied by the frontend and those reached from emitted code.
+A template's type-parameter field occupies two slots and uses the wide field operations.
+A concrete field uses its declared width.</p>
+</li>
+<li id="CMP-IR-033(3)" data-kind="clause">
+<p>An interface template carries its type parameters, base interfaces and ordered members with their identities, parameters, signatures and slots.
+Its application names that exact constructed type at a box, a dispatch site and in an implementing class's itable.
+A generic class binds its implementations to callable recipes at its class arguments.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="BM2M4EQ0EX" data-kind="section">
+<h2>Capabilities, isolates, natives and tokens</h2>
+<section id="CMP-IR-035" data-kind="rule">
+<h3>CMP-IR-035 — Capabilities, isolate entries, tokens and native witnesses</h3>
+<ol>
+<li id="CMP-IR-035(1)" data-kind="clause">A capability slot carries its exact capability application or the VM's built-in <code>Settlement</code> identity and is untraced.
+The application's definition is a type of the role <code>Capability</code> of any linked module (<code>VM-LOAD-009(6)</code>).
+Field layouts, array-element flags and closure captures preserve this distinction.
+A capability cannot be produced or consumed by a representation conversion and cannot be a template argument (<code>VM-CAP-002</code>).</li>
+<li id="CMP-IR-035(2)" data-kind="clause">An <code>IsolateSpawnGranted</code> operation takes the checked isolate entry, the byte array to transfer and the grant manifest.
+Emission uses the VM's <code>ISOLATE_SPAWN</code> instruction.
+The entry closure accepts a byte array and returns a byte array.</li>
+<li id="CMP-IR-035(3)" data-kind="clause">A provider-list expression names a provision token by its defining symbol, kind and interface.
+A local use resolves to its token definition.
+An imported use binds through the defining module's exported token contract.
+The declared kind and interface must agree with the use.</li>
+<li id="CMP-IR-035(4)" data-kind="clause">A declared native interface records its native bases by nominal identity.
+A native type witness records the checked class or record identity and its fields with their contract types in declaration order.
+A native call retains its required rights.</li>
+</ol>
+</section>
+<section id="CMP-IR-036" data-kind="rule">
+<h3>CMP-IR-036 — A field that may be unassigned is read through its flag</h3>
+<ol>
+<li id="CMP-IR-036(1)" data-kind="clause">A class or module field may name a <code>bool</code> field of the same class as its flag.
+A <code>GetField</code> of it is in the first arm of a <code>Conditional</code> that tests the flag of the same object, or carries the frontend's mark that a write comes before it on every path.</li>
+<li id="CMP-IR-036(2)" data-kind="clause">A <code>SetField</code> of such a field is followed, in the same block or sequence, by the write of <code>true</code> to its flag.</li>
+</ol>
+</section>
+</section>
+<section id="0WYQ8FTTNA" data-kind="section">
+<h2>Exports</h2>
+<p>A frontend declares its exports: their identities, signatures and kinds.
+The emitter interns their types and resolves their bodies, layouts and token indices against the emitted image.
+The finalizer verifies the published contract and fingerprints.</p>
+</section>
+<section id="5ZQ80XVWFV" data-kind="section">
+<h2>Failure behavior</h2>
+<table>
+<thead>
+<tr><th>Situation</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td>A program breaks a rule of the IR verifier</td><td>compiler defect; no module is published</td></tr>
+<tr><td>A declared fact that the program contradicts</td><td>compiler defect (<code>CMP-IR-001(3)</code>)</td></tr>
+<tr><td>A construct this chapter does not specify</td><td>refused by the IR verifier (<code>CMP-IR-001(5)</code>)</td></tr>
+</tbody>
+</table>
+</section>
+<section id="449R91KKVD" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="CMR8RPTNCA" data-kind="table-row"><td>CMP-IR-001(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="A5FHE20WH3" data-kind="table-row"><td>CMP-IR-001(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="M9YZH0P0S9" data-kind="table-row"><td>CMP-IR-001(3)</td><td><code>IrVerifierTests.ACaptureCellNeedsADeclaredRelocatingStore</code></td><td>structural</td></tr>
+<tr id="HTMB47VX23" data-kind="table-row"><td>CMP-IR-001(4)</td><td><code>DebugInformationTests.EachInstructionMapsToTheSpanOfTheInnermostNodeThatEmittedIt</code></td><td>structural</td></tr>
+<tr id="XSJGE0MA57" data-kind="table-row"><td>CMP-IR-001(5)</td><td><code>IrVerifierTests.AnUnknownNodeKindOrTypeKindIsRefused</code></td><td>structural</td></tr>
+<tr id="HWETBS04X6" data-kind="table-row"><td>CMP-IR-002(1)</td><td><code>IrVerifierTests.ARefusedProgramIsAnInternalCompilerErrorBeforeAnythingIsEmitted</code></td><td>structural</td></tr>
+<tr id="8XB16VEQ4A" data-kind="table-row"><td>CMP-IR-002(2)</td><td><code>IrVerifierTests.TheVerifierStopsAtItsErrorBudget</code></td><td>structural</td></tr>
+<tr id="NP4CCZ7VK8" data-kind="table-row"><td>CMP-IR-002(3)</td><td><code>IrVerifierTests.ARefusedProgramIsAnInternalCompilerErrorBeforeAnythingIsEmitted</code></td><td>structural</td></tr>
+<tr id="M8ZG5VC6HG" data-kind="table-row"><td>CMP-IR-003(1)</td><td><code>IrVerifierTests.AnUnknownNodeKindOrTypeKindIsRefused</code></td><td>structural</td></tr>
+<tr id="TEK8X9D9GP" data-kind="table-row"><td>CMP-IR-003(2)</td><td><code>IrVerifierTests.AnUnknownNodeKindOrTypeKindIsRefused</code></td><td>structural</td></tr>
+<tr id="Q4SJ3AT9SX" data-kind="table-row"><td>CMP-IR-003(3)</td><td><code>IrVerifierTests.AnUnknownOperatorIsRefused</code></td><td>structural</td></tr>
+<tr id="VAK2BYVKPW" data-kind="table-row"><td>CMP-IR-004(1)</td><td><code>IrVerifierTests.WhatANodeNamesMustExist</code></td><td>structural</td></tr>
+<tr id="86WPZ4459B" data-kind="table-row"><td>CMP-IR-004(2)</td><td><code>IrVerifierTests.WhatANodeNamesMustExist</code></td><td>structural</td></tr>
+<tr id="JJ5RR8CCAW" data-kind="table-row"><td>CMP-IR-004(3)</td><td><code>IrVerifierTests.WhatANodeNamesMustExist</code></td><td>structural</td></tr>
+<tr id="BFYBBED0J9" data-kind="table-row"><td>CMP-IR-004(4)</td><td><code>IrVerifierTests.WhatANodeNamesMustExist</code></td><td>structural</td></tr>
+<tr id="7YRCEJEK46" data-kind="table-row"><td>CMP-IR-005(1)</td><td><code>IrVerifierTests.OperandsValuesAndArgumentsHaveTheKindsTheirNodesTake</code></td><td>structural</td></tr>
+<tr id="XTRZ1V1G3X" data-kind="table-row"><td>CMP-IR-005(2)</td><td><code>ArrayTests.TheVerifierRefusesAnElementOfTheWrongType</code>, <code>IrVerifierTests.OperandsValuesAndArgumentsHaveTheKindsTheirNodesTake</code></td><td>structural</td></tr>
+<tr id="87N74G1399" data-kind="table-row"><td>CMP-IR-005(3)</td><td><code>IrVerifierTests.OperandsValuesAndArgumentsHaveTheKindsTheirNodesTake</code></td><td>structural</td></tr>
+<tr id="K6E6DMBE0Q" data-kind="table-row"><td>CMP-IR-006(1)</td><td><code>IrVerifierTests.ALocalIsReadOnlyWhereEveryPathHasAssignedIt</code></td><td>structural</td></tr>
+<tr id="3DD5VCMPPF" data-kind="table-row"><td>CMP-IR-006(2)</td><td><code>IrVerifierTests.ALocalIsReadOnlyWhereEveryPathHasAssignedIt</code></td><td>structural</td></tr>
+<tr id="Y04NB7T51N" data-kind="table-row"><td>CMP-IR-007</td><td><code>LoopEmissionTests.ContinueInTrueLoopRunsStepBeforeNextTurn</code>, <code>LoopEmissionTests.IntegerIndexRestoresNumberOnBreakAndPreservesBoundsChecks</code>, <code>LoopEmissionTests.SkippedLengthOperandAndZeroTripBodyDoNotTrap</code>, <code>RegisterAllocationTests.ATurnOfALoopTakesOneBranchAndLeavesAsBefore</code></td><td>unattributed</td></tr>
+<tr id="QFZ54XAHQW" data-kind="table-row"><td>CMP-IR-007(1)</td><td><code>ControlFlowTests.MisplacedJumpsAndEffectsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="AMQX7S96K5" data-kind="table-row"><td>CMP-IR-007(2)</td><td><code>ControlFlowTests.MisplacedJumpsAndEffectsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="XWX5R038MP" data-kind="table-row"><td>CMP-IR-007(3)</td><td><code>ControlFlowTests.MisplacedJumpsAndEffectsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="91FK9KWCJJ" data-kind="table-row"><td>CMP-IR-007(4)</td><td><code>ControlFlowTests.MisplacedJumpsAndEffectsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="75G4RWSG1V" data-kind="table-row"><td>CMP-IR-007(5)</td><td><code>ControlFlowTests.MisplacedJumpsAndEffectsAreRefusedByTheVerifier</code>, <code>ScalarTests.EachScalarKindHasItsOwnOperationsConversionsAndArrays</code>, <code>ScalarTests.MixedScalarKindsAndAJumpOutOfASequenceAreRefused</code></td><td>structural</td></tr>
+<tr id="QFKC9BBG3J" data-kind="table-row"><td>CMP-IR-008(1)</td><td><code>ExceptionTests.UnsupportedFormsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="GDXCPKNDJ9" data-kind="table-row"><td>CMP-IR-008(2)</td><td><code>ExceptionTests.UnsupportedFormsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="HAGERZ0DQS" data-kind="table-row"><td>CMP-IR-008(3)</td><td><code>ExceptionTests.UnsupportedFormsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="S1J2799Q9Y" data-kind="table-row"><td>CMP-IR-008(4)</td><td><code>ExceptionTests.UnsupportedFormsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="35EG082J0F" data-kind="table-row"><td>CMP-IR-008(5)</td><td><code>ExceptionTests.UnsupportedFormsAreRefusedByTheVerifier</code></td><td>structural</td></tr>
+<tr id="2JT3V6PYP8" data-kind="table-row"><td>CMP-IR-009(1)</td><td><code>IrVerifierTests.ALocalIsReadOnlyWhereEveryPathHasAssignedIt</code>, <code>IrVerifierTests.WhatANodeNamesMustExist</code></td><td>structural</td></tr>
+<tr id="9HR4TPQM3C" data-kind="table-row"><td>CMP-IR-009(2)</td><td><code>FinalizationTests.TheFinalizerVerifiesTheImageItFinishes</code>, <code>IrVerifierTests.ALocalIsReadOnlyWhereEveryPathHasAssignedIt</code></td><td>structural</td></tr>
+<tr id="TMC0V279P6" data-kind="table-row"><td>CMP-IR-010(1)</td><td><code>FinalizationTests.TheModuleRequiresRelocatingStoresExactlyWhenTheFrontendDeclaresIt</code></td><td>structural</td></tr>
+<tr id="D8ZB5ZMPD7" data-kind="table-row"><td>CMP-IR-010(2)</td><td><code>FinalizationTests.TheModuleRequiresRelocatingStoresExactlyWhenTheFrontendDeclaresIt</code></td><td>structural</td></tr>
+<tr id="T2NNM7P895" data-kind="table-row"><td>CMP-IR-010(3)</td><td><code>FinalizationTests.ATypeOfALinkedModuleIsImportedAndTheModulePinsItsOwner</code></td><td>structural</td></tr>
+<tr id="9PN1AJQFZE" data-kind="table-row"><td>CMP-IR-010(4)</td><td><code>FinalizationTests.TheFinalizerVerifiesTheImageItFinishes</code></td><td>structural</td></tr>
+<tr id="Z560QKYMJG" data-kind="table-row"><td>CMP-IR-010(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="JC283X7FVK" data-kind="table-row"><td>CMP-IR-020(1)</td><td><code>FinalizationTests.ATypeOfALinkedModuleIsImportedAndTheModulePinsItsOwner</code>, <code>ImportHashTests.MatchingDirectAndTransitiveImportsRun</code></td><td>structural</td></tr>
+<tr id="Z9V53ZFSDD" data-kind="table-row"><td>CMP-IR-020(2)</td><td><code>ImportHashTests.MatchingDirectAndTransitiveImportsRun</code></td><td>structural</td></tr>
+<tr id="GM1SHG9QPN" data-kind="table-row"><td>CMP-IR-011(1)</td><td><code>FinalizationTests.TheModuleRequiresRelocatingStoresExactlyWhenTheFrontendDeclaresIt</code></td><td>structural</td></tr>
+<tr id="C4JTZQ0CNA" data-kind="table-row"><td>CMP-IR-011(2)</td><td><code>IrVerifierTests.ACaptureCellNeedsOnlyItsLayoutMarker</code></td><td>structural</td></tr>
+<tr id="5MK821WB66" data-kind="table-row"><td>CMP-IR-014(1)</td><td><code>DebugInformationTests.EachInstructionMapsToTheSpanOfTheInnermostNodeThatEmittedIt</code></td><td>structural</td></tr>
+<tr id="HBA5WFWSNG" data-kind="table-row"><td>CMP-IR-014(2)</td><td><code>DebugInformationTests.EachInstructionMapsToTheSpanOfTheInnermostNodeThatEmittedIt</code>, <code>DebugInformationTests.RemovingALocalReadJoinsTheSurroundingSourceSpan</code>, <code>SourceLocationTests.AsyncTrapAndResumptionMapToTheWorkerSource</code>, <code>SourceLocationTests.DebugDocumentsAndRangesLeaveTheReleaseBytesIntact</code>, <code>SourceLocationTests.HoistedNarrowingKeepsStatementAndTemporaryLocations</code>, <code>SourceLocationTests.UnhandledThrowMapsToItsSourceLine</code>, <code>SourceLocationTests.Utf8BomCountsInStoredByteOffsets</code></td><td>structural</td></tr>
+<tr id="DF76V1X5EB" data-kind="table-row"><td>CMP-IR-014(3)</td><td><code>DebugInformationTests.EachInstructionMapsToTheSpanOfTheInnermostNodeThatEmittedIt</code></td><td>structural</td></tr>
+<tr id="VANRXEBVM3" data-kind="table-row"><td>CMP-IR-015(1)</td><td><code>AllocationTests.DebugLocalRetainsItsStoreAndSlot</code>, <code>AllocationTests.ReassignmentsEndLoadReuseAndAJoinOrACallDoesNot</code>, <code>AllocationTests.RepeatedReadsShareARegisterWithoutPromotingTheDebugLocal</code>, <code>DebugInformationTests.TheSidecarNamesEachLocalByItsDeclarationAndEachFieldByItsOrdinal</code></td><td>structural</td></tr>
+<tr id="TTP4V0ZQDV" data-kind="table-row"><td>CMP-IR-015(2)</td><td><code>DebugInformationTests.TheSidecarNamesEachLocalByItsDeclarationAndEachFieldByItsOrdinal</code></td><td>structural</td></tr>
+<tr id="S1HN3HEF8E" data-kind="table-row"><td>CMP-IR-015(3)</td><td><code>DebugInformationTests.AStatedVariableIsNamedWhereItHoldsAValue</code>, <code>VariableNameTests.AReleaseBuildHasNoNamesAndTheProgramMeansTheSameWithThem</code>, <code>VariableNameTests.ParametersAndLocalsAreNamedFromTheirFirstValueOn</code></td><td>structural</td></tr>
+<tr id="H8JZ5RXNVS" data-kind="table-row"><td>CMP-IR-012</td><td><code>FinalizationTests.InstantiationRootsFollowTheOrderTheModuleNamesThemIn</code></td><td>structural</td></tr>
+<tr id="E74H4BATMT" data-kind="table-row"><td>CMP-IR-018(1)</td><td><code>ScalarTests.EachScalarKindHasItsOwnOperationsConversionsAndArrays</code></td><td>structural</td></tr>
+<tr id="52YBSXBJVH" data-kind="table-row"><td>CMP-IR-018(2)</td><td><code>AllocationTests.AnUnusedSumDisappearsOnEitherSideOfACall</code>, <code>AllocationTests.DiscardedSumDropsBothProducersAcrossAJoin</code>, <code>ScalarTests.EachScalarKindHasItsOwnOperationsConversionsAndArrays</code>, <code>ScalarTests.MixedScalarKindsAndAJumpOutOfASequenceAreRefused</code></td><td>structural</td></tr>
+<tr id="AEWKNDH6HS" data-kind="table-row"><td>CMP-IR-018(3)</td><td><code>RegisterAllocationTests.NestedBitwiseOperationsConvertOnlyWhatIsNotAlreadyAnInteger</code>, <code>ScalarTests.EachScalarKindHasItsOwnOperationsConversionsAndArrays</code></td><td>structural</td></tr>
+<tr id="34TNCPQM7X" data-kind="table-row"><td>CMP-IR-019(1)</td><td><code>ScalarTests.EachScalarKindHasItsOwnOperationsConversionsAndArrays</code></td><td>structural</td></tr>
+<tr id="GZT0B4P55Y" data-kind="table-row"><td>CMP-IR-019(2)</td><td><code>ScalarTests.AnAllocationWhoseReferenceFlagIsNotItsElementsTracednessIsRefused</code></td><td>structural</td></tr>
+<tr id="TZHD7E3RWR" data-kind="table-row"><td>CMP-IR-026(1)</td><td><code>CodedHandlerTests.AMalformedErrorCodeAndThrowAreRefused</code>, <code>CodedHandlerTests.TheFinallyHandlerRunsForEveryCodeAndACatchSeesOnlyItsOwn</code></td><td>structural</td></tr>
+<tr id="C15ASEVD6V" data-kind="table-row"><td>CMP-IR-026(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="TN8134RP7C" data-kind="table-row"><td>CMP-IR-026(3)</td><td><code>CodedHandlerTests.TheFinallyHandlerRunsForEveryCodeAndACatchSeesOnlyItsOwn</code></td><td>structural</td></tr>
+<tr id="J0FCYE4X4C" data-kind="table-row"><td>CMP-IR-027(1)</td><td><code>CodedHandlerTests.AMalformedErrorCodeAndThrowAreRefused</code>, <code>CodedHandlerTests.TheFinallyHandlerRunsForEveryCodeAndACatchSeesOnlyItsOwn</code>, <code>ExceptionTests.FinallyRunsAfterTheTryOrCatchAndBeforeTheErrorMovesOn</code></td><td>structural</td></tr>
+<tr id="MXN6VGZ4QD" data-kind="table-row"><td>CMP-IR-027(2)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="P0VFAQT5SE" data-kind="table-row"><td>CMP-IR-027(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="5R23MMCDHX" data-kind="table-row"><td>CMP-IR-027(4)</td><td><code>CodedHandlerTests.TheFinallyHandlerRunsForEveryCodeAndACatchSeesOnlyItsOwn</code>, <code>ForeignFaultCleanupTests.FinallyAndUsingRunAndTheErrorPassesOn</code></td><td>structural</td></tr>
+<tr id="CWJ2M9G5QT" data-kind="table-row"><td>CMP-IR-028(1)</td><td><code>RecordTests.ARecordIsBuiltInOneStepAfterItsValues</code></td><td>structural</td></tr>
+<tr id="DQM910TPCD" data-kind="table-row"><td>CMP-IR-028(2)</td><td><code>RecordTests.ARecordsFieldWrittenAfterItsConstructionIsRefused</code>, <code>RecordTests.ForeignRecordsInitializeInSourceOrderAtPinnedSlots</code></td><td>structural</td></tr>
+<tr id="1VBASW92PJ" data-kind="table-row"><td>CMP-IR-028(3)</td><td><code>RecordTests.AnObjectInitializationOutsideItsRulesIsRefused</code>, <code>RecordTests.ARecordIsBuiltInOneStepAfterItsValues</code></td><td>structural</td></tr>
+<tr id="X6W2EWRY01" data-kind="table-row"><td>CMP-IR-028(4)</td><td><code>RecordTests.ARecordIsBuiltInOneStepAfterItsValues</code></td><td>structural</td></tr>
+<tr id="TSPYGBF6XB" data-kind="table-row"><td>CMP-IR-028(5)</td><td><code>RecordTests.ForeignRecordsInitializeInSourceOrderAtPinnedSlots</code>, <code>RecordTests.ForeignTemplateInitializationUsesTheDefiningFieldRecipe</code></td><td>structural</td></tr>
+<tr id="0RDHX29KGE" data-kind="table-row"><td>CMP-IR-030(1)</td><td><code>WitnessTests.AWitnessedBoxIsHeldInAHandleAndTestedByItsWitness</code></td><td>structural</td></tr>
+<tr id="XFNKDQBFC7" data-kind="table-row"><td>CMP-IR-030(2)</td><td><code>WitnessTests.ACastOrTestOfAComputedTypeIsRefused</code>, <code>WitnessTests.AWitnessedBoxIsHeldInAHandleAndTestedByItsWitness</code>, <code>WitnessTests.AWitnessOfAnUnknownPurposeIsRefused</code></td><td>structural</td></tr>
+<tr id="M8Y8QE60NZ" data-kind="table-row"><td>CMP-IR-030(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="AGP82B63M8" data-kind="table-row"><td>CMP-IR-030(4)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="A4JF5GAHPB" data-kind="table-row"><td>CMP-IR-030(5)</td><td><code>WitnessTests.AWitnessedBoxIsHeldInAHandleAndTestedByItsWitness</code></td><td>structural</td></tr>
+<tr id="E7XPPKY0JB" data-kind="table-row"><td>CMP-IR-032(1)</td><td><code>NominalInterfaceTests.TheVerifierRefusesABrokenInterfaceRule</code></td><td>structural</td></tr>
+<tr id="Q8TBQRXH2H" data-kind="table-row"><td>CMP-IR-032(2)</td><td><code>NominalInterfaceTests.TheVerifierRefusesABrokenInterfaceRule</code></td><td>structural</td></tr>
+<tr id="2YZ8824RGM" data-kind="table-row"><td>CMP-IR-032(3)</td><td><code>NominalInterfaceTests.TheVerifierRefusesABrokenInterfaceRule</code></td><td>structural</td></tr>
+<tr id="6NNCKXAEQW" data-kind="table-row"><td>CMP-IR-032(4)</td><td><code>NominalInterfaceTests.TheVerifierRefusesABrokenInterfaceRule</code></td><td>structural</td></tr>
+<tr id="0ZEFYMJERH" data-kind="table-row"><td>CMP-IR-032(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="162AK3NSJG" data-kind="table-row"><td>CMP-IR-033(1)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PRT0YRVCWN" data-kind="table-row"><td>CMP-IR-033(2)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="JR3D8DPH5J" data-kind="table-row"><td>CMP-IR-033(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="7ANZ7ATJXA" data-kind="table-row"><td>CMP-IR-035(1)</td><td><code>AuthorityTests.CapabilityAndTokenFieldsKeepTheirStorageAndNativeWitnesses</code>, <code>AuthorityTests.CapabilityTypeAndConversionsAreVerifiedInBothDirections</code></td><td>structural</td></tr>
+<tr id="B71787GRJY" data-kind="table-row"><td>CMP-IR-035(2)</td><td><code>AuthorityTests.SpawnUsesTheDedicatedOpcodeAndRequiresItsEntrySignature</code></td><td>structural</td></tr>
+<tr id="2Y3B4921S5" data-kind="table-row"><td>CMP-IR-035(3)</td><td><code>AuthorityTests.TokenUsesResolveAgainstLocalDefinitionsAndThePinnedProvider</code></td><td>structural</td></tr>
+<tr id="FJ4K80KEJV" data-kind="table-row"><td>CMP-IR-035(4)</td><td><code>AuthorityTests.CapabilityAndTokenFieldsKeepTheirStorageAndNativeWitnesses</code></td><td>structural</td></tr>
+<tr id="P5NCF8JE5J" data-kind="table-row"><td>CMP-IR-036(1)</td><td><code>IrVerifierTests.AFieldThatMayBeUnassignedIsReadThroughItsFlag</code></td><td>structural</td></tr>
+<tr id="HHBJ7M0ERA" data-kind="table-row"><td>CMP-IR-036(2)</td><td><code>IrVerifierTests.AFieldThatMayBeUnassignedIsReadThroughItsFlag</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

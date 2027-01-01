@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Shared service wire vectors</title>
+<article id="CONTRACT-WIRE-VECTORS" data-kind="specification">
+<h1>Shared service wire vectors</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Shared service wire vectors</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CONTRACT-INDEX</li></ul></td></tr>
+</table>
+<p><code>service-wire-vectors.json</code> is the language-neutral byte fixture for CONTRACT-SERVICE-004.
+Each vector supplies fields in contract order and its exact lowercase hexadecimal message.
+<code>record</code> values are field arrays; <code>list</code> values are element arrays.
+An <code>i64</code> value is a decimal string to preserve all 64 bits in JavaScript; a <code>bytes</code> value is hexadecimal.
+Scalar vectors include UTF-8 outside the BMP, a signed i64 boundary, floating point fields and empty strings.
+Composite vectors include a list of lists (including an empty list) and a record three levels deep.</p>
+<p>The .NET hosting tests and browser JavaScript tests both decode and encode these bytes.
+The browser WASM integration test has a TypeScript program write the combined vector and read it back on the VM.
+Greeter echoes nested lists and records through a client written in TypeScript.</p>
+</article>

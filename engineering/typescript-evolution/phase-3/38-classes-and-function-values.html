@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Phase 3: classes and function values the corpus needs</title>
+<article id="Q8Y2HEK9ZN" data-kind="log">
+<h1>Phase 3: classes and function values the corpus needs</h1>
+<p>History: the design note of wave 9. For the current state see <a href="README.html">README</a>, the profile and the records.</p>
+<p>Wave 9's classes stream.
+Branch <code>ts-phase3-w9-classes</code>, on <code>ts-phase3</code> at <code>4e86ba32</code>.
+Date: 2026-11-27.
+The owner's item 68 (note 14: "let template literals call .toString") is section 5; the rest are first causes in the corpus's <code>known-failures.txt</code> and an item wave 8's variance stream left.</p>
+<p>No decision record.
+Nothing here changes the VM, RMOD, the spec or Std: every rule is the TypeScript profile's, built in the TypeScript frontend, with one general fix in the new backend's type table (section 8).
+Each is settled under the owner's standing rule (note 14, top), as section 9 says.
+The profile (03-profile.html) states every rule; this note says why each is the one chosen.</p>
+<section id="ZT83XQHQ8X" data-kind="section">
+<h2>1. What the corpus showed</h2>
+<table>
+<thead>
+<tr><th>First cause at <code>4e86ba32</code></th><th>Programs</th></tr>
+</thead>
+<tbody>
+<tr><td>A static member of a generic class (<code>static start&lt;T&gt;(): Pipeline&lt;T, T&gt;</code>, <code>static from&lt;T&gt;(items: T[])</code>)</td><td><code>async-pipeline</code>, <code>linked-list</code></td></tr>
+<tr><td>A module-level binding of type <code>typeof Text</code> (<code>const ascii = std.Std.Text</code>)</td><td><code>std-text</code></td></tr>
+<tr><td>A template literal of an object (<code>${half.add(third)}</code>, <code>${shape.centroid()}</code>)</td><td><code>fractions</code>, <code>std-geometry</code></td></tr>
+<tr><td>A thrown object that is not an Error (<code>throw new ReturnSignal(value)</code>)</td><td><code>mini-interpreter</code></td></tr>
+</tbody>
+</table>
+<p>And from wave 8 (the function-type variance stream): a declared function used as a value made a new closure at each mention, so <code>handler === handler</code> was false and <code>bus.off(handler)</code> removed nothing.</p>
+</section>
+<section id="HW43MTJ462" data-kind="section">
+<h2>2. Static members of a generic class</h2>
+<p>A static member belongs to its class, not to an instantiation.
+TypeScript refuses one that names the class's type parameters (TS2302, which the ported checker reports), so nothing in a static member depends on the class's arguments: <code>Box&lt;number&gt;.made</code> and <code>Box&lt;string&gt;.made</code> would be the same field even if TypeScript let one write them.
+The rule follows:</p>
+<ul>
+<li><strong>Static fields</strong> of a generic class are static state or static constants exactly as a closed class's are (profile section 9): one field per class, per isolate, in the declaring file's module object, initialized where the class is declared.
+Static blocks too.</li>
+<li><strong>Static methods and accessors</strong> of a generic class are free functions of the class's file, named <code>&lt;Class&gt;.&lt;name&gt;</code> (Lowerer.GenericStatics.cs), not callables of the class template.
+The VM stamps a class template per instantiation; a static callable of one would have to be stamped or named through an instantiation, and it has nothing to stamp.
+A free function has no such question, and is called as before, through the class.</li>
+<li><strong>A static method with type parameters of its own</strong> is a template over its own parameters, as a generic function is (<code>Pipeline.start&lt;number&gt;()</code>, <code>LinkedList.from(items)</code> with its argument inferred), in a generic class or a closed one.
+It is called directly: statics do not dispatch.</li>
+</ul>
+<p>Section 9's rules for <code>this</code> and <code>super</code> in static members apply unchanged.
+Across projects, a library's generic classes' static methods and its static methods with type parameters of their own stay "not yet" (profile section 8.7): the library's contract does not list its free functions as the class's, so the importer refuses a call of one by name (ProjectImports.cs), where it would otherwise report that the module and its declarations disagree.</p>
+</section>
+<section id="BJH3NWXFSH" data-kind="section">
+<h2>3. A class's alias</h2>
+<p><code>const ascii = std.Std.Text</code> binds a name to a class; the corpus's <code>std-text</code> then calls <code>ascii.isAsciiAlpha(c)</code> from a function.
+The options:</p>
+<ol>
+<li>a class as a run-time value, a field of the module object of type <code>typeof Text</code>;</li>
+<li>a compile-time alias: the <code>const</code> is another name of the class, and every use resolves to it.</li>
+</ol>
+<p>The profile has no class values (section 9: "a class is not a value"): a class is code, named where it is used.
+A <code>const</code> bound to a class name cannot change, so option 2 means exactly what the program says, with nothing at run time.
+Option 1 would bring classes as values in for this one case, with no operation to give them but the ones the class's name already has.
+Option 2, then:</p>
+<ul>
+<li><strong>What is an alias</strong> (CheckerTypes.ClassAliases.cs): a <code>const</code> (never a <code>let</code>, which could be assigned), named by an identifier, optionally annotated with <code>typeof</code> of the same class, whose initializer is a name or a member read that denotes a class: <code>C</code>, <code>m.C</code> of a module object, <code>std.Std.Text</code> of a Caldril module, another alias, through parentheses.
+At any scope: a function's <code>const</code> too.</li>
+<li><strong>What it does.</strong>
+The seam resolves the alias's name to the class, as it resolves an import (<code>ToDeclared</code>), so every use is the class's own: a static call or read, <code>new</code>, <code>instanceof</code>, an <code>extends</code> clause, and another file's import of it.
+The declaration lays nothing out and runs nothing (Lowerer.ClassAliases.cs): not a local, a capture cell or a module object's field.
+It is inert (profile 8.5, case 7).</li>
+<li><strong>Across projects.</strong>
+A library's exported alias is refused for now (Lowerer.ClassAliases.cs): the library's declarations would give another project a <code>const</code> with no value behind it.
+<code>export { Point as P }</code> says the same thing and crosses.</li>
+<li><strong>What stays refused.</strong>
+A class's name, or an alias's, anywhere else: stored, passed, returned, put in an array, chosen by a conditional (<code>const C = flag ? A : B</code>), bound by <code>let</code>.
+The profile check refuses it where it is written, naming the rule (ProfileCheck.ClassValues.cs): "A class is not a value in this profile: 'A' is used here as one", with the fix (name the class, or bind it with <code>const</code>).</li>
+</ul>
+</section>
+<section id="2PW1VBTG2H" data-kind="section">
+<h2>4. A declared function used as a value keeps its identity</h2>
+<p>Wave 8 made a function value keep its identity through a function type it is callable through.
+But a declared function, read as a value, was a new closure of its trampoline at each mention (<code>Lowerer.Expressions.cs</code>, <code>NameOf</code>), so two mentions were two values.</p>
+<ul>
+<li><strong>A function declared at a file's top level is one closure per isolate</strong> (Lowerer.FunctionValues.cs): module discovery finds every top-level function some expression uses as a value (a name or <code>m.f</code>, not a call's callee); each gets a field <code>&lt;function:f&gt;</code> of its file's module object, which the module's initializer <code>&lt;init&gt;</code> fills with the trampoline's closure before it publishes the state and before any file is constructed.
+Every mention reads that field, in any file, with no check: nothing runs before <code>&lt;init&gt;</code>.
+So <code>f === f</code> holds, a <code>Map</code> keyed by <code>f</code> and a <code>Set</code> of it find it again, and <code>bus.off(handler)</code> removes the <code>handler</code> that <code>bus.on(handler)</code> added.
+Module state is per isolate (14, item 41), so each isolate has its own closure.
+<ul>
+<li>Eager, not made on first use: making a closure has no effect, but an eager field needs no test at each read and follows item 40's "no lazy initialization".</li>
+<li>A program whose only module state is a function value now has module state (a single source included).
+A read a discovery did not see would be another value, so it is an internal error, not a silent second closure.</li>
+</ul>
+</li>
+<li><strong>A function declared in a block or a function body</strong> is a closure held in a constant binding of that block, made where the block starts (profile section 2.1).
+That is already one value per evaluation of the enclosing scope, as an arrow function written there is one per evaluation, and it is the right rule: the function closes over that evaluation's bindings, so two evaluations are two functions (<code>make(1) !== make(2)</code>), and within one, every mention is the same.</li>
+<li>Unchanged: a generic function, an overloaded one, and one with optional or default parameters stay refused as values (profile section 2.1); a method read as a value is a new bound closure at each read, as before.</li>
+</ul>
+</section>
+<section id="BTR72D0FE8" data-kind="section">
+<h2>5. An object's text: a template literal calls <code>toString()</code> (item 68)</h2>
+<p>The owner's item 68 reverses profile section 10's "An object's text" row for template literals and <code>String(o)</code>.
+Read exactly, and built so (Lowerer.ObjectText.cs):</p>
+<ul>
+<li><code>${o}</code> calls <code>toString()</code> when <code>o</code>'s static type is a class, interface or object type that declares or inherits a <code>toString</code> callable with no arguments that returns a string.
+A class's method is called virtually, so an override is the one called; a view's (an interface's or type literal's) through its call slot, so a class's object viewed through it calls its own method; a function-typed property's value is called.
+The checker verifies accessibility, minimum argument count and result type before lowering.
+A required nullable parameter still needs an argument.
+Optional and default parameters receive the absent value, and a rest parameter receives a fresh empty array.
+A generic class's at its instantiation; a type parameter's value at its constraint.
+Generic code that uses a structural constraint needs the concrete argument's class to list that interface.
+When a template forwards its parameter to another template, the requirement follows the parameter to the concrete caller.
+Shape closure validates the listing and generates the ordinary dispatch slots.
+A class template cannot supply these structural dispatch slots yet.
+A text method with its own type parameters uses ordinary inference with no arguments.
+Its defaults and constraints can supply the type arguments.</li>
+<li><code>String(o)</code> is the same conversion written as a call: the library declares <code>String(value: unknown)</code>, and lowering writes the value exactly as a template does.</li>
+<li>A type that declares no <code>toString</code> is refused: there is no default object text (the library's <code>Object</code> declares none).
+The diagnostic names the type and the member of a union that has none.</li>
+<li>The absent value writes <code>undefined</code> (items 14, 37), and the call is made only on a present object.
+A union writes each member by its own rule, chosen by its run-time test (a primitive's kind, a class's or generic instance's instance test, or the conformance test for a structural view).</li>
+<li>Each substitution is evaluated once, left to right.
+At module scope an object substitution can run user code even when its operand is an inert name, so it participates in initialization ordering like a written call.
+A fully qualified class alias, including <code>std.Std.Text</code>, is inert.</li>
+<li>Still refused, naming why: <code>+</code> with an object (JavaScript's <code>+</code> tries <code>valueOf</code> first, a quirk; write a template), <code>join</code> on an array of objects and <code>sort()</code> without a comparator (each would make every element's text implicitly; <code>sort</code> would then compare numbers as text).
+An array, a function, a <code>Map</code>, a <code>Set</code> and a promise have no text.</li>
+</ul>
+<p><strong>Error declares <code>toString()</code>.</strong>
+The task left it to this stream.
+An error's text is its name, then <code>": "</code> and its message; the name alone when the message is empty, the message alone when the name is (<code>Error: x</code>, <code>Error</code>, <code>RangeError: r</code>).
+It is declared in the library (<code>lib.profile.d.ts</code>), so a subclass inherits it, overrides it with <code>override</code> (TypeScript's TS4114 requires it), and reaches it through <code>super.toString()</code>.
+Why declare it: <code>${e}</code> after <code>e instanceof Error</code> is the commonest way a program reports an error, and an error has an obvious text, its two fields; without it every such program would be refused for want of a method.
+It is a declared method with a written rule, not a conversion, so it does not reintroduce what item 68 keeps out.
+Built as the library error classes' dispatch slot 0 (Lowerer.Exceptions.cs, <code>ErrorToString</code>), which a script class derived from one inherits.</p>
+</section>
+<section id="NPR62281PQ" data-kind="section">
+<h2>6. Throwing an object that is not an Error</h2>
+<p>The profile said a caught value holds only an Error (P-3), so <code>throw new ReturnSignal(value)</code> was refused, and the mini-interpreter's control flow with it.
+The options: keep Errors only; admit any object of a class; admit any value, as JavaScript does.</p>
+<ul>
+<li><strong>Any value</strong> brings in JavaScript's quirk of throwing primitives (<code>throw "text"</code>), which a catch can only tell apart by <code>typeof</code>, and which carries no class, no message and no place.
+Refused.</li>
+<li><strong>Errors only</strong> refuses a well-typed, common use: a class instance thrown for control flow, or a failure type a program defines without extending Error.
+Nothing about it is unsafe: the catch receives exactly the object thrown, and tells what it is with <code>instanceof</code>, as for an Error.</li>
+<li><strong>Any object of a class of the program</strong>, then: an Error, a class derived from it, or any other class, generic ones included.
+The rule (profile P-3, section 2):
+<ul>
+<li><code>throw x</code> of a class's object is thrown as itself.
+A value of a union or of <code>unknown</code> is tested where it is thrown: an Error as itself, an object of one of the union's classes (or, for <code>unknown</code>, of any class of the program) as itself, and anything else is a bug that traps <code>TypeMismatch</code> ("The value thrown is not an object of a class").
+A primitive, an array, an object literal or interface value, a function, a possibly absent object is refused where it is thrown, naming the rule and the fix (throw an object of a class that holds the value).</li>
+<li><code>catch (e)</code> receives that very object, as <code>unknown</code>, as TypeScript declares it (<code>useUnknownInCatchVariables</code>): <code>===</code> holds, <code>instanceof</code> narrows it (to any class now), and a narrowed read is checked.
+<code>e</code> is an ordinary <code>unknown</code> variable, so it may be assigned anything, as TypeScript allows; the earlier refusal of assigning it a non-Error, which only the Error carrier needed, is gone.</li>
+<li>An uncaught one ends the run with the program's error code, its message naming the statically known class ("an object of class 'Halt', which is not an Error"), after its finallies, as an Error does.
+A dynamically checked throw reports an object without a class name.</li>
+</ul>
+</li>
+</ul>
+<p>How it is carried (Lowerer.Exceptions.cs).
+The program's error code fixes its payload's class, Error, and the VM checks it at every <code>THROW</code> (VM-TRAP-015): that is what lets every catch rely on its payload's type, and it stays.
+An object that is not an Error therefore travels in the <strong>thrown box</strong>, a class of the runtime library's namespace derived from Error with one more field, <code>value</code>.
+A catch takes the object out of the box before binding <code>e</code> (an Error is bound as itself), so no program ever sees the box; a rethrow of an unassigned <code>e</code> rethrows the same payload, box and all; an <code>await</code> rethrows a task's fault with its payload unchanged.
+<strong>Caldril's own errors and traps keep their meaning:</strong> a TypeScript catch still names only the program's own code (14, item 26), so it never catches a trap, an <code>assert</code>, Std's errors or another module's code.</p>
+</section>
+<section id="D4WD2C5Y5D" data-kind="section">
+<h2>7. Refusals rewritten</h2>
+<ul>
+<li>Profile section 10's "An object's text" row (section 5 here), section 5's Strings row on templates, section 2's <code>throw</code> entries and P-3, section 9's "refused for now" line on statics and the new "A class's alias" rows, section 2.1's function-value rows.</li>
+<li><code>Lowerer.ProfileRules.cs</code>: <code>join</code> and <code>sort()</code> on objects (why they stay out after item 68).</li>
+<li><code>Lowerer.Templates.cs</code>: the template's refusal is now RefuseText's (Lowerer.ObjectText.cs).</li>
+<li><code>ProfileCheck.cs</code>: <code>+</code> with an object says why (the <code>valueOf</code> quirk) and what to write.</li>
+</ul>
+</section>
+<section id="XVBSMG5GRV" data-kind="section">
+<h2>8. One fix in the new backend</h2>
+<p>A <code>Set</code> or <code>Map</code> of function values (section 4's tests) failed to serialize: a <code>CONST_TID</code> patch named <code>object</code> (a collection's element witness), which nothing had put in the module's type table ("The ordinary function 3 patch 0 type structural identity is absent from TYPES").
+The function emitter now interns every type a body patch names (FunctionEmitter.cs), whichever path emitted the patch, so the table holds each identity a patch needs.
+It adds only identities that were missing, which made serialization throw before; no module that serialized before changes meaning.</p>
+</section>
+<section id="S6S1SXB7YF" data-kind="section">
+<h2>9. Under the standing rule</h2>
+<p>Each change meets both conditions of the owner's standing rule (note 14, top):</p>
+<ol>
+<li><strong>Safe by default is not weakened.</strong>
+Nothing is trusted that was checked before: the error code's payload contract is unchanged (an Error, or the box derived from it, VM-TRAP-015); a thrown value of a union or <code>unknown</code> is tested, and one that is not an object of a class traps rather than being thrown; a narrowed caught value is a checked cast.
+A catch still catches only the program's own throws.
+A class alias is resolved at compile time and adds no run-time value.
+A function value's identity is made stronger, not weaker.
+<code>toString()</code> is called only where the static type declares it.</li>
+<li><strong>No established Caldril behaviour is reversed.</strong>
+Caldril, its VM, RMOD and Std are untouched; every change is the TypeScript profile's. Within the profile, item 68 is the owner's own reversal; the others lift "not yet" refusals or replace one profile refusal (throwing only Errors) with a rule that is generally a better stance: more programs keep TypeScript's meaning, with nothing unsafe admitted and the quirk (throwing primitives) still refused.</li>
+</ol>
+</section>
+<section id="16865KM31J" data-kind="section">
+<h2>10. Not built here, found here</h2>
+<ul>
+<li><strong><code>let u: unknown</code></strong> has no carrier yet ("does not support this type annotation"), which is the types stream's; it is the next cause of <code>async-pipeline</code> (<code>let lastError: unknown = null</code>).
+A caught <code>e</code> is <code>unknown</code> and has one (Object), as before.</li>
+<li><strong><code>linked-list</code></strong> reaches <code>list.ts:163</code>, a call to <code>join</code> on an array whose element type is a type parameter.</li>
+<li><strong><code>fractions</code></strong> now stops at <code>values.join("  ")</code> on an array of <code>Fraction</code>, which item 68 keeps refused; the program would need <code>values.map((f) =&gt; `${f}`).join("  ")</code>.</li>
+<li><strong><code>mini-interpreter</code></strong> now compiles and runs to <code>PRECEDENCE[token.value]</code>, a <code>Record&lt;string, number&gt;</code> read of a missing key, which the profile throws as a <code>RangeError</code> (section 6), where the program expects <code>undefined</code>: a documented difference, not this stream's.</li>
+<li><strong>A library class's parameter properties</strong> (<code>constructor(readonly x: number)</code>) are not in the declarations another project sees: <code>Point.origin().x</code> from another project is TypeScript's TS2339.
+Pre-existing, the exports' area; found while testing section 3's cross-project case.</li>
+<li>A static method read as a value (<code>const f = S.m</code>) is still refused; it could be one closure per isolate as section 4's functions are, since a static method has no receiver.</li>
+</ul>
+</section>
+<section id="5G4QZX4JJ1" data-kind="section">
+<h2>11. Tests and verification</h2>
+<p>The five source test classes are <code>GenericStaticsTests</code>, <code>ClassAliasTests</code>, <code>FunctionIdentityTests</code>, <code>ObjectTextTests</code> and <code>ThrownObjectTests</code>.
+Their executable cases cover virtual dispatch, nullable and union operands, evaluation order, function identity in collections and event handlers, and catch identity across a rethrow, closure and await.</p>
+<p>Four old refusal cases became legal.
+Three generic-static cases now execute in <code>GenericStaticsTests</code>.
+Assignment to a catch binding now executes in <code>ThrownObjectTests</code>.
+The class-value refusal uses an array storing a class because a simple <code>const</code> now aliases it.
+The static-<code>this</code> refusal compares two mentions of <code>this</code> so it reaches the static-member diagnostic.
+The Error-only throw test now uses a numeric member of a union to exercise the runtime check.
+The remaining text and throw refusal assertions name the applicable profile rule.
+Corpus input programs and their expected output are unchanged.</p>
+<p>The focused run passed all 56 cases.
+The 28 executable cases and all 13 compilable corpus programs produced byte-identical stdout and matching exit status on native and WASM.
+Four of those 41 runs exercised failure paths.
+Node 24.22.3 matched all 24 directly executable shared-behaviour fixtures.
+Nine used type stripping and 15 needed type transformation for syntax such as parameter properties.
+The Std alias fixture and the two newly passing Std corpus programs also matched Node with their imported Std operations supplied by a shim.</p>
+<p>The corpus record run passed all 31 assertions.
+At <code>4e86ba32</code>, 10 of the 30 programs ran successfully with the expected output.
+Now 12 do, including <code>std-text</code> and <code>std-geometry</code>.
+Section 10 lists the four programs that advanced to a later failure.</p>
+<p>The compiler build reported zero warnings and zero errors.
+The full TypeScript frontend suite passed 1,225/1,225 with the native Release VM.
+Caldril.Compiler.Tests passed 2,323/2,323, RMOD fragment tests 360/360, Index tests 58/58 and vm.test 8/8.
+The native Debug VM ran the focused cases used for the feature parity comparison.</p>
+</section>
+</article>

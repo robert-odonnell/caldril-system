@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Evidence gaps</title>
+<article id="BQV1S8V5W8" data-kind="log">
+<h1>Evidence gaps</h1>
+<p>A rule's conformance row says a test cites it.
+It does not say the test reaches everything the rule states, and most rules state several things.
+This file records, per rule, which parts a citing test actually demonstrates and which it does not.</p>
+<p>It is a backlog, not a record: every entry here is a test someone could write, and an entry should be deleted when that test exists and cites the rule.
+Unlike <code>conformance-ledger.html</code> it is written by hand and cannot be regenerated, so it will drift the moment it stops being worked.
+Treat a stale entry as a question to re-check, never as a finding.</p>
+<p>Compiled 2026-09-22 from a rule-by-rule reading of the test corpus.</p>
+<section id="RATJ33JWP4" data-kind="section">
+<h2>Why this list exists</h2>
+<p>Fourteen chapters declare <code>conformance: VERIFIED</code>, meaning every rule they state is cited.
+<strong>49 of those rules rest on exactly one citing test</strong>, while a rule commonly carries three or four independent requirements.
+The recurring shape is <em>mechanism, then failure mode, then boundary clause</em> — and where a rule has one citing test, it is almost always the boundary clause that went unproven.</p>
+<p>The entries marked <strong>[V]</strong> are in a chapter declaring VERIFIED.
+Those are the ones where the gap contradicts a live claim, so they come first.</p>
+</section>
+<section id="CBF4C5RR56" data-kind="section">
+<h2>Compiler</h2>
+<ul>
+<li><strong>[V] <code>CMP-EMIT-005</code></strong> — ten parts.
+Covered: the <code>U8</code>→<code>I32</code>-plus-<code>U8Wrap</code> clause; the <code>F32</code>/<code>I64</code>/<code>F64</code> opcode families; <code>f32</code> constants as <code>I32Const</code>; <code>NumericConvert</code> versus a plain move; <code>LoadField64</code>/<code>StoreField64</code>; <code>LoadIndirectI64</code>/<code>StoreIndirectI64</code>; <code>LoadIndirectU8</code>/<code>StoreIndirectU8</code> for both a packed element and a 32-bit slot.
+Also covered, by <code>Stage6EqualityUsesStringContentAndNullSafeReferenceIdentity</code>, which asserts the emitted opcode directly: <code>Equal</code>→<code>StringEqual</code> and <code>LogicalNot</code>→<code>BoolNot</code>.
+<strong>Not covered:</strong> <code>LogicalNot</code>→<code>I32Not</code> for a non-<code>Bool</code> operand, <code>ReferenceEqual</code>/<code>ReferenceNotEqual</code> reusing the integer-comparison opcodes, and <code>LoadFieldWide</code>/<code>StoreFieldWide</code>.</li>
+<li><strong>[V] <code>CMP-SOURCE-002</code></strong> — covered: UTF-16 half-open spans at exact offsets, and UTF-16→UTF-8 byte-offset conversion.
+Not covered: line-start and one-based line/column mapping, span joining, spans with no source.</li>
+<li><code>CMP-CONFORM-004</code> — covered: the repository-root walk, the fixed build-output path, and the wall-clock bound.
+Not covered: the <code>CALDRIL_RUN_PATH</code> override branch, the missing-binary hard failure, and the process-tree kill on timeout.</li>
+<li><code>CMP-GENERICS-001</code> — covered: identity is owner plus ordinal, and interning is idempotent.
+Not covered: the owner kind threaded unchanged through MIR and RMOD.</li>
+</ul>
+</section>
+<section id="K65CBKWVGA" data-kind="section">
+<h2>Virtual machine and contracts</h2>
+<ul>
+<li><strong>[V] <code>VM-LAYOUT-001</code></strong> / <code>VM-VAL-003</code> / <code>VM-GC-001</code> — closed.
+<code>handle decoding rejects null, negative, mistagged and index-zero values</code> drives all four rejection paths, each through a value that only the check under test can reject: <code>0</code> is <code>NullDeref</code> for all three kinds, a negative value carrying the expected tag and a nonzero index is the caller's trap, a correctly formed handle read against another heap's tag is that heap's trap, and a positive, correctly tagged handle naming index 0 is rejected rather than read as null.
+<code>vm_exec array length decodes its handle, rejecting null and a mistag</code> shows the same decode reached from a running instruction.</li>
+<li><strong>[V] <code>VM-LAYOUT-002</code></strong> / <code>VM-GC-001</code> — closed.
+<code>each heap reserves slot 0 and reuses freed slots most-recent-first</code> pins the sentinel (slot 0 reads back nothing in any of the three heaps, and the first allocation of every kind is index 1) and the free list's order: three swept string slots come back as 3, 2, 1 and only then does the heap grow to 4.</li>
+<li><strong>[V] <code>VM-CAP-005</code></strong>, <code>VM-CAP-001</code>, <code>VM-CAP-003</code> — covered by <code>examples/isolate_grants.caldril</code> end to end.
+Not covered: <code>VM-CAP-006</code>'s budget limits are never reached, and <code>VM-CAP-007</code>'s child never attempts a spawn.</li>
+<li><code>VM-VAL-002</code> — covered: value kind is verifier-declared, not runtime-tagged, proven cleanly by a pair of tests whose bytecode is identical and whose declared register types differ.
+Not covered: the <code>isRefValueType</code> classification.</li>
+<li><code>VM-VAL-006</code> — covered: the capability index and generation encoding, that index 0 is never minted, and cross-isolate non-recognition.
+Not covered: the verifier restrictions, and the isolate-handle encoding.</li>
+<li><code>VM-MACH-003</code> — covered: frame depth, register file sized from the entry function, out-of-range register.
+Not covered: local count, local-memory size, and fiber id 0 as the sole run-queue entry.</li>
+<li><code>VM-MACH-007</code> — covered: <code>resume</code> plus <code>run</code> matches a straight <code>run</code>.
+Not covered: <code>exec()</code> compared against <code>VmSession</code>.</li>
+<li><code>VM-MACH-008</code> — covered: the default configuration grants nothing, and a missing service directory traps <code>PeerTerminated</code>.
+Not covered: GC threshold forwarding, the shutdown signal, and Host-ABI reach.</li>
+<li><code>RMOD-SECTIONS-004</code> — closed.
+<code>vm_exec byte-wide indirect access zero-extends a load and stores one byte</code> runs both opcodes against a 32-bit stack slot and against a one-byte packed array element; swapping either for its <code>_I32</code> counterpart changes the answer, and on the packed element it traps.</li>
+<li><code>RMOD-SECTIONS-006</code> — covered: <code>vm_exec wide field access moves a whole cell across a field's two slots</code> reads both slots of a two-slot field as one cell and shows <code>ST_FIELD_WIDE</code> clearing the high slot that an ordinary <code>ST_FIELD</code> would have left alone.
+Not covered: the clause about a generated closure environment's template omitting a type-parameter capture's high field.</li>
+<li><code>RDPG-RECOVERY-002</code> — covered: the three computed sets collapse to a single interned recovery-table entry.
+Not covered: the reachability-scoping half.</li>
+<li><code>CONTRACT-HOST-001</code> — covered: the stage discipline, via five wrong-stage verbs returning <code>RILL_E_STATE</code>.
+Not covered: the full verb table.</li>
+<li><code>VM-EXEC-003</code> — closed.
+<code>vm_exec traps InvalidOpcode on a byte no opcode is numbered</code> and <code>vm_exec traps TruncatedInstruction on a short operand stream</code> each take a valid body, damage one instruction, and assert both the trap code and that the reported pc is that instruction's own boundary.
+These run the interpreter over a module rather than asking the verifier to refuse one.
+The rule's unreachable "decodable opcode with no registered handler" clause is still unreached, as the rule itself says it must be.</li>
+<li><code>VM-EXEC-002</code> — half covered.
+<code>vm_exec traps FellOffEnd when the pc runs past the last instruction</code> runs a body with no <code>ret</code>.
+Not covered: the <code>InvalidFunction</code> half — an invalid module index or out-of-range function id — which the rule states is unreachable through ordinary opcodes and would need a frame built by hand.</li>
+<li><code>VM-LOAD-003</code> — closed.
+<code>Module loader - two modules declaring one identity are rejected</code> links two modules whose identities differ and then the same pair with one identity repeated, so the rejection is the collision and not the pairing.</li>
+<li><code>VM-LOAD-004</code> — one class of five.
+<code>Module loader - one ordinary-function key across two modules is rejected</code> gives two separately-identified modules one ordinary-function key — same owner string, name, declaration kind and arity — and pairs it with a control whose arity differs and which links.
+Not covered: the other four declaration classes (callable templates, exported callables, exported types, type-templates), and the type-owner form of the key.</li>
+</ul>
+</section>
+<section id="1C93ZHC6Y8" data-kind="section">
+<h2>A distinction worth not losing</h2>
+<p><code>VM-TRAP-002</code> was first read as untested because "no test puts a hard trap inside a try region". That was true, but the reason it was missed is worth recording: the corpus is full of <code>throw DivByZero;</code>, which is a <em>catchable</em> throw of a trap code, and it reads at a glance like the hard fault the rule is about.
+An actual <code>7 / zero</code> raises from inside the handler and bypasses the try tables.
+The two are a keyword apart in the source and entirely different paths in the machine.</p>
+<p><code>Stage6AHardTrapInsideATryIsNotCaughtAndRunsNoCleanup</code> now pins the difference, and the existing throw-based tests pin the other side of it.
+When judging whether a trap rule is evidenced, check which of the two a test performs.</p>
+</section>
+<section id="7E886FWNSP" data-kind="section">
+<h2>Two claims that were not evidence gaps</h2>
+<p>The first turned out not to be a conflict at all.
+The second still needs a home.</p>
+<ul>
+<li>
+<p><strong><code>LANG-TRAP-001</code></strong> — resolved, and it was never a conflict.
+The catalog is closed and the compiler enforces it: <code>throw Failure</code> and <code>catch (Failure)</code> each report <code>RILL0450</code>.
+The claim that nothing enforced it came from a test that stops at HIR, before MIR lowering, which is where the check lives — the front end really does bind and type-check an unknown trap name without complaint, so a stage-limited test sees a clean build.
+<code>ATrapIdentityOutsideTheCatalogIsRejectedOnBothThrowAndCatch</code> now pins it, with a real code in the same shape lowering clean so the rejection is the identity rather than the pairing.</p>
+<p>The lesson generalises: a test that stops at one phase proves nothing about a check in a later one, and "the front end does not do X" is not the same claim as "nothing does X".</p>
+</li>
+<li>
+<p><strong><code>RDPG-CONTRACT-007</code></strong> — demoted to prose as a non-mandate, but <code>GenerationOutputParityTests.CSharpOutputMatchesComplexLanguageGolden</code> and its C++ counterpart are real evidence for what that text describes: the C# golden emits <code>public enum NodeKind</code> and the C++ golden emits none while referencing <code>NodeKind::Module</code>.
+If the text becomes a rule again, those tests cite it.</p>
+</li>
+</ul>
+</section>
+<section id="492MNQZZ6K" data-kind="section">
+<h2>Clauses that can never be attributed</h2>
+<p>Attributing citations to clauses surfaced a second problem, reported independently by every reviewer who did it: some clauses are not the kind of thing a test can reach, so they will read <code>missing</code> for ever while the rule around them is thoroughly proven.
+They inflate the denominator and make coverage look worse than it is.
+Four shapes recur.</p>
+<p><strong>Definitional.</strong>
+<code>LANG-TYPE-011(1)</code>–<code>(5)</code> say Caldril has five numeric types and each is a value type.
+Nothing can violate that alone; the falsifiable content of the rule is clauses 7 onward.</p>
+<p><strong>Preamble.</strong>
+<code>CMP-EMIT-005(1)</code> states that an opcode is chosen from operator plus representation, which the clauses after it then specify.
+No test fails clause 1 without also failing 2, 3 or 4. <code>CMP-MIR-LOWER-008(1)</code>, <code>CMP-EMIT-002(1)</code> and <code>CMP-SYNTAX-003(1)</code> have the same shape.</p>
+<p><strong>Two sides of one obligation.</strong>
+<code>CMP-PIPELINE-008(1)</code> and <code>(2)</code> state the sidecar rule from the producing and consuming sides.
+Any test proves both at once, so the split measures nothing.</p>
+<p><strong>Not falsifiable by the tests that can reach it.</strong>
+<code>LANG-OBJ-010(8)</code> — <code>==</code> never runs user code — cannot be established by a front-end test.
+<code>LANG-STMT-006(3)</code>–<code>(5)</code> are runtime-observable only, so a compiler test can reach clause 6 and no further.</p>
+<p>The opposite failure also exists, and matters more.
+<code>CONTRACT-SERVICE-003(1)</code> packs four ordered admission checks with four distinct trap codes into one clause, and <code>CMP-DRIVER-005(1)</code> bundles three obligations that four different tests each prove a third of — all reporting the same clause as covered.
+Where a clause is too coarse, a green row hides exactly what the clause division was meant to expose.</p>
+<p><code>CMP-CONFORM-007(2)</code> and <code>CMP-CONFORM-008</code> are a category of their own: they state how evidence must be written, and are satisfied by the citing test existing.
+They measure cleanly and mean something different from every other row.</p>
+<p>Two more of the coarse kind, both found from the VM side.
+<code>VM-CONF-005(1)</code> enumerates ten distinct verifier rejections in one clause, so sixteen rejection tests all land on it and the table cannot say which of the ten are reached.
+<code>STD-CORE-006(2)</code> joins an <code>i64</code>/<code>f64</code> whole-cell return to a list of trap conditions — two unrelated obligations, so a test proving the traps cannot cite the clause without also claiming the return, and two citations stay bare for that reason alone.</p>
+<p>A third shape: an obligation with a test but no clause to carry it.
+<code>VM-PORT-006</code> has no clause for "close wakes parked receivers" although that is a real observable with a test — the obligation sits in <code>VM-PORT-005(4)</code>, leaving the <code>VM-PORT-006</code> citation on that test unattributable.
+<code>STD-IO-007</code> likewise has no clause for the handle table's own thread safety, which a test exercises.
+<code>CMP-DRIVER-005(10)</code> states the newer-file/older-reader direction only, so a test reading a v1 sidecar with a current reader has nothing to cite.</p>
+<p>None of this is a coverage problem, and none of it should be fixed by writing a test.
+It is the clause division itself needing a second pass, and the list above is where to start.</p>
+</section>
+<section id="J5PK93Y5PG" data-kind="section">
+<h2>Defects recorded elsewhere</h2>
+<ul>
+<li>Publication is not atomic across the module and its runtime prelude sidecar: if the sidecar's rename succeeds and the module's fails, the new <code>Prelude.rmod</code> stays beside the old module, with no rollback.
+<code>CMP-DRIVER-001(2)</code> and <code>(3)</code> state an intent the implementation does not yet meet, so that rule is knowingly ahead of the code.</li>
+</ul>
+</section>
+</article>

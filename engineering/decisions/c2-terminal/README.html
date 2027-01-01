@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>C2 compiler rule migration</title>
+<article id="895G85FFTJ" data-kind="log">
+<h1>C2 compiler rule migration</h1>
+<p>The superseded chapters preserve the typed control-flow graph, lowering, and standalone verifier used before the shared executable model.
+The executable program and its structured statements now carry the control flow, types, and place facts.
+The compiler pipeline owns verification at the emission boundary.
+The proposed analysis phase and transition harness were withdrawn.</p>
+<p>The compiler architecture chapter owns the executable representation at the phase boundary.
+Semantic passes owns the checked-to-executable transformation, and the pipeline chapter owns the two verification boundaries.
+These three normative owners succeed the former normative chapters in the terminal registry.
+The table identifies the specific rule for each former obligation, including rules in the approved executable IR and Caldril lowering chapters.</p>
+<table>
+<thead>
+<tr><th>Former rule</th><th>Subject</th><th>Current authority</th></tr>
+</thead>
+<tbody>
+<tr id="6X0C7Z19RV" data-kind="table-row"><td><code>CMP-MIR-001</code></td><td>block graph with one entry</td><td><code>CMP-IR-001</code></td></tr>
+<tr id="VJP37ZW90G" data-kind="table-row"><td><code>CMP-MIR-002</code></td><td>closed terminator set</td><td><code>CMP-IR-007</code></td></tr>
+<tr id="F05STQP3YD" data-kind="table-row"><td><code>CMP-MIR-003</code></td><td>temp, constant, or poison operand</td><td><code>CMP-IR-005</code></td></tr>
+<tr id="5AAA5GZDVM" data-kind="table-row"><td><code>CMP-MIR-004</code></td><td>representation and type are separate facts</td><td><code>CMP-IR-005</code></td></tr>
+<tr id="W3R3HWA837" data-kind="table-row"><td><code>CMP-MIR-005</code></td><td>control-flow graph is derived, not stored</td><td><code>CMP-IR-007</code></td></tr>
+<tr id="1PZP94WXBN" data-kind="table-row"><td><code>CMP-MIR-006</code></td><td>exception protection as a side table</td><td><code>CMP-IR-008</code></td></tr>
+<tr id="GRH358VMCR" data-kind="table-row"><td><code>CMP-MIR-007</code></td><td>one-based arena identity</td><td><code>CMP-IR-004</code></td></tr>
+<tr id="T2CR3FDEWB" data-kind="table-row"><td><code>CMP-MIR-008</code></td><td>freeze once, fully terminated</td><td><code>CMP-IR-002</code></td></tr>
+<tr id="B79CEWNE5E" data-kind="table-row"><td><code>CMP-MIR-009</code></td><td>uniform call-site shape</td><td><code>CMP-CALDRIL-LOWER-007</code></td></tr>
+<tr id="J2BNV1ZZKB" data-kind="table-row"><td><code>CMP-MIR-010</code></td><td>cached constant callable</td><td><code>CMP-CALDRIL-LOWER-009</code></td></tr>
+<tr id="0QTJ3V83DA" data-kind="table-row"><td><code>CMP-MIR-LOWER-001</code></td><td>deterministic lowering entry</td><td><code>CMP-CALDRIL-LOWER-001</code></td></tr>
+<tr id="EKECE8V71M" data-kind="table-row"><td><code>CMP-MIR-LOWER-002</code></td><td>storage placement and place writes</td><td><code>CMP-CALDRIL-LOWER-015</code></td></tr>
+<tr id="V4TC5RQGVE" data-kind="table-row"><td><code>CMP-MIR-LOWER-003</code></td><td>cleanup-depth-aware control targets</td><td><code>CMP-CALDRIL-LOWER-008</code></td></tr>
+<tr id="VA46QC3JAQ" data-kind="table-row"><td><code>CMP-MIR-LOWER-004</code></td><td>defer runs at scope exit, LIFO</td><td><code>CMP-CALDRIL-LOWER-008</code></td></tr>
+<tr id="AET09R6Y61" data-kind="table-row"><td><code>CMP-MIR-LOWER-005</code></td><td>unified cleanup-crossing exit</td><td><code>CMP-CALDRIL-LOWER-008</code></td></tr>
+<tr id="50A1V1SMSQ" data-kind="table-row"><td><code>CMP-MIR-LOWER-006</code></td><td>try/catch/finally region shape</td><td><code>CMP-CALDRIL-LOWER-017</code></td></tr>
+<tr id="RD5E9N0KTY" data-kind="table-row"><td><code>CMP-MIR-LOWER-007</code></td><td>call target resolution and argument assembly</td><td><code>CMP-CALDRIL-LOWER-007</code></td></tr>
+<tr id="2JBH35H0QZ" data-kind="table-row"><td><code>CMP-MIR-LOWER-008</code></td><td>construction order and ABI storage uniformity</td><td><code>CMP-CALDRIL-LOWER-006</code></td></tr>
+<tr id="36402PFD5K" data-kind="table-row"><td><code>CMP-MIR-LOWER-009</code></td><td>diagnose-and-poison vs. compiler defect</td><td><code>CMP-CALDRIL-LOWER-012</code></td></tr>
+<tr id="E8K738S16P" data-kind="table-row"><td><code>CMP-MIR-VERIFY-001</code></td><td>Total, non-mutating check with a bounded structured result</td><td><code>CMP-IR-002</code></td></tr>
+<tr id="3VMCFJ7VGS" data-kind="table-row"><td><code>CMP-MIR-VERIFY-002</code></td><td>Verification at pipeline and emission boundaries</td><td><code>CMP-PIPELINE-005</code></td></tr>
+<tr id="Z0DAPPWSRS" data-kind="table-row"><td><code>CMP-MIR-VERIFY-003</code></td><td>A verification failure is a compiler defect, not a diagnostic</td><td><code>CMP-IR-002</code></td></tr>
+<tr id="JKQFWRT8MF" data-kind="table-row"><td><code>CMP-MIR-VERIFY-004</code></td><td>Whole-program invariants bracket the per-body pipeline</td><td><code>CMP-IR-004</code></td></tr>
+<tr id="G2BQ32ARG7" data-kind="table-row"><td><code>CMP-MIR-VERIFY-005</code></td><td>Each body is verified through a staged, fail-fast pipeline</td><td><code>CMP-IR-002</code></td></tr>
+<tr id="F1T1HKD32Y" data-kind="table-row"><td><code>CMP-MIR-VERIFY-006</code></td><td>Structural shape: block layout, parameter locals, local layout</td><td><code>CMP-IR-024</code></td></tr>
+<tr id="HFN8XQ69DN" data-kind="table-row"><td><code>CMP-MIR-VERIFY-007</code></td><td>Control-flow and exception-region validity</td><td><code>CMP-IR-008</code></td></tr>
+<tr id="21GM5CHMG5" data-kind="table-row"><td><code>CMP-MIR-VERIFY-008</code></td><td>Typing against frozen facts; poison and error-recovery types are always rejected</td><td><code>CMP-IR-005</code></td></tr>
+<tr id="P6V6515WG6" data-kind="table-row"><td><code>CMP-MIR-VERIFY-009</code></td><td>Definite assignment is a forward dataflow fixed point</td><td><code>CMP-IR-006</code></td></tr>
+<tr id="0BSM6WZHN7" data-kind="table-row"><td><code>CMP-ANALYSIS-001</code></td><td>runtime enforcement first</td><td><code>CMP-CALDRIL-LOWER-012</code></td></tr>
+<tr id="1T29W0FE9Z" data-kind="table-row"><td><code>CMP-ANALYSIS-002</code></td><td>proof-backed refusals</td><td><code>CMP-CALDRIL-LOWER-012</code></td></tr>
+<tr id="S7XCXNJWME" data-kind="table-row"><td><code>CMP-ANALYSIS-003</code></td><td>refusals are explained in source terms</td><td><code>CMP-CALDRIL-LOWER-012</code></td></tr>
+</tbody>
+</table>
+<p>Block arenas, numbered temporaries, recovery poison and a separate analysis stage were representation-specific.
+Current verifier and diagnostics rules govern the corresponding executable behavior.
+Checked source evidence, current TypeScript profile tests and native/WebAssembly execution replace the transition-only recording and historical comparison procedures.</p>
+<section id="SWS6QTHQCV" data-kind="section">
+<h2>Representation tests at retirement</h2>
+<table>
+<thead>
+<tr><th>Former suite</th><th>Current evidence</th></tr>
+</thead>
+<tbody>
+<tr><td>ControlFlowGraphTests and MirBuilderClauseConformanceTests</td><td>Explicit block arenas, poison operands, graph predecessor queries and freezing the builder retired with chapters 11 and 13. ControlFlowTests and IrVerifierTests exercise structured jumps, types, references and definite assignment.</td></tr>
+<tr><td>MirVerifierTests</td><td>The clause and verifier-error migration is recorded in <a href="verifier-obligations.html">the obligation map</a>. IrVerifierTests, PlaceTests, StructTests, RecordTests, AuthorityTests, CodedHandlerTests and GenericsTests exercise the corresponding current constructs.</td></tr>
+<tr><td>ParallelMoveSchedulerTests and RegisterPlanTests</td><td>Scratch-register numbering and the old scheduler were private implementation choices. Runtime call results, fixed call windows and frame limits are covered by CompilerExecutionTests, EmissionResourceLimitTests and the register-allocation suite.</td></tr>
+<tr><td>TypeIdentityBuilderTests and EmissionCompilerClauseTests</td><td>Module identities, signatures, frames, specialized instructions and producer refusal are checked in emitted modules and verifier tests. CompilerExecutionTests exercises closed and template bodies on the VM.</td></tr>
+<tr><td>ArrayIterationClauseConformanceTests and StandardWrapperCompilerClauseTests</td><td>CompilerExecutionTests checks specialized array iteration. StandardLibraryEmissionTests inspects the emitted service, fiber, mailbox and collection methods of the built Std module.</td></tr>
+<tr><td>CleanupLoweringTests</td><td>StatementClauseConformanceTests, BackHalfExceptionTests, ErrorCodeCatalogueClauseConformanceTests and CompilerExecutionTests execute cleanup, exception propagation, loop exits and catalogue diagnostics.</td></tr>
+<tr><td>ConstructionAndRuntimeLoweringTests</td><td>Driver tests execute field initialization, closures, imported constructors, generics, task workers, and record equality. CompilerExecutionTests also inspects allocation order and ABI details. RecordEqualityCompilerClauseTests retains its executable cases.</td></tr>
+</tbody>
+</table>
+</section>
+</article>

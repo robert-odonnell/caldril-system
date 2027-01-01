@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Local inference and explicit type contracts</title>
+<article id="5P4DVFAZ9G" data-kind="log">
+<h1>Local inference and explicit type contracts</h1>
+<p>Status: proposed design principle and corpus strategy, 2026-09-24.
+This engineering document is not a claim of complete implementation or a change to normative language rules.
+</p>
+<section id="9SXZRZ8ZEN" data-kind="section">
+<h2>Principle</h2>
+<p><strong>Inference is local; contracts are explicit.</strong></p>
+<p>Native Caldril and TypeScript-to-Caldril should use the same boundary discipline.
+Within a compilation unit, the compiler may infer local types where supported and bounded.
+An independently compiled consumer must receive enough declared type and representation information to compile without inspecting the producer's source or solving inference constraints against its implementation.</p>
+<p>The product target is ordinary, normally checked TypeScript written in a disciplined subset that maps predictably to Caldril.
+It is not arbitrary TypeScript inference compatibility.
+The original corpus behavior is the reference; preserving every original source idiom is no longer a requirement.</p>
+</section>
+<section id="BNS8YYZFBM" data-kind="section">
+<h2>Complete contracts, including declared generics</h2>
+<p>Use "complete explicit contract" rather than treating every exported type as a fully instantiated closed type.
+A declaration such as:</p>
+<pre><code data-lang="caldril">export fn first&lt;T&gt;(values: array&lt;T&gt;) -&gt; T {
+    return values[0];
+}</code></pre>
+<p>has a complete declared relationship even though <code>T</code> is not concrete until instantiation.
+All free type variables must be bound by declared parameters.
+Any required constraints and runtime evidence must be expressible and validated by the supported contract model; mentioning constraints here does not add a constraint language that Caldril does not currently support.</p>
+<p>For a public surface, account transitively for parameters, returns, callback signatures, exposed fields/methods, generic relationships, and any exported values or constants the module format supports.
+Every referenced type must have a portable identity or an explicitly supported structural type encoding.
+No inference hole, private synthesized type identity, or undeclared relationship may escape through a nested field or callback result.</p>
+<p>Explicit source syntax is necessary but not sufficient: its meaning must survive contract emission, import and linking.
+A union annotation whose alternatives are silently erased to an unrestricted carrier is not a complete exported union contract.
+Reject unsupported boundary declarations or implement their contract representation deliberately; do not pretend that naming them fixes the format.</p>
+</section>
+<section id="123MV5H8KG" data-kind="section">
+<h2>Compilation boundaries are not necessarily file boundaries</h2>
+<p>A relative import between files included in one compilation may resolve source declarations within that compilation.
+It is not automatically an RMOD boundary.
+A package or independently compiled module import resolves exported metadata and runtime symbols, not the producer implementation's inferred types.</p>
+<p>For corpus source, use explicit named declarations at exported file APIs too.
+That is a source discipline which makes future separation predictable, even where several files currently compile together.
+Callback types can be provided by an explicit API signature; an inline lambda need not repeat every annotation if the existing contextual checker resolves it unambiguously.
+Add local callback annotations and generic arguments when they remove ambiguity.</p>
+<p>Package import therefore means both:</p>
+<ul>
+<li>Compile against explicit type/signature metadata.</li>
+<li>Link to the implementation's runtime symbols.</li>
+</ul>
+<p>It is not TypeScript's <code>import type</code>, which omits a runtime value import.</p>
+<p>Keep project resolution separate from execution.
+Package imports that bind host services require explicit contracts.
+A loader may also consume compiled generic templates for instantiation.
+That is execution and specialization of declared templates, not source-level inference of an unknown exported API.</p>
+</section>
+<section id="MVZ4QJX3S9" data-kind="section">
+<h2>Anonymous shapes and closures remain implementation details</h2>
+<p>An inferred anonymous object may be useful locally.
+It may even outlive the creating call as a private captured value.
+Its full dynamic lifetime need not be statically visible; storage, capture and lifetime correctness still matter.
+The restriction is that an inferred shape must not become a public contract whose meaning depends on reproducing another compilation's inference.</p>
+<p>For an escaping public object, prefer a named declaration:</p>
+<pre><code data-lang="ts">export interface Range {
+  min: number;
+  max: number;
+}
+
+export function range(): Range {
+  return { min: 10, max: 20 };
+}</code></pre>
+<p>Naming a shape does not prove that every TypeScript interface is representable.
+The declared members must still map to supported Caldril types and calling/storage rules.
+Stable synthesis of public nominal types would need a separate identity, versioning and compatibility policy; it is not an implicit escape hatch.</p>
+<p>A closure has a callable signature and an environment representation:</p>
+<pre><code data-lang="caldril">export fn makePredicate(limit: f64) -&gt; fn(f64) -&gt; bool {
+    return fn(value: f64) =&gt; value &gt; limit;
+}</code></pre>
+<p>Only the callable signature is part of this public type contract.
+Capture layout is private implementation metadata.
+It may still be emitted in RMOD's closure and layout sections so the loader, GC and runtime can execute it correctly.
+"Private" does not mean "absent from the binary" or "irrelevant to lifetime and transfer checks."
+Consumers need not reconstruct it through source inference.</p>
+</section>
+<section id="TDGGS993GC" data-kind="section">
+<h2>Source discipline for the corpus</h2>
+<p>Prefer, in order:</p>
+<ol>
+<li>Named public input/output and option types matching their public declarations.</li>
+<li>Explicit callable signatures at APIs and explicit generic arguments where representation would otherwise be ambiguous.</li>
+<li>Checked local annotations and <code>satisfies</code> for finite known shapes.</li>
+<li>Small behavior-preserving source rewrites that make the declared relationships easier to compile, with evidence for each changed runtime expression.</li>
+<li>A bounded compiler correctness repair, contract correction or runtime operation only when the source discipline cannot adequately solve the demonstrated case.</li>
+</ol>
+<p>No <code>any</code>, diagnostic suppression, double assertions, weakened TypeScript settings or invented declarations.
+Do not rewrite solely to conceal a compiler correctness bug: retain its reproducer and repair or explicitly account for the defect.
+Annotations that emit the same JavaScript are useful evidence but can still make unsound assertions; the normal TypeScript check and source invariants matter.</p>
+<p>Splitting an expression into typed locals or replacing an inference-heavy helper may be legitimate.
+Preserve evaluation order/count, side effects, aliasing, mutation, errors, defaults, and externally observable outputs.
+In particular, moving a property read outside a callback can snapshot a value that used to be read repeatedly.
+A different traversal over reflective data must preserve the actual reachable shapes and behavior, including cycles and ordering where relevant.
+Fewer compiler errors is not equivalence evidence.</p>
+</section>
+<section id="35GS6TTKHP" data-kind="section">
+<h2>Three-way verification for rewrites</h2>
+<p>Keep two distinct experiment modes:</p>
+<ul>
+<li><strong>Annotation-only:</strong> normal TypeScript checks plus identical emitted JS, and compiled execution compared against the untouched original.</li>
+<li><strong>Behavior-preserving rewrite:</strong> normal TypeScript checks plus comparisons of original TypeScript, rewritten TypeScript, and compiled rewritten Caldril.</li>
+</ul>
+<p>The rewritten TypeScript must be tested against the original before a compiler pass can count as success.
+Then the compiled rewrite must match that behavior.
+Record source/configuration hashes, matched input scenarios and separate failures for the rewrite comparison and the compiled execution comparison.</p>
+<p>Geometry and recipe checks remain mandatory but are not a complete check of a source rewrite.
+Include output files, relevant errors and side effects, and targeted probes of ordering/aliasing/default behavior for the expressions changed.
+Include non-default and failure-path scenarios affected by the rewrite.
+Finite tests establish the stated scenarios, not equivalence for arbitrary inputs.</p>
+<p>The current compatibility harness supports compile-only overrides and an untouched-original oracle.
+It does <strong>not</strong> independently execute the rewritten TypeScript and compare all three paths.
+Extend that verification before claiming a rewrite meets the new acceptance gate.
+Dropping <code>--annotation-only</code> alone is not sufficient.
+Keep historical annotation reports and fixtures unchanged.</p>
+</section>
+<section id="K2SJ2K5873" data-kind="section">
+<h2>Implementation audit and acceptance</h2>
+<p>Before enforcing the principle globally, audit export construction, imported contract decoding and signature checking against real independently compiled producer/consumer fixtures.
+The current source already distinguishes portable types and generic references in <a href="../components/caldril-compiler/src/csharp/Caldril.Compiler.Semantics/TypeChecking/ModuleTypeProjector.cs">ModuleTypeProjector</a>.
+The <a href="../spec/60-contracts-and-host-profiles/02-rmod.html">RMOD contract</a> separately describes exports, templates and closure metadata.
+Neither proves every proposed boundary restriction is enforced today.</p>
+<p>Required evidence includes:</p>
+<ul>
+<li>A consumer compiles using the producer artifact with producer source absent.</li>
+<li>Named records, explicit callbacks and supported generic signatures retain their relationships across that boundary.</li>
+<li>Incomplete/unrepresentable public types, including nested anonymous escapes, receive useful producer-side diagnostics rather than a late loader failure.</li>
+<li>Returned closures execute and survive relevant GC/lifetime operations without exposing their environment as a public type.</li>
+<li>Contract changes and fingerprints capture semantically relevant public changes; union/string-choice erasure and unsupported defaults remain explicit gaps.</li>
+</ul>
+<p>Local inference is still real work: generic calls, overloads, contextual objects, union narrowing and captures remain bounded engineering problems.
+The design removes the requirement to infer an API through independent implementations; it does not claim that every locally written TypeScript program becomes easy.</p>
+<p>Track both source adaptation and Required capability growth in the corpus ledger.
+Rewriting a program to need no new machinery is a different result from compiling the original unchanged.
+That distinction, plus total prior investment, must remain visible in any later architectural comparison with QuickJS.</p>
+</section>
+</article>

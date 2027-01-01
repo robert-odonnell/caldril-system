@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Topic ownership</title>
+<article id="DOC-OWNERSHIP" data-kind="governance">
+<h1>Topic ownership</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Topic ownership</td></tr>
+<tr><th>part</th><td>governance</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>1.0</td></tr>
+<tr><th>conformance</th><td>VERIFIED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul></ul></td></tr>
+</table>
+<section id="1VENZQ1RCD" data-kind="section">
+<h2>Ownership matrix</h2>
+<table>
+<thead>
+<tr><th>Question</th><th>Owning part</th></tr>
+</thead>
+<tbody>
+<tr><td>What source text is valid, and what does it mean?</td><td>The TypeScript profile</td></tr>
+<tr><td>How does a grammar become a generated parser?</td><td>Parser Generation</td></tr>
+<tr><td>How is source analyzed, transformed, diagnosed, and emitted?</td><td>Compiler</td></tr>
+<tr><td>How does verified code execute?</td><td>Virtual Machine</td></tr>
+<tr><td>What exact data crosses a component or host boundary?</td><td>Contracts and Host Profiles</td></tr>
+</tbody>
+</table>
+<section id="DOC-OWNERSHIP-001" data-kind="rule">
+<h3>DOC-OWNERSHIP-001 — language semantics</h3>
+<ol>
+<li id="DOC-OWNERSHIP-001(1)" data-kind="clause">The <a href="../../engineering/typescript-evolution/phase-3/03-profile.html">TypeScript profile</a> owns observable source semantics.
+It does not prescribe compiler object models, intermediate representation layouts, or bytecode.</li>
+</ol>
+</section>
+<section id="DOC-OWNERSHIP-002" data-kind="rule">
+<h3>DOC-OWNERSHIP-002 — library behavior</h3>
+<ol>
+<li id="DOC-OWNERSHIP-002(1)" data-kind="clause">The TypeScript profile owns the public signatures and behavior of the library a program sees; the declarations of the library are its source.</li>
+</ol>
+</section>
+<section id="DOC-OWNERSHIP-003" data-kind="rule">
+<h3>DOC-OWNERSHIP-003 — generated parsing</h3>
+<ol>
+<li id="DOC-OWNERSHIP-003(1)" data-kind="clause">
+<p>Parser Generation owns the Rdpg grammar language, analysis, recovery, and generated-parser contract.</p>
+</li>
+<li id="DOC-OWNERSHIP-003(2)" data-kind="clause">The TypeScript profile owns the source syntax a program may use; a grammar file is the parser source and a conformance artifact.</li>
+<li id="DOC-OWNERSHIP-003(3)" data-kind="clause">
+<p>Rdpg documentation does not redefine the source language.</p>
+</li>
+</ol>
+</section>
+<section id="DOC-OWNERSHIP-004" data-kind="rule">
+<h3>DOC-OWNERSHIP-004 — compiler transformations</h3>
+<ol>
+<li id="DOC-OWNERSHIP-004(1)" data-kind="clause">
+<p>Compiler owns phase inputs and outputs, lowering, diagnostics, poison rules, and emission.</p>
+</li>
+<li id="DOC-OWNERSHIP-004(2)" data-kind="clause">
+<p>A compiler lowering must preserve the observable semantics the TypeScript profile owns.</p>
+</li>
+</ol>
+</section>
+<section id="DOC-OWNERSHIP-005" data-kind="rule">
+<h3>DOC-OWNERSHIP-005 — machine execution</h3>
+<p>Virtual Machine owns values, execution, traps, verification, memory, scheduling, isolate supervision, and runtime enforcement.</p>
+</section>
+<section id="DOC-OWNERSHIP-006" data-kind="rule">
+<h3>DOC-OWNERSHIP-006 — shared contracts</h3>
+<ol>
+<li id="DOC-OWNERSHIP-006(1)" data-kind="clause">
+<p>Contracts and Host Profiles owns RMOD, opcodes, intrinsics, service protocols, and host embedding.</p>
+</li>
+<li id="DOC-OWNERSHIP-006(2)" data-kind="clause">
+<p>A producer and consumer link to the same contract; neither restates it as a private format.</p>
+</li>
+</ol>
+</section>
+</section>
+<section id="B88BTXR6TB" data-kind="section">
+<h2>Trace through the system</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Language["TypeScript profile"]
+    CST["Syntax tree"]
+    HIL["HIL"]
+    IR["Executable IR"]
+    RMOD["RMOD"]
+    VM["VM execution"]
+
+    Language --&gt; CST --&gt; HIL --&gt; IR --&gt; RMOD --&gt; VM</code></pre>
+<p>A feature may therefore have several rules with different owners.
+For example, the TypeScript profile defines the observable behavior of iteration, Compiler defines its canonical lowering, Contracts defines the emitted operations, and Virtual Machine defines their execution.
+Those rules link; they do not duplicate one another.</p>
+</section>
+<section id="R1X89C8MTN" data-kind="section">
+<h2>Conformance</h2>
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr><td>DOC-OWNERSHIP-001, DOC-OWNERSHIP-002, DOC-OWNERSHIP-003, DOC-OWNERSHIP-004, DOC-OWNERSHIP-005, DOC-OWNERSHIP-006</td><td><code>spec/README.html</code> and each part index, checked by <code>eng/check-docs.ps1</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

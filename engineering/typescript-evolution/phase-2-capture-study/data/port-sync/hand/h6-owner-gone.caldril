@@ -1,0 +1,49 @@
+// H6: failures a writer can meet.
+//  (a) the owner has never served (no mailbox yet): the write fails at once;
+//  (b) the owner retired and closed its mailbox: send returns false, the write fails as busy;
+//  (e) the owner task finished while a writer of the same isolate still holds the closure;
+//  (c) a value of the wrong type, sent by hand: the owner answers typeMismatch;
+//  (d) an unknown binding id: unknownBinding.
+// Every failure is a ServiceFailed trap in the writer, which it can catch; the owner is unharmed.
+using Std;
+async fn tryWrite(label: string, write: fn() -> void) -> i32 {
+  try { write(); Console.println(label.concat(": applied")); }
+  catch (ServiceFailed) { Console.println(label.concat(": ServiceFailed")); }
+  return 0;
+}
+async fn run() -> i32 {
+  let s = capture<string>("a");
+  // (a) spawn a writer and join it without serving: Fib.join parks, so this task never drains.
+  let early = Fib.spawn(fn() -> i32 {
+    try { s.set("early"); } catch (ServiceFailed) { Console.println("a: ServiceFailed (owner not serving)"); }
+    return 0;
+  });
+  Fib.join(early);
+  // normal case
+  await tryWrite("ok", fn() -> void { s.set(s.get().concat("b")); });
+  // (c) and (d): raw requests through the same capability
+  let raw = Fib.spawn(fn() -> i32 {
+    let client = BindingService.of(s.owner.inbox[0]);
+    let wrong = client.update(s.id, BindingWire.encode(@to_object<f64>(1.5)));
+    @print_i32(@result_error(wrong));          // 2 typeMismatch
+    let unknown = client.update(99, BindingWire.encode(@to_object<string>("z")));
+    @print_i32(@result_error(unknown));        // 1 unknownBinding
+    let garbage = client.update(s.id, new array<u8>(2));
+    @print_i32(@result_error(garbage));        // 4 badRequest
+    return 0;
+  });
+  // serve until the raw task is done (three requests)
+  Bindings.serveNext(); Bindings.serveNext(); Bindings.serveNext();
+  Fib.join(raw);
+  Console.println(s.get());                    // ab: none of the bad requests changed it
+  // (b) retire, then a writer tries
+  Bindings.retire();
+  let late = Fib.spawn(fn() -> i32 {
+    try { s.set("late"); } catch (ServiceFailed) { Console.println("b: ServiceFailed (mailbox closed)"); }
+    return 0;
+  });
+  Fib.join(late);
+  Console.println(s.get());                    // ab
+  return 0;
+}
+fn main() -> i32 { return run().get(); }

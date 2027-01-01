@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Contracts and host profiles</title>
+<article id="CONTRACT-INDEX" data-kind="specification-index">
+<h1>Contracts and host profiles</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Contracts and host profiles</td></tr>
+<tr><th>part</th><td>contracts-and-host-profiles</td></tr>
+<tr><th>authority</th><td>NORMATIVE</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>NOT-REQUIRED</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>DOC-AUTHORITY</li></ul></td></tr>
+</table>
+<p>This part owns boundaries shared by components or hosts.
+Contract definitions use implementation-neutral notation.
+Each contract chapter names its actual owner and compatibility proof; it does not imply that generated language views exist when they do not.</p>
+<section id="AWGEBZ4YX9" data-kind="section">
+<h2>Chapters</h2>
+<table>
+<thead>
+<tr><th align="right">No.</th><th>Chapter</th><th>Current authority</th><th>Scope</th></tr>
+</thead>
+<tbody>
+<tr><td align="right">01</td><td><a href="01-contract-discipline.html">Contract discipline</a></td><td>APPROVED</td><td>ownership, versioning, synchronization, and compatibility proof</td></tr>
+<tr><td align="right">02</td><td><a href="02-rmod.html">RMOD</a></td><td>APPROVED</td><td>envelope, sections, identities, schemas, validation, and publication</td></tr>
+<tr><td align="right">03</td><td><a href="03-opcode-contract.html">Opcode contract</a></td><td>DRAFT</td><td>numbering, encoding, operands, register windows, and verifier-visible effects</td></tr>
+<tr><td align="right">04</td><td><a href="04-intrinsic-contract.html">Intrinsic contract</a></td><td>APPROVED</td><td>IDs, arity, typed declarations, lifecycle, and failure modes</td></tr>
+<tr><td align="right">05</td><td><a href="05-world-service-protocols.html">World-service protocols</a></td><td>APPROVED</td><td>request/reply envelopes, correlation, errors, cancellation, and versioning</td></tr>
+<tr><td align="right">06</td><td><a href="06-port-delegation.html">Port delegation protocol</a></td><td>APPROVED</td><td>transfer of port authority between isolates and child-local handle minting</td></tr>
+<tr><td align="right">07</td><td><a href="07-host-abi.html">Host ABI</a></td><td>APPROVED</td><td>lifecycle, module loading, grants, drive, services, exits, and diagnostics</td></tr>
+<tr><td align="right">08</td><td><a href="08-native-run-profile.html">Native run profile</a></td><td>APPROVED</td><td>host-owned process, machine-owned threads, polling, and shutdown</td></tr>
+<tr><td align="right">09</td><td><a href="09-wasm-step-profile.html">WASM step profile</a></td><td>APPROVED</td><td>host-driven stepping, single-thread realization, wake integration, and fairness</td></tr>
+<tr><td align="right">10</td><td>Replay profile</td><td>—</td><td>recorded inputs, ordering, clock/randomness, and deterministic reproduction</td></tr>
+<tr><td align="right">11</td><td><a href="11-host-supplied-substrate.html">Host-supplied execution substrate</a></td><td>DRAFT</td><td>generalising the host seam from execution contexts to pages and collection policy</td></tr>
+<tr><td align="right">12</td><td><a href="12-host-natives.html">Host natives ABI</a></td><td>APPROVED</td><td>registration, grants, bindings, witnesses, calls, host objects, and typed results</td></tr>
+<tr><td align="right">13</td><td><a href="13-value-intrinsics.html">Value intrinsics</a></td><td>APPROVED</td><td>what the cast, boxing, equality, math, string, array and result intrinsics do</td></tr>
+<tr><td align="right">14</td><td><a href="14-standard-services.html">Standard services</a></td><td>APPROVED</td><td>what the console, file, clock and argument services of the standard hosts do</td></tr>
+</tbody>
+</table>
+<p>An unlinked row is a planned chapter and has no authority.</p>
+<p><a href="service-wire-vectors.html">Shared service wire vectors</a> describes the byte fixtures used by the .NET, browser and TypeScript service codecs.</p>
+</section>
+<section id="J8HZG85ZV8" data-kind="section">
+<h2>Contract boundary</h2>
+<pre><code data-lang="mermaid">flowchart LR
+    Compiler["Compiler"] --&gt; RMOD["RMOD contract"] --&gt; VM["VM"]
+    Prelude["Intrinsic table"] --&gt; Intrinsics["Intrinsic contract"] --&gt; VM
+    Host["Host"] &lt;--&gt; HostABI["Host ABI"] &lt;--&gt; VM
+    Services["World services"] &lt;--&gt; Protocols["Service protocols"] &lt;--&gt; VM</code></pre>
+</section>
+<section id="NX45W0KRPD" data-kind="section">
+<h2>Host profiles</h2>
+<p>A profile specifies how a host realizes the same machine semantics.</p>
+<ul>
+<li>The native run profile permits machine-owned OS threads and blocking at the host scheduler boundary.</li>
+<li>The WASM step profile is host-driven and may time-slice all isolates on one host thread.</li>
+<li>Program-visible isolate semantics do not depend on the selected profile.</li>
+</ul>
+</section>
+</article>

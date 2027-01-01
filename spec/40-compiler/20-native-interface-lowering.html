@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Native interface lowering</title>
+<article id="CMP-NATIVE" data-kind="specification">
+<h1>Native interface lowering</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>Native interface lowering</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>APPROVED</td></tr>
+<tr><th>version</th><td>0.2</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li></ul></td></tr>
+</table>
+<section id="DEQ49HD3DW" data-kind="section">
+<h2>Purpose</h2>
+<p>This chapter owns how the compiler turns native interfaces (section 8.9 of the TypeScript profile) into what a module carries for its host: a Native import per native a module calls, the <code>CALL_NATIVE</code> instruction at each call site, and the type witnesses and interface bases the host and the machine read.
+The encoding is <code>RMOD-NATIVE</code>.</p>
+</section>
+<section id="9YW4J3ZGGT" data-kind="section">
+<h2>Input and output</h2>
+<p>The input is a type-checked program whose calls resolve to natives.
+The output is the module's Native imports, its <code>CALL_NATIVE</code> instructions, and its <code>NATIVE_TYPES</code> section.</p>
+</section>
+<section id="Q09N1A4RN3" data-kind="section">
+<h2>Rules and invariants</h2>
+<section id="CMP-NATIVE-001" data-kind="rule">
+<h3>CMP-NATIVE-001 — A native is imported at a call site</h3>
+<ol>
+<li id="CMP-NATIVE-001(1)" data-kind="clause">Collect native operations used by the program and every library it links.
+Include instance and static methods, property operations and <code>create&lt;T&gt;()</code>.
+An interface declaration alone adds no import.
+Keep a library's imports even when the program never calls the function that uses them.
+The loader checks those imports too.</li>
+<li id="CMP-NATIVE-001(2)" data-kind="clause">Merge identical native imports across the link.
+Each <code>CALL_NATIVE</code> names the resulting import.
+Require one version per native library.
+Refuse conflicting signatures, invocation kinds or rights for the same operation before emitting the program (VM-NATIVE-001).</li>
+<li id="CMP-NATIVE-001(3)" data-kind="clause">A call's arguments are the method's receiver, when it has one, then its parameters, the defaults of omitted ones included, in the order <code>CALL_NATIVE</code>'s convention takes them (<code>VM-NATIVE-003</code>).</li>
+<li id="CMP-NATIVE-001(4)" data-kind="clause">The import's symbol is the method's contract name or <code>Interface.method</code>; its rights are the declaring interface's grants and the method's own; its interface is the one that declares the method, so a base method called on a derived receiver imports the base's native.</li>
+<li id="CMP-NATIVE-001(5)" data-kind="clause">A library's HIL object carries native identities, versions, grants, bases, factories, operations, signatures and the record types they use.
+Resolve a call to a library's native operation against those contracts.
+Emit the native import and <code>CALL_NATIVE</code> in the linked image.
+The bodyless method has no ordinary callable import.</li>
+</ol>
+<p><strong>Why.</strong>
+The host checks the same library requirements regardless of which callers the linker keeps.
+Requiring the full tuple to agree keeps calls with different receiver interfaces, calling conventions or rights from sharing a binding.</p>
+</section>
+<section id="CMP-NATIVE-002" data-kind="rule">
+<h3>CMP-NATIVE-002 — Signatures in the contract spelling</h3>
+<ol>
+<li id="CMP-NATIVE-002(1)" data-kind="clause">A Native import records the declared signature without the receiver, in the contract spelling: a union keeps its members and a string choice its choices.</li>
+<li id="CMP-NATIVE-002(2)" data-kind="clause">It records the declaring interface's closed type, which is the receiver's type for a method and the made type for a factory.</li>
+</ol>
+</section>
+<section id="CMP-NATIVE-003" data-kind="rule">
+<h3>CMP-NATIVE-003 — Type witnesses</h3>
+<ol>
+<li id="CMP-NATIVE-003(1)" data-kind="clause">Write a witness for every record, class and tuple reached from a native call's signature.
+Follow fields, tuple elements, union members, array elements, type arguments and derived classes across all linked libraries.
+A TypeScript module that passes <code>object</code>, itself or through a library it uses, reaches the class of every object literal it has.
+A TypeScript library records its native interface contracts and their record types in its HIL object, including declarations without callers.</li>
+<li id="CMP-NATIVE-003(2)" data-kind="clause">A witness names the type and every field of its layout, in layout order with a class's inherited fields first, each with its source name and its declared type in the contract spelling.</li>
+<li id="CMP-NATIVE-003(3)" data-kind="clause">Reference: Omission of <code>NATIVE_TYPES</code> follows <code>RMOD-NATIVE-002(4)</code>, including the interface-base metadata required even when no native is called.</li>
+</ol>
+</section>
+<section id="CMP-NATIVE-004" data-kind="rule">
+<h3>CMP-NATIVE-004 — Native interface bases</h3>
+<ol>
+<li id="CMP-NATIVE-004(1)" data-kind="clause">A module writes, for each local native interface that has bases, the interface and its bases.</li>
+<li id="CMP-NATIVE-004(2)" data-kind="clause">A module none of whose native interfaces has bases writes none, and its <code>NATIVE_TYPES</code> section, if any, is exactly what <code>CMP-NATIVE-003</code> writes.</li>
+</ol>
+</section>
+</section>
+<section id="7VPB3G8ASA" data-kind="section">
+<h2>Diagnostics</h2>
+<p>A class implementing a native interface, a native interface extending an interface that is not native, a native signature holding a function type or a generic type parameter, and <code>create&lt;T&gt;()</code> without exactly one native interface type argument and no arguments are refused (section 8.9 of the TypeScript profile).</p>
+</section>
+<section id="FV089GB4XX" data-kind="section">
+<h2>Conformance</h2>
+<!-- Generated by eng/generate-conformance.ps1 from the // spec: links in tests. Do not edit by hand. -->
+<table>
+<thead>
+<tr><th>Rule</th><th>Evidence</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr id="M197S4XBKS" data-kind="table-row"><td>CMP-NATIVE-001(1)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>NativeLibraryTests.AnOverloadTellsNamedValuesFromARecordByItsFirstArgument</code>, <code>NativeLibraryTests.AProgramImportsCreateBesideTheInterface</code>, <code>NativeLibraryTests.AProgramTellsALibrarysHandleFromItsClass</code></td><td>structural</td></tr>
+<tr id="0V77YQGM3A" data-kind="table-row"><td>CMP-NATIVE-001(2)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>NativeInterfaceTests.AMapsMembersAreTheHostsMethods</code>, <code>NativeInterfaceTests.EntriesAreTheHostsStaticConversion</code>, <code>NativeInterfaceTests.ItsImportsAreTheOnesARillModuleMakes</code>, <code>NativeInterfaceTests.PropertiesAndAnIndexerAreTheHostsAccessorMethods</code>, <code>NativeLibraryTests.AProgramsImportsAreTheLibrarysOwn</code>, <code>NativeLibraryTests.AProgramUsesTheStaticsPropertiesMapsAndRecordsOfALibrary</code>, <code>NativeStaticsTests.ItsImportsAreTheOnesARillModuleMakes</code></td><td>structural</td></tr>
+<tr id="ERN6341Q6Y" data-kind="table-row"><td>CMP-NATIVE-001(3)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="PC3FQ82HK0" data-kind="table-row"><td>CMP-NATIVE-001(4)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code>, <code>NativeCrossingTests.RecordsAreTheOnesARillModuleTells</code>, <code>NativeInterfaceTests.AMapsMembersAreTheHostsMethods</code>, <code>NativeInterfaceTests.EntriesAreTheHostsStaticConversion</code>, <code>NativeInterfaceTests.ItsImportsAreTheOnesARillModuleMakes</code>, <code>NativeInterfaceTests.PropertiesAndAnIndexerAreTheHostsAccessorMethods</code>, <code>NativeLibraryTests.AProgramsImportsAreTheLibrarysOwn</code>, <code>NativeMetadataTests.ANativeInterfaceExtendsNativeInterfaces</code>, <code>NativeStaticsTests.ItsImportsAreTheOnesARillModuleMakes</code></td><td>structural</td></tr>
+<tr id="4BQ1CB5CEK" data-kind="table-row"><td>CMP-NATIVE-001(5)</td><td><code>LinkedNativeTests.DirectNativeCallsThroughAReferenceUseTheDeclaredSymbolsSignaturesAndGrants</code></td><td>structural</td></tr>
+<tr id="EVB9M15KRP" data-kind="table-row"><td>CMP-NATIVE-002(1)</td><td><code>NativeInterfaceTests.AMapsMembersAreTheHostsMethods</code>, <code>NativeInterfaceTests.ItsImportsAreTheOnesARillModuleMakes</code>, <code>NativeInterfaceTests.PropertiesAndAnIndexerAreTheHostsAccessorMethods</code>, <code>NativeStaticsTests.ItsImportsAreTheOnesARillModuleMakes</code></td><td>structural</td></tr>
+<tr id="XJS57TKV5Z" data-kind="table-row"><td>CMP-NATIVE-002(2)</td><td><code>NativeInterfaceTests.ABaseInterfacesAreTheOnesARillModuleWrites</code>, <code>NativeInterfaceTests.AMapsMembersAreTheHostsMethods</code>, <code>NativeInterfaceTests.ItsImportsAreTheOnesARillModuleMakes</code>, <code>NativeInterfaceTests.PropertiesAndAnIndexerAreTheHostsAccessorMethods</code>, <code>NativeStaticsTests.ItsImportsAreTheOnesARillModuleMakes</code></td><td>structural</td></tr>
+<tr id="EKMWGB5YWC" data-kind="table-row"><td>CMP-NATIVE-003(1)</td><td><code>NativeCrossingTests.AHandleBesideARecordIsTheUnionARillModuleTells</code>, <code>NativeCrossingTests.AnObjectTypeWrittenInPlaceIsNamedByItsPlace</code>, <code>NativeCrossingTests.ATypeMayContainItselfThroughRecords</code>, <code>NativeCrossingTests.AValueCrossesUnchanged</code>, <code>NativeCrossingTests.RecordsAreTheOnesARillModuleTells</code>, <code>NativeCrossingTests.TuplesAreTheOnesARillModuleTells</code>, <code>NativeInterfaceTests.EntriesAreTheHostsStaticConversion</code>, <code>NativeLibraryTests.ALibraryExportsTheRecordsOnlyAUnionReaches</code>, <code>NativeLibraryTests.ALibraryNeedNotCallTheInterfacesItDeclares</code>, <code>NativeLibraryTests.AnObjectMadeInTheProgramIsDescribedForALibrarysNative</code>, <code>NativeLibraryTests.AnOverloadTellsNamedValuesFromARecordByItsFirstArgument</code>, <code>NativeLibraryTests.AProgramGivesALibrarysInterfaceEntries</code>, <code>NativeLibraryTests.AProgramUsesTheStaticsPropertiesMapsAndRecordsOfALibrary</code>, <code>NativeMetadataTests.NativeTypesWitnessUnexportedRecordsUnionArmsAndSubclasses</code></td><td>structural</td></tr>
+<tr id="QDCRGM12PE" data-kind="table-row"><td>CMP-NATIVE-003(2)</td><td><code>NativeMetadataTests.NativeTypesWitnessUnexportedRecordsUnionArmsAndSubclasses</code></td><td>structural</td></tr>
+<tr id="89T8SBAAGD" data-kind="table-row"><td>CMP-NATIVE-003(3)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
+<tr id="BNV273M133" data-kind="table-row"><td>CMP-NATIVE-004(1)</td><td><code>NativeInterfaceTests.ABaseInterfacesAreTheOnesARillModuleWrites</code>, <code>NativeMetadataTests.ANativeInterfaceExtendsNativeInterfaces</code></td><td>structural</td></tr>
+<tr id="X3P9SMDWFK" data-kind="table-row"><td>CMP-NATIVE-004(2)</td><td><code>NativeInterfaceTests.ABaseInterfacesAreTheOnesARillModuleWrites</code>, <code>NativeMetadataTests.NativeTypesWitnessUnexportedRecordsUnionArmsAndSubclasses</code></td><td>structural</td></tr>
+</tbody>
+</table>
+</section>
+</article>

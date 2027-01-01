@@ -1,0 +1,2 @@
+using Std;
+fn main() -> i32 { let n = Std.abs(-1.0); return 0; }

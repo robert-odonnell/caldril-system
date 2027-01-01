@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>Documentation reset migration ledger</title>
+<article id="J9VCJ3GG7X" data-kind="log">
+<h1>Documentation reset migration ledger</h1>
+<p>Status: active</p>
+<p>This internal ledger ensures that every source document is classified before it leaves the distributed specification.
+It is migration evidence, not specification authority.</p>
+<section id="JX32YMFXPK" data-kind="section">
+<h2>Destination parts</h2>
+<table>
+<thead>
+<tr><th>Destination</th><th>Owns</th></tr>
+</thead>
+<tbody>
+<tr><td><code>spec/00-governance</code></td><td>authority, ownership, terminology, promotion, and documentation rules</td></tr>
+<tr><td><code>spec/10-language</code></td><td>source syntax and observable semantics</td></tr>
+<tr><td><code>spec/20-standard-library</code></td><td>public library behavior</td></tr>
+<tr><td><code>spec/30-parser-generation</code></td><td>Rdpg grammar-to-parser behavior</td></tr>
+<tr><td><code>spec/40-compiler</code></td><td>compiler phases and lowering</td></tr>
+<tr><td><code>spec/50-virtual-machine</code></td><td>machine execution and runtime enforcement</td></tr>
+<tr><td><code>spec/60-contracts-and-host-profiles</code></td><td>shared binary, service, and host boundaries</td></tr>
+</tbody>
+</table>
+</section>
+<section id="N5JJ2G22AC" data-kind="section">
+<h2>Specification intake</h2>
+<table>
+<thead>
+<tr><th>Source</th><th>Principal destinations</th><th>Treatment</th></tr>
+</thead>
+<tbody>
+<tr><td><code>spec/README.html</code></td><td>governance and all part indexes</td><td>Rewrite as the current authority and reading-path index; classify its former locked decisions through their owning parts</td></tr>
+<tr><td><code>00-overview.md</code></td><td>governance, compiler pipeline, contracts</td><td>Split; exclude delivery narrative</td></tr>
+<tr><td><code>01-03-foundation-cst-bind.md</code></td><td>compiler CST and binding; language declarations</td><td>Split by phase and ownership</td></tr>
+<tr><td><code>04-05-hir-typecheck.md</code></td><td>compiler HIR/type checking; language semantic rules</td><td>Split source semantics from compiler representation</td></tr>
+<tr><td><code>06-mir.md</code></td><td>compiler MIR/lowering; language cleanup semantics</td><td>Keep transformations in Compiler and observable behavior in Language</td></tr>
+<tr><td><code>07-emit-and-modules.md</code></td><td>compiler emission, VM loading, RMOD contracts</td><td>Split across three owners</td></tr>
+<tr><td><code>08-driver.md</code></td><td>compiler driver and operational tool documentation</td><td>Move phase contract to Compiler; keep commands operational</td></tr>
+<tr><td><code>09-decisions-and-delivery.md</code></td><td>all parts</td><td>Extract current rules once; keep rationale and delivery history internal</td></tr>
+<tr><td><code>10-normative-constraints.md</code></td><td>all technical parts</td><td>Use as a coverage checklist, not a permanent duplicate summary</td></tr>
+<tr><td><code>11-ports-and-capabilities.md</code></td><td>VM ports/capabilities and service contracts</td><td>Rewritten as draft chapters with settled decisions applied</td></tr>
+<tr><td><code>12-mir-analysis-refusals.md</code></td><td>compiler analysis</td><td>Rewritten as draft until runtime counterparts and analysis exist</td></tr>
+<tr><td><code>13-host-abi.md</code></td><td>contracts and host profiles</td><td>Rewritten as draft native/WASM profile chapters</td></tr>
+<tr><td><code>COMPILER-ARCHITECTURE.md</code></td><td>compiler</td><td>Extract current phase boundaries; exclude implementation-language skeletons</td></tr>
+<tr><td><code>REFRIGERATOR.md</code></td><td>all parts</td><td>Mine current rulings, then retire as consolidated source material</td></tr>
+<tr><td><code>EXAMPLE.md</code></td><td>optional idea source</td><td>No direct migration; promote an idea only through an owning draft chapter</td></tr>
+<tr><td><code>design-00-charter.md</code></td><td>governance</td><td>Replaced by <code>spec/00-governance</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="E6TVXR7MAJ" data-kind="section">
+<h2>Component-document intake</h2>
+<table>
+<thead>
+<tr><th>Source</th><th>Destination or continuing role</th></tr>
+</thead>
+<tbody>
+<tr><td><code>components/caldril-compiler/grammar/Caldril.ebnf</code></td><td>remains the Caldril accepted-syntax authority</td></tr>
+<tr><td><code>components/caldril-compiler/grammar/Caldril-grammar-fix-plan.md</code></td><td>outcomes move to Language/Compiler; plan remains internal intake</td></tr>
+<tr><td><code>compiler/RMOD-V6-*.md</code></td><td>current contract moves to Contracts; compatibility history remains internal</td></tr>
+<tr><td><code>rdpg/docs/architecture.md</code></td><td>Parser Generation system and analysis chapters</td></tr>
+<tr><td><code>engineering/documentation-intake/rdpg/language-reference.md</code></td><td>Parser Generation grammar-language chapter after lexer discrepancies are resolved</td></tr>
+<tr><td><code>engineering/documentation-intake/rdpg/semantics-reference.md</code></td><td>Parser Generation analysis, recovery, and generated-contract chapters</td></tr>
+<tr><td><code>rdpg/docs/cli-reference.md</code></td><td>remains operational documentation</td></tr>
+<tr><td><code>rdpg/docs/contributor-guide.md</code></td><td>remains operational documentation</td></tr>
+<tr><td><code>rdpg/docs/documentation-policy.md</code></td><td>replaced by central governance plus component maintenance checks</td></tr>
+<tr><td>component <code>README.html</code> files</td><td>operational build, test, and usage instructions only</td></tr>
+</tbody>
+</table>
+</section>
+<section id="7V715FN132" data-kind="section">
+<h2>Known alignment work</h2>
+<ul>
+<li>Resolve the exact Rdpg identifier and string-literal rules before promoting its grammar-language chapter.</li>
+<li>Reconcile current language behavior into one chapter per semantic topic.</li>
+<li>Separate standard-library APIs that ship from proposed library directions.</li>
+<li>Move RMOD and intrinsic truth into neutral contract chapters.</li>
+<li>Keep native-thread and WASM-step realization rules in separate host profiles.</li>
+<li>Keep capability grants, budgets, service correlation, port delegation, and the public Host ABI as drafts until their ABIs and conformance exist.</li>
+</ul>
+</section>
+<section id="W31RPCMAR7" data-kind="section">
+<h2>Completion condition</h2>
+<p>The migration is complete when:</p>
+<ol>
+<li>every public chapter is indexed and carries valid authority metadata;</li>
+<li>every live requirement has one owning chapter and stable rule identifier;</li>
+<li>normative chapters have verified conformance tables;</li>
+<li>no public chapter depends on intake material;</li>
+<li>distributed documentation contains no implementation-history rationale;</li>
+<li>the documentation validation gate passes; and</li>
+<li>intake files are removed or retained only in the private engineering store.</li>
+</ol>
+</section>
+</article>

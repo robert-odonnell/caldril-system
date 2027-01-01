@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="kn-format" content="fragments/1">
+<title>From the HIL to the VM</title>
+<article id="CMP-HILVM" data-kind="specification">
+<h1>From the HIL to the VM</h1>
+<table data-kind="front-matter">
+<tr><th>title</th><td>From the HIL to the VM</td></tr>
+<tr><th>part</th><td>compiler</td></tr>
+<tr><th>authority</th><td>DRAFT</td></tr>
+<tr><th>version</th><td>0.1</td></tr>
+<tr><th>conformance</th><td>PARTIAL</td></tr>
+<tr><th>replaces</th><td></td></tr>
+<tr><th>depends-on</th><td><ul><li>CMP-INDEX</li><li>CMP-IR</li><li>CMP-DRIVER</li><li>CONTRACT-RMOD</li></ul></td></tr>
+</table>
+<section id="QT1G4CN99M" data-kind="section">
+<h2>Model</h2>
+<section id="4XJKV9E783" data-kind="section">
+<h3>Input and result</h3>
+<p><code>caldril-compile compile</code> uses HIL for every TypeScript project. The default level is 4 (CMP-HIL-001).
+The toolchain supplies <code>Caldril.TypeScript.Runtime.rhil</code> (CMP-HIL-002).
+The input includes sources, declarations, any linked modules and, for an executable, an entry file.
+The high-level intermediate language (HIL) describes source operations independently of machine storage.
+A library publishes a checked HIL object.
+A program links its objects and lowers the combined HIL into one <code>Caldril.Backend.Ir.ExecutableProgram</code>.
+Success gives a verified RMOD image.
+A failed build gives diagnostics and no image.
+<code>--metadata</code> returns source information after the HIL checks, before executable lowering.</p>
+</section>
+<section id="ASQGP6XF5E" data-kind="section">
+<h3>Stages</h3>
+<p>Paths start at <code>caldril-compiler/src/csharp</code>.
+<code>Hil</code>, <code>HilLowering</code> and <code>Runtime</code> are under <code>Caldril.TypeScript.Frontend</code>.</p>
+<table>
+<thead>
+<tr><th>Order</th><th>Work</th><th>Code</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Resolve HIL references and check the project against their declarations.</td><td><code>Hil/HilCompilation.cs</code>, <code>Hil/HilLink.Inputs.cs</code>, <code>Hil/HilProject.cs</code></td></tr>
+<tr><td>2</td><td>Build modules, functions, bindings, operations and regions.</td><td><code>Hil/HilCompiler.cs</code>, <code>Hil/HilBuilder*.cs</code>, <code>Caldril.Hil/Model.cs</code></td></tr>
+<tr><td>3</td><td>Compute effects, settle facts, compare source order and verify HIL.</td><td><code>Caldril.Hil/Effects.cs</code>, <code>Hil/HilFacts.cs</code>, <code>Hil/HilOrder.cs</code>, <code>Caldril.Hil/Verifier.cs</code></td></tr>
+<tr><td>4</td><td>Apply the level and collect refusals.</td><td><code>Caldril.Hil/Bans.txt</code>, <code>Caldril.Hil/Traits.cs</code>, <code>Caldril.Hil/Bans.cs</code>, <code>Hil/LevelMessages.cs</code></td></tr>
+<tr><td>5</td><td>Publish the library object, or lower the linked program.</td><td><code>Hil/HilObject.cs</code>, <code>Hil/HilLink.cs</code>, <code>HilLowering/ProgramLowering.cs</code>, <code>HilLowering/FunctionLowering.cs</code></td></tr>
+<tr><td>6</td><td>Check references, emit, attach publication data and verify the image and links.</td><td><code>Hil/HilCompilation.cs</code>, <code>Caldril.Backend/Emission</code>, <code>Caldril.Rmod.Assembler/Modules/ModuleVerifier.cs</code></td></tr>
+</tbody>
+</table>
+<p>Library bindings live in <code>HilLowering/Library.cs</code> and <code>Runtime/RuntimeLibrary*.cs</code>.
+The linked helpers live in <code>Caldril.TypeScript.Runtime/Library</code>.
+The reference interpreter is <code>Caldril.Hil.Run</code>.
+The generator in <code>caldril-compiler/tests/Caldril.Hil.Combine</code> compares that interpreter with emitted code.</p>
+</section>
+<section id="KCVAN6AX4T" data-kind="section">
+<h3>Emission</h3>
+<p><code>Caldril.Backend/Emission/ModuleEmitter.cs</code> takes the executable IR of the linked program.
+It verifies the IR, lowers async functions and emits the functions.
+The assembler finalizes the image.
+A debug build also supplies names for the <code>.rdbg</code> file.
+The frontend completes the published contract and checks the image against its references.</p>
+</section>
+<section id="01KSPA203P" data-kind="section">
+<h3>Values</h3>
+<p>Each implementation file gives one HIL module with a start function.
+The emitter combines the project into one VM module.
+A function contains ordered operations.
+A region holds the steps of a branch, loop, handler or other nested computation.
+An operand names a constant, binding, function, class or intermediate result.
+A place identifies the source use.
+A type describes the values expected at a use.
+A layout describes their storage.
+A view describes the operations available through one type.
+A witness supplies the operations of a view for one concrete layout.
+A fact is proven for a use when the compiler can justify it from the checked program, the paths reaching that use and the exclusions of the selected level.
+Only then may it rely on that fact without a run-time check.
+A proven type can select storage, an operator, a member slot or a call target.
+A linked program chooses storage once for each value and applies the rules of the level at which each body was checked.</p>
+</section>
+<section id="12GMZPV8D7" data-kind="section">
+<h3>One indexed read</h3>
+<p>For <code>xs: number[]</code>, TypeScript can give <code>xs[i]</code> the type <code>number</code> even when <code>i</code> is outside the array.
+The use determines what must be proved.</p>
+<table>
+<thead>
+<tr><th>Use</th><th>HIL</th><th>Direct lowering</th></tr>
+</thead>
+<tbody>
+<tr><td><code>xs[i] ?? 0</code></td><td>The use accepts absence.</td><td>Keep the missing value until the choice of branch.</td></tr>
+<tr><td>A numeric use with a surviving bounds proof</td><td>The proof removes <code>InRange</code>.</td><td>The result can occupy a number slot.</td></tr>
+<tr><td>A numeric use without that proof</td><td><code>InRange</code> remains.</td><td>Levels 2 and 3 check at the read. Level 4 refuses this use.</td></tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="HDWQBA6WYP" data-kind="section">
+<h2>Rules</h2>
+<section id="CMP-HIL-003" data-kind="rule">
+<h3>CMP-HIL-003 — Construction and verification</h3>
+<ol>
+<li id="CMP-HIL-003(1)" data-kind="clause">Build bodies only for the project's implementation files.
+Use declarations for checking and for identifying external operations.</li>
+<li id="CMP-HIL-003(2)" data-kind="clause">Survey files before lowering their bodies.
+Give each file its own module and start function.
+Resolve links after the functions have names and places.</li>
+<li id="CMP-HIL-003(3)" data-kind="clause">Compare the operations of each source body and class initializer with the order derived independently from the syntax.
+Retain any difference as a verification failure.</li>
+<li id="CMP-HIL-003(4)" data-kind="clause">Require a unique definition of each temporary and a definition on every path to its use.
+Check captures, code targets, import requests, exits and the results of value branches before lowering.</li>
+</ol>
+</section>
+<section id="CMP-HIL-004" data-kind="rule">
+<h3>CMP-HIL-004 — Facts at a use</h3>
+<ol>
+<li id="CMP-HIL-004(1)" data-kind="clause">Take the TypeScript type at the use.
+Retain the alternatives needed to distinguish literals, absences, sequences, callable signatures and object members.
+A type such as <code>{}</code> can admit a primitive even though the expression <code>{}</code> creates an object.</li>
+<li id="CMP-HIL-004(2)" data-kind="clause">A narrowing assertion records a <code>Claim</code>.
+An assertion that adds no requirement can reuse the operand.</li>
+<li id="CMP-HIL-004(3)" data-kind="clause">Record a doubtful change of interface as a <code>View</code>.
+Record unproved assumptions in <code>Op.Relies</code>.
+A proven change of view needs no source operation.</li>
+<li id="CMP-HIL-004(4)" data-kind="clause">Compare a declared predicate with what its body establishes and an overload result with what the implementation returns.
+Keep <code>PredicateHolds</code> or <code>OverloadHolds</code> where the declaration promises more.
+The declaring module records a successful comparison on the published signature (<code>@predicateProved</code>, <code>@resultProved</code>).
+An importer treats a signature without the record as unproved, whatever module it comes from: level 4 refuses to rely on it, and levels 2 and 3 check the result before the narrower use.
+A use that does not depend on the promise is allowed.
+The published signature also records how the implementation takes a rest parameter; an importer packs the arguments into a fresh array only with that record, and refuses the call without it.</li>
+<li id="CMP-HIL-004(5)" data-kind="clause">To prove a view, account for ownership, hidden hooks, method requirements and writes possible through either type.
+A read-only use can remove a write obligation.
+An undecided comparison leaves a doubt.
+From level 2 check each type argument, written or inferred, against its constraint in the same way: refuse a call through which a writer could reach the caller's array with a wider item type, also inside a record, a container or a callback.
+For <code>Object.assign</code> on a fresh literal, only the outer object is known to be unshared.
+An assignment into an existing target writes through that target and returns the same object.</li>
+<li id="CMP-HIL-004(6)" data-kind="clause">Compute effects over calls, including calls through parameters.
+Record open calls, external packages, host grants, suspension and work started or deferred.</li>
+<li id="CMP-HIL-004(7)" data-kind="clause">Discharge <code>Unchanged</code> only if no intervening event on any reaching path can change the tested member or captured variable.
+Include the effects of callees.</li>
+</ol>
+</section>
+<section id="CMP-HIL-005" data-kind="rule">
+<h3>CMP-HIL-005 — Absence and checks</h3>
+<ol>
+<li id="CMP-HIL-005(1)" data-kind="clause">A read whose consumer handles absence must receive <code>undefined</code> for a missing item or key.
+For example, <code>xs[i] ?? d</code> can select <code>d</code>. A length proof alone cannot prove that an optional capture participated in a regular expression match.</li>
+<li id="CMP-HIL-005(2)" data-kind="clause">Keep a range, key or presence proof only while the facts it needs survive.
+Shortening an array can invalidate a bound even when the index stays fixed.</li>
+<li id="CMP-HIL-005(3)" data-kind="clause">From level 2, check a remaining assumption where the operation depends on it.
+Save the value once.
+Check claims, stale narrowings, overload results and library results before using the narrower type.
+For an unproved predicate used to narrow, compare the answer with a test of the argument.</li>
+<li id="CMP-HIL-005(4)" data-kind="clause">A presence test must see the original value.
+Defer narrowing until a consumer needs the narrower representation.</li>
+<li id="CMP-HIL-005(5)" data-kind="clause">When the only change removes <code>null</code> or <code>undefined</code>, test presence.
+Keep the original present value.</li>
+<li id="CMP-HIL-005(6)" data-kind="clause">For a required array item, check for an integral index in range.
+A write can replace or append.
+Trap on a write that would leave a hole.
+A typed array has a fixed length and cannot append.
+At level 4, refuse a write to one unless its index is proved to be inside that same view, and keep the VM's bounds check (INTRINSIC-013(4)).
+At levels 2 and 3, a write outside the view does nothing, as in JavaScript.</li>
+<li id="CMP-HIL-005(7)" data-kind="clause">For a required dictionary key, test membership before using its value.
+Where absence is allowed, return the missing value on a miss.</li>
+<li id="CMP-HIL-005(8)" data-kind="clause">A failed type check traps with its reason and source place.
+A check with no representation for the required type prevents compilation.</li>
+<li id="CMP-HIL-005(9)" data-kind="clause">A constant with no written type, in no closure and not exported, keeps the value it was given, also one its inferred type leaves out.
+Showing or comparing it needs no check.
+A use that needs the inferred type checks it there.</li>
+<li id="CMP-HIL-005(10)" data-kind="clause">The answer of a function written in place as the test of an array method such as <code>filter</code>, <code>some</code> or <code>find</code>, with no written result type, is tested for truth before it is fitted to a type.</li>
+<li id="CMP-HIL-005(11)" data-kind="clause">When the object after <code>??</code> leaves out a member that the other object has, each keeps its own layout and members.
+Reading the missing member gives <code>undefined</code>, and a use that needs the member's type checks it there.
+Showing the value, copying its keys, writing the member and passing the value on stay allowed; code that then reads a missing member as its type traps there.</li>
+</ol>
+</section>
+<section id="CMP-HIL-006" data-kind="rule">
+<h3>CMP-HIL-006 — Refusals</h3>
+<ol>
+<li id="CMP-HIL-006(1)" data-kind="clause">Match operation traits against <code>Bans.txt</code>.
+All conditions of one <code>when</code> must hold.
+Any matching <code>when</code> suffices.
+A <code>ban</code> or <code>check</code> refuses from its stated level inclusive.
+Below its threshold a <code>check</code> requires a run-time check where the fact is needed.
+An entry without a threshold never refuses.
+A <code>form</code> only describes usage.</li>
+<li id="CMP-HIL-006(2)" data-kind="clause">Retain excluded syntax and library origins through binding and hoisting.
+The exclusions from level 2 include Annex B uses, shared memory and atomic operations.</li>
+<li id="CMP-HIL-006(3)" data-kind="clause">A level exclusion names the use, says “not in Caldril” at the selected level and gives an alternative for that use.
+Keep it distinct from a TypeScript diagnostic and from a missing implementation.</li>
+<li id="CMP-HIL-006(4)" data-kind="clause">Stop on TypeScript errors first.
+Order level diagnostics by input file and source position before applying the error limit.
+Coalesce repeats at the same file, start and ban name.</li>
+<li id="CMP-HIL-006(5)" data-kind="clause">Record an unavailable lowering by reason and, when known, the innermost operation and place.
+A missing body, representation or witness prevents the whole image.</li>
+<li id="CMP-HIL-006(6)" data-kind="clause">Report what the compiler cannot yet represent and how to express the use another way.
+Do not classify a missing implementation as a language restriction.</li>
+<li id="CMP-HIL-006(7)" data-kind="clause">From level 2 refuse <code>Object.assign</code> and <code>Object.defineProperty</code> that add a member absent from the declared type of an existing target.
+Advise spreading into a fresh object or declaring the member.
+For fields on functions give a separate refusal and advise an object with a method.
+Refuse a base chosen at run time and advise extending a named class (CMP-HIL-014).
+Give one refusal per use when a more general exclusion also covers it.
+These exclusions do not apply to level 1.</li>
+<li id="CMP-HIL-006(8)" data-kind="clause">From level 2 refuse every decorator, both standard and under <code>experimentalDecorators</code>, with or without decorator metadata.
+This covers classes, instance and static methods, fields, getters, setters, auto-accessors, private members and parameters wherever TypeScript accepts them.
+A decorator can replace a class or member while the program loads.
+Even a decorator that returns nothing can keep and call the original.
+Report one level refusal at each decorator, including each in a stack or group, and advise writing the call in the method or using a table for registration.
+Level 1 keeps its existing decorator semantics.</li>
+<li id="CMP-HIL-006(9)" data-kind="clause">From level 2 refuse, each with its replacement: a global of the host that is only declared, such as <code>document</code>, <code>fetch</code> or <code>performance</code>, unless the program, a linked module or a granted service supplies it; <code>localeCompare</code> with <code>undefined</code> for its locale;an omitted item in an array literal (a destructuring pattern may still skip one); arithmetic, <code>++</code> and <code>--</code> on a value of type <code>any</code>; a cast, stored callback or spread that no run-time test can check.
+Without a test, such a value would carry a type that nothing established.</li>
+<li id="CMP-HIL-006(10)" data-kind="clause">Report Temporal, <code>Intl</code> formatting, collation with a named locale and <code>normalize</code> as library features that are not available yet, not as exclusions.
+<code>localeCompare</code> without a locale has one order, which no host changes: letters first, whatever their case and accents, then accents, then lower case before upper.
+Space and punctuation come before digits, and digits before letters.
+Letters of a script other than Latin follow in the order of their code points.
+Only the same text gives 0.</li>
+<li id="CMP-HIL-006(11)" data-kind="clause">From level 2 refuse, each with its replacement: <code>declare global</code>; a <code>declare module</code> that adds members to a module; an interface merged into a class that neither the class nor its bases implement in full; a constructor that returns another object; a <code>let</code> or <code>const</code> of one switch clause used in another; <code>this</code> or <code>super</code> used while the arguments of <code>super(...)</code> are computed, also through an arrow called there; a computed class key that reads a <code>const</code> declared after the class.
+Each would otherwise use a value or a member that nothing has made, or drop the object a constructor returned.
+A declared host binding, an empty module declaration and a key that only names a type stay in.</li>
+<li id="CMP-HIL-006(12)" data-kind="clause">Follow a shared value through function results, promises, callback parameters and results, parameter defaults, the sides of a conditional or logical expression, union members and dictionary entries, and apply the bans on views there as at a direct placement.
+From level 2 refuse a write that can break the source's type, a readonly member exposed for writing, and an optional member that the source does not mention.
+An object made by <code>new C()</code> in that place is no instance of a derived class, so at levels 2 and 3 a readonly optional member that <code>C</code> does not declare is absent and the view stays in.
+From level 4 refuse a wider writable view.
+A readonly destination, a consumer that is seen only to read, and a fresh value stay in.
+The value sent to a generator with <code>next</code> flows into the generator: refuse a view that lets a caller send what the generator does not take.
+A parameter of type <code>unknown</code> takes every argument and also a missing one.</li>
+<li id="CMP-HIL-006(13)" data-kind="clause">From level 2 refuse, each with its replacement: a write that not every overload's parameter type allows; a write through a union that not every remaining member allows; an initially empty array without a type annotation, when an alias, a closure, a generator or an async function that reads it after an <code>await</code> can miss an element type; a write or an in-place reordering of a tuple that can put a value into a position of another type.
+At level 4 also refuse a spread of <code>any</code> or <code>any[]</code> into a typed argument or element.</li>
+<li id="CMP-HIL-006(14)" data-kind="clause">From level 2 refuse, each with its replacement: a class made where another, unrelated class is declared, also as a parameter default or an async result; a <code>Map</code>, or a value whose <code>toString</code> needs an argument, made into text; a joined array that holds a function; a function spread into an object; <code>instanceof</code> with a plain function; a known thenable without the <code>PromiseLike</code> signature given to <code>Promise.resolve</code>, <code>all</code>, <code>allSettled</code>, <code>race</code> or <code>any</code>; <code>yield*</code> over an async iterator that yields promises.
+At level 4 also refuse a filter predicate that states a type without testing the element, and a read of a variable whose only assignment a condition can skip.</li>
+<li id="CMP-HIL-006(15)" data-kind="clause">From level 2 refuse, each with its replacement: a write by a computed key that can reach a named member of another type or a readonly one; the same write in a generic function, checked for the types and keys of each call, also through the generic functions between, where a value read under the same unchanged key fits each member it is copied to; <code>++</code> or <code>--</code> on a member whose declared literal types may not include the result; a write to a member that one side of an intersection declares readonly; a write to the result of a built-in iterator's <code>next()</code>; an inherited static call that reads a private static member through <code>this</code>; a namespace merged with a function that exports <code>name</code>, <code>length</code>, <code>prototype</code>, <code>caller</code> or <code>arguments</code>; an initializer on a catch variable.</li>
+<li id="CMP-HIL-006(16)" data-kind="clause">A fresh record made for a declared type may omit an optional field and take it later.
+Reserve the field's storage without making it present, also through a function result, <code>map</code> and a promise.
+An instance of a class is not such a record, not even when it was just made: at level 4 the class must declare the optional field.
+A copy made by object rest is known to lack the members taken out of it until it is written or escapes.</li>
+<li id="CMP-HIL-006(17)" data-kind="clause">From level 3 refuse every <code>var</code> declaration and advise <code>let</code> or <code>const</code>.
+This holds for a simple name, a destructuring pattern and the head of a <code>for</code>, <code>for…of</code>, <code>for…in</code> or <code>for await</code> loop.
+An ambient <code>declare var</code> declares nothing of the program's own and stays in.</li>
+<li id="CMP-HIL-006(18)" data-kind="clause">From level 2 check the arguments given to <code>setTimeout</code> and <code>setInterval</code> after the delay against the parameters of the handler, also when a spread supplies them.
+Refuse a handler that is text, an argument of another type and a missing required argument, and advise passing a function with matching arguments.
+Arguments that the handler does not take stay in.</li>
+<li id="CMP-HIL-006(19)" data-kind="clause">At level 4 the operands of <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> in a generic function must have one ordered type in every call: number, string or bigint, or literals of one of them.
+Different calls may use different ones.
+Where a caller is not known, as with an exported function, the constraint must be one ordered type or the function must narrow the operands first.</li>
+<li id="CMP-HIL-006(20)" data-kind="clause"><code>new Array&lt;string&gt;(n).join(separator)</code> stays in: with nothing else reading the array, it writes the separator n − 1 times.
+Check the length first and evaluate the separator once.
+Every other read, copy or iteration of an item that was never written stays refused, or traps.</li>
+</ol>
+</section>
+<section id="CMP-HIL-007" data-kind="rule">
+<h3>CMP-HIL-007 — Publishing and lowering HIL</h3>
+<ol>
+<li id="CMP-HIL-007(1)" data-kind="clause">Inspect both published and requested declarations before generating source bodies.
+Bind each reference to declarations in its HIL object.
+An error at the selected level stops publication or emission.
+Report an excluded decorator at its use.</li>
+<li id="CMP-HIL-007(2)" data-kind="clause">Check the project declarations and bodies before publication.
+Keep inferred types, callable signatures, class members and the private definitions reachable from published values.
+Determine field order, storage, presence and assignment flags and dispatch slots from the linked HIL when lowering the program.</li>
+<li id="CMP-HIL-007(3)" data-kind="clause">Verify the HIL and apply the selected level's refusals before generating source bodies.
+Tie transfers and external calls to the verified operations.
+Reject an unsupported operation or a transfer missing from that program.</li>
+<li id="CMP-HIL-007(4)" data-kind="clause">Every source body comes from HIL at every level, including debug builds and runtime functions.
+If a build cannot meet its level, fail it without retrying at another level or with another writer.
+Bind declarations, entries and auxiliary tables to the same linked definitions.
+Preserve each value's identity across imports.
+Commit the bodies together with their private entries, state, witnesses and dependencies only when the module is complete.
+Otherwise report each missing feature found as an error at its place in the source, in source order and after the source and level errors, write no module or debug file and leave existing outputs as they are.
+Once all bodies are accepted, any failure other than an exhausted budget or a cancellation is a compiler defect: report it as one, with its stage and reason.
+Require stable checker diagnostics.
+Pack the bodies and exports with their initialization plan.</li>
+<li id="CMP-HIL-007(5)" data-kind="clause">Resolve library bindings before choosing storage and captures.
+Use the linked definitions to build views, literal layouts, conversions, guarded projections and auxiliary entries.
+Reserve entries and state, then drain requests for bodies, class operations and keys.
+After the last body, close all requests over the final set of classes and literals.
+Complete exports, readers, witnesses and structural tests before returning the program.
+No witness may leave a body unresolved.
+A generic constructor, written or implicit, sets the fields of each instance in declaration order.
+In a generic class, run each initializer once for each construction, in the storage of the class's own type arguments.
+A class without a base runs its fields before the constructor's body; a derived class runs them directly after its base constructor returns, and not at all when the base throws.
+Refuse a generic derived constructor without a single direct <code>super</code> call.</li>
+<li id="CMP-HIL-007(6)" data-kind="clause">Call an overridden generic method through the slot or the dispatch bridge that the declared receiver has for it, with the checked type arguments of the class and the method.
+Several bodies need no choice between them at compile time.</li>
+<li id="CMP-HIL-007(7)" data-kind="clause">Each library publishes one <code>.rhil</code> object.
+The program links its libraries and the runtime before lowering.
+This includes libraries that declare native interfaces, providers or composition.
+Resolve the complete dependency graph against the object pins (CMP-SOURCE-005).
+Keep one copy of each library in the program, with one initialization and its own state.
+Two programs have independent state.
+Emit a single program image.
+Record the origin name, object digest and contributing files so that callers can identify linked definitions.
+Include only the runtime files the program needs.</li>
+</ol>
+</section>
+<section id="CMP-HIL-008" data-kind="rule">
+<h3>CMP-HIL-008 — Storage of a value</h3>
+<ol>
+<li id="CMP-HIL-008(1)" data-kind="clause">Use the linked declaration to choose storage for a slot, including storage nested in a callable or a container, and preserve it through aliases.
+Build a literal for a declared record with the record's key order, field storage and presence layout.
+A conversion keeps the identity and shared mutation of the original object.
+Both sides of a module boundary use the same field, presence and key order information.
+A mapped readonly collection keeps its original handle until an operation selects the host or the script representation.
+Choose the IR type of a value without a declared slot from its proven shape.
+Numbers and booleans have scalar slots.
+Strings, known class instances and sequences have reference slots.
+A callable has a signature.
+An open record can require a structural view.</li>
+<li id="CMP-HIL-008(2)" data-kind="clause">Share a representation across union arms where possible.
+Use an object slot for incompatible representations.
+Preserve absence with a nullable reference or a boxed value.
+A guarded recursive member may reuse a reserved view.
+Refuse unguarded or continually growing layouts.</li>
+<li id="CMP-HIL-008(3)" data-kind="clause">Choose a temporary's storage for the values reaching it.
+A read before a default must carry absence until the test, even when the binding after the default excludes it.</li>
+<li id="CMP-HIL-008(4)" data-kind="clause">Lay out a literal in member order.
+Keep a presence flag for an optional field, since an absent field differs from one set to <code>undefined</code>.
+Store a symbol key by identity with its value.</li>
+</ol>
+</section>
+<section id="CMP-HIL-009" data-kind="rule">
+<h3>CMP-HIL-009 — Construction of containers</h3>
+<ol>
+<li id="CMP-HIL-009(1)" data-kind="clause">Plan shared layouts before allocation.
+Follow uses through parameters, results, generic specializations, fields and joins.
+An alias must see subsequent writes through the original.</li>
+<li id="CMP-HIL-009(2)" data-kind="clause">A fresh array literal can take the array or tuple shape of its context.
+This gives even <code>[]</code> its destination's item storage, also where the destination may be absent.</li>
+<li id="CMP-HIL-009(3)" data-kind="clause">A tuple uses array storage.
+Use common item slots for mixed tuples, entry pairs and erased lists where required.
+Check the item on a typed read.</li>
+<li id="CMP-HIL-009(4)" data-kind="clause">Account for writable destinations when allocating fresh records in an array.
+A reserved optional member starts absent.
+Its reservation must preserve observable key order.</li>
+<li id="CMP-HIL-009(5)" data-kind="clause">Evaluate each computed property key before its value.
+Use the contextual string index signature to select the shape of a fresh dictionary literal.</li>
+<li id="CMP-HIL-009(6)" data-kind="clause">Allocate a fresh object directly in its sole dictionary layout when that destination is known.
+A change of view of an existing object must not copy its entries into a new table.
+For <code>Object.assign</code> on a fresh literal, reserve optional fields of the destination as absent and use its contextual dictionary layout when applicable.
+A later write to a reserved field inserts its key only on the first write.</li>
+<li id="CMP-HIL-009(7)" data-kind="clause">A dictionary uses a string-keyed Map with the dictionary marker set at creation.
+Enter the members in source order and fit each value to the table's value slot.</li>
+<li id="CMP-HIL-009(8)" data-kind="clause">Agree on key and value storage for a map, or item storage for a set, across generic and concrete uses before construction.
+A read-only alias shares the same table.</li>
+</ol>
+</section>
+<section id="CMP-HIL-010" data-kind="rule">
+<h3>CMP-HIL-010 — Conversion and identity</h3>
+<ol>
+<li id="CMP-HIL-010(1)" data-kind="clause">Reuse an identical representation.
+Inject a value into a wider slot.
+Check a narrowing before exposing the result.
+Preserve <code>null</code> and <code>undefined</code> separately.
+A change of type alone must preserve object identity.</li>
+<li id="CMP-HIL-010(2)" data-kind="clause">A read view may use the original array with another item type.
+Check the array and read its current items.
+A match's backing array is available only for uses that cannot observe the substitution.</li>
+<li id="CMP-HIL-010(3)" data-kind="clause">A writer needs compatible physical slots.
+Passing an array through an erased argument gives no permission to write through a different layout.</li>
+<li id="CMP-HIL-010(4)" data-kind="clause">For a change of signature, check that arguments fit the implementation and the result fits the caller.
+Check the rest convention.
+Use the VM call plan as the adapter.
+It can drop extra arguments, box a scalar or discard a result while retaining function identity.
+Refuse a conversion needing an unavailable adapter.</li>
+<li id="CMP-HIL-010(5)" data-kind="clause">A function that is not <code>async</code> or a generator, and is proved to end only with <code>undefined</code>, gives <code>undefined</code> to a caller that takes a value.
+A result type of <code>void</code> alone does not prove it.</li>
+</ol>
+</section>
+<section id="CMP-HIL-011" data-kind="rule">
+<h3>CMP-HIL-011 — Structural views and witnesses</h3>
+<ol>
+<li id="CMP-HIL-011(1)" data-kind="clause">Reserve a view number before filling its slots so a member can refer back to it.
+Keep declared types separately from the types passed in the dispatch slots.</li>
+<li id="CMP-HIL-011(2)" data-kind="clause">For a projection from an open value, find eligible concrete layouts once the classes and literals are known.
+Narrow the original receiver at the use.</li>
+<li id="CMP-HIL-011(3)" data-kind="clause">Close the witness set over subclasses and conversions between views.
+Equal dispatch contracts can share entries.
+Resolve witnesses after linking, including conversions between a library class and a view requested by a client.
+A conversion out of a union carries the obligations of its source view; a test that selects one arm imposes nothing on the others.
+Use the same set of witnesses for objects created by the client and by libraries.</li>
+<li id="CMP-HIL-011(4)" data-kind="clause">Accept a union test when one arm holds.
+Distinguish literal values, the two absences, classes and signatures.
+A dictionary needs the table layout and the dictionary marker.</li>
+<li id="CMP-HIL-011(5)" data-kind="clause">For a structural test, dispatch on the receiver's layout and check the current fields against the requested members.
+An earlier match cannot settle a literal constraint after an aliased write.</li>
+<li id="CMP-HIL-011(6)" data-kind="clause">Check a write through a parameter of a union type against one arm only when every use of the parameter follows a test that tells the arms apart, and the value passed is proved to have or to lack the tested member.
+An open type does not prove that a member is missing.</li>
+<li id="CMP-HIL-011(7)" data-kind="clause">An object type written in place as the result of a published generic method uses the result view's slots for its members.
+An implementation fits its result to that view before it returns through the dispatch slot.</li>
+<li id="CMP-HIL-011(8)" data-kind="clause">Keep private views, dispatch entries and witnesses internal to the linked image.
+A conversion used only inside a library does not change any published signature.</li>
+<li id="CMP-HIL-011(9)" data-kind="clause">A method that overrides one of a class from another module may ask for optional members that the base's parameter type does not name.
+Where it only reads the parameter's named members or tests whether they are present, it reads them from the object it is given, with a check at each read.
+Where it stores the object or passes it on, the object must implement the wider type, or the call traps.</li>
+<li id="CMP-HIL-011(10)" data-kind="clause">A published generic function that indexes its argument with a key type states which reads and writes its body makes.
+The client checks at the call that every possible key can be written and takes the value (CMP-HIL-006(15)), and supplies the checked readers and writers of its own objects.
+Where the object supplies no matching writer, trap before anything is stored.</li>
+<li id="CMP-HIL-011(11)" data-kind="clause">A fresh array or table may take the storage that its only destination asks for; an existing one keeps the storage it was made with.
+A record that a published generic function returns is read and written through the same linked slots, so that every alias sees the same object.</li>
+</ol>
+</section>
+<section id="CMP-HIL-012" data-kind="rule">
+<h3>CMP-HIL-012 — Evaluation and calls</h3>
+<ol>
+<li id="CMP-HIL-012(1)" data-kind="clause">Execute only the selected region of a conditional or short-circuit expression.
+Give its value to the common result slot.
+Do not repeat the test's read.</li>
+<li id="CMP-HIL-012(2)" data-kind="clause">For a compound property assignment, hold the receiver and computed key across the read and the write.
+Evaluate each once.</li>
+<li id="CMP-HIL-012(3)" data-kind="clause">Evaluate the callee and receiver before the arguments.
+Evaluate arguments in source order.
+Retain the selected function if an intervening operation could run code or replace it.</li>
+<li id="CMP-HIL-012(4)" data-kind="clause">Invoke the saved function with the original receiver.
+For <code>o.f(change(o))</code>, replacing <code>o.f</code> inside <code>change</code> cannot redirect the call.</li>
+<li id="CMP-HIL-012(5)" data-kind="clause">Consume a spread before a later argument or element can change what it yields.
+Save the items when evaluation cannot safely wait.</li>
+<li id="CMP-HIL-012(6)" data-kind="clause">Use the actual number of arguments a spread supplies.
+Missing positions receive <code>undefined</code>.
+Build a fresh rest array from the remaining arguments.
+The array belongs to the call, so its item type may be wider than the arguments'; an array among the items stays shared and is checked as such.
+A literal made only of empty arrays may take the parameter's item type when nothing else can see it with another one.</li>
+<li id="CMP-HIL-012(7)" data-kind="clause">Where a fixed call expands a tuple, check its length and fit each position to its expected type.
+Refuse an unknown expansion at such a call.</li>
+<li id="CMP-HIL-012(8)" data-kind="clause">Run parameter steps before the body.
+Make the missing input available to its default and use the binding's resulting type thereafter.
+Keep the parameter steps of a generator in the call.</li>
+<li id="CMP-HIL-012(9)" data-kind="clause"><code>instanceof</code> calls the static <code>[Symbol.hasInstance]</code> method of the class on its right, also an inherited one, with that class as the receiver and the tested value as the argument.
+Without one, test the class of the value.</li>
+<li id="CMP-HIL-012(10)" data-kind="clause">Text made from a function is <code>function () { [native code] }</code>, since an image holds no source text.
+Text made from a generator object is <code>[object Generator]</code>.
+Where a <code>toString</code> method returns another primitive, make its text once.</li>
+<li id="CMP-HIL-012(11)" data-kind="clause">A function of another module read as a value is the one function that its module holds, so every module that reads it gets an equal value.
+This includes a static method that does not use <code>this</code>.
+A generic function has one value where all its uses pass and return the same storage; otherwise refuse the read.</li>
+<li id="CMP-HIL-012(12)" data-kind="clause">A function-valued member of a published class keeps the convention it is declared with: a rest parameter is not the same as one array parameter, and one is refused where the other is asked for.</li>
+</ol>
+</section>
+<section id="CMP-HIL-013" data-kind="rule">
+<h3>CMP-HIL-013 — Bindings and closures</h3>
+<ol>
+<li id="CMP-HIL-013(1)" data-kind="clause">Determine captures across enclosing functions, including loop bindings and names used before their first store.
+Keep captured and exported module bindings in module state except for bindings local to a turn.</li>
+<li id="CMP-HIL-013(2)" data-kind="clause">Capture the cell of a changing or forward binding.
+An initialized, unchanging local can be captured by value.
+An arrow retains its enclosing receiver.
+A closure in a generic function keeps the enclosing type arguments: a captured receiver is the original instance, and a changing binding has one shared cell, read and written in that cell's own storage.
+Refuse a capture whose type arguments the closure cannot keep.</li>
+<li id="CMP-HIL-013(3)" data-kind="clause">A forward binding has a value, an assignment flag and a declaration flag.
+Reaching the declaration and giving the binding its first usable value can be different events.</li>
+<li id="CMP-HIL-013(4)" data-kind="clause">A read needing a declaration or an assigned value must check the corresponding state.
+A zero in an uninitialized slot cannot supply that value.
+This includes a read through a namespace import, also of the reading file itself.</li>
+<li id="CMP-HIL-013(5)" data-kind="clause">Make a closure with the environment of this activation.
+Link recursive references through their reserved function slots so repeated reads obtain the same closure.</li>
+<li id="CMP-HIL-013(6)" data-kind="clause">Give a captured, changing <code>for</code> binding a fresh cell before the first test and before each update.
+Carry the prior value forward.
+Closures of an earlier turn retain its cell.</li>
+<li id="CMP-HIL-013(7)" data-kind="clause">In a child isolate, a library's module binding is the child's own, freshly initialized (<code>VM-ISO-009(2)</code>); never send the caller's value for it.
+Refuse a binding whose initializer does not run in the child.</li>
+<li id="CMP-HIL-013(8)" data-kind="clause">A <code>var</code> belongs to its function, not to a turn of a loop.
+Closures made in different turns share its one cell.</li>
+</ol>
+</section>
+<section id="CMP-HIL-014" data-kind="rule">
+<h3>CMP-HIL-014 — Receivers and classes</h3>
+<ol>
+<li id="CMP-HIL-014(1)" data-kind="clause">A plain call of a detached method has no bound receiver.
+A property access requiring the missing receiver throws inside the callee, where the program can catch it.</li>
+<li id="CMP-HIL-014(2)" data-kind="clause">Evaluate class keys and check the base binding.
+Establish the class binding before running static initialization.
+A known class name does not prove that its declaration has run.</li>
+<li id="CMP-HIL-014(3)" data-kind="clause">References to one evaluation of a class share its constructor closure.
+A class evaluated anew takes its constructor from that evaluation's scope.</li>
+<li id="CMP-HIL-014(4)" data-kind="clause">An ordinary call of the class closure throws a type error.
+Construction has a separate entry.</li>
+<li id="CMP-HIL-014(5)" data-kind="clause">Dispatch construction, class tests and static operations through the constructor's table.
+Share an entry by operation, member, arity and need for a source site.
+Pass the site outside the source argument list.</li>
+<li id="CMP-HIL-014(6)" data-kind="clause">Initialize a single instance through the base chain.
+Run base fields before the base constructor body and derived fields after the base returns, including an explicit <code>super</code> call.</li>
+<li id="CMP-HIL-014(7)" data-kind="clause">From level 2 the expression after <code>extends</code> must name one class known at compile time in the program, a referenced project or the runtime library.
+Follow imports and chains of <code>const</code> aliases of that class.
+A mutable binding, call or conditional does not qualify even if its type has only one construct signature.</li>
+<li id="CMP-HIL-014(8)" data-kind="clause">A getter or setter that a class overrides replaces the inherited one for every call on that object, also when the base class comes from another module.
+The getter and the setter are replaced separately.</li>
+<li id="CMP-HIL-014(9)" data-kind="clause">An inherited static method receives the class it is called on as <code>this</code>, including through an alias or an import.
+Each read through <code>this</code> sees that class's current member and <code>new this(...args)</code> constructs that class.
+An arrow in the method captures this receiver.
+A generator or async method keeps it across suspension.
+At levels 2 to 4, refuse a call that would construct an abstract class or for which no accessible constructor of the receiving class accepts the arguments.
+Check constructions in captured arrows as well.</li>
+<li id="CMP-HIL-014(10)" data-kind="clause">A class of another module read as a value is its constructor, and equals every other read of it.
+Overloads share the same constructor value across imports.
+Check arguments against the applicable signatures before calling it.
+<code>instanceof</code> with a constructor value of a class that the program does not name traps; it does not answer <code>false</code>.</li>
+</ol>
+</section>
+<section id="CMP-HIL-015" data-kind="rule">
+<h3>CMP-HIL-015 — Own properties and copies</h3>
+<ol>
+<li id="CMP-HIL-015(1)" data-kind="clause">Enumerate present enumerable own string keys.
+Exclude hidden fields.
+Resolve imports and re-exports of an enum to its defining HIL binding.
+Enumerate the same object in each consumer.
+An enum returned as its own type is that same object, with its reverse names in own-key order.
+Obtaining a key and reading its value are separate operations because the read can invoke a getter.</li>
+<li id="CMP-HIL-015(2)" data-kind="clause">An own-property test must distinguish a missing key from a present <code>undefined</code> without invoking a getter.
+For an instance of a linked <code>Error</code> subclass that the reading module does not name, the class's own module answers <code>in</code>.</li>
+<li id="CMP-HIL-015(3)" data-kind="clause">List array indices first in numeric order, then other strings in creation order.
+An index has canonical decimal spelling from 0 through 4294967294.
+Thus <code>"2"</code> precedes <code>"10"</code> and <code>"02"</code> belongs with the other strings.
+Apply this order to dictionary keys, never to Map entries.</li>
+<li id="CMP-HIL-015(4)" data-kind="clause">Object rest and spread make a fresh value.
+Visit sources in order, omit excluded keys and read each included value at its turn.
+Replacing a value keeps the key's position.
+When a destination type requires a field, check its final value after all replacements (CMP-HIL-005).
+A later source may restore a required value, and a presence test on an inferred copy must still see a present <code>undefined</code>.</li>
+<li id="CMP-HIL-015(5)" data-kind="clause">Copy enumerable symbol keys separately, after the string keys.
+Preserve their identity and order.
+String enumeration must not expose them.</li>
+<li id="CMP-HIL-015(6)" data-kind="clause">At levels 2 through 4 an object has its fields when made.
+For <code>Object.assign</code> with a fresh object literal as first argument, including <code>{}</code>, form the result in the TypeScript result type as for <code>{ ...target, ...a, ...b }</code>.
+Apply the level’s spread rules for order, reads, copied members and members hidden by a source type.
+Evaluate the arguments once in call order.
+Skip null and undefined sources.</li>
+<li id="CMP-HIL-015(7)" data-kind="clause">For an existing object return the original target.
+After evaluating the arguments, visit the present sources in order.
+For each source take its enumerable own keys in copy order and read each value at its turn.
+Perform the corresponding property assignment, including setters and readonly restrictions.
+Declared optional fields may become present and an applicable index signature admits its keys.
+Apply the same level rule as spread to a source that may have more members than its type shows.
+Refuse a known undeclared addition (CMP-HIL-006).
+If an actual key would need another field on a closed object, trap at that write with the reason.
+Never omit a key because the static view lacks it.</li>
+<li id="CMP-HIL-015(8)" data-kind="clause">Copy an instance of a class from another module in the order of its own present fields, and check each value against the field's type.
+A field of a subclass that the declared type does not name traps, so that it is never dropped or given another type.</li>
+<li id="CMP-HIL-015(9)" data-kind="clause">A published member with a symbol key is identified by the declaration of that symbol, or by the well-known symbol.
+Its spelling, the name it is imported under and its description do not identify it.</li>
+</ol>
+</section>
+<section id="CMP-HIL-016" data-kind="rule">
+<h3>CMP-HIL-016 — Live collections</h3>
+<ol>
+<li id="CMP-HIL-016(1)" data-kind="clause">Use distinct Map and Set layouts.
+Keep typed entries, hashes, insertion numbers, live flags and a lookup index.
+Track used positions, live size and the next insertion number separately.</li>
+<li id="CMP-HIL-016(2)" data-kind="clause">Compare keys by SameValueZero.
+Equal keys include two NaNs and the two signs of zero.</li>
+<li id="CMP-HIL-016(3)" data-kind="clause">An update preserves the key's position.
+Deletion followed by reinsertion gives a new position.
+Store a numeric zero key as positive zero.</li>
+<li id="CMP-HIL-016(4)" data-kind="clause">Keep the cursor's position and consult the current source on every advance.
+Once exhausted, an array or table cursor stays done.
+A string cursor advances by the UTF-16 width of the code point it returned.</li>
+<li id="CMP-HIL-016(5)" data-kind="clause">Skip deleted entries.
+A rebuild or clear must preserve the cursor's progress by insertion number, including when an item is added before the next advance.</li>
+<li id="CMP-HIL-016(6)" data-kind="clause">For Map and Set, follow insertion order across intervening deletions and additions.
+Track the last order visited as well as the physical position.
+A Set entry has its item in both positions.</li>
+<li id="CMP-HIL-016(7)" data-kind="clause">Read both parts of an entry before a destructuring default can change the table.
+The pair array may be omitted if only its two positions or length can be observed.
+Materialize it for identity, escape or mutation.</li>
+</ol>
+</section>
+<section id="CMP-HIL-017" data-kind="rule">
+<h3>CMP-HIL-017 — Iteration and close</h3>
+<ol>
+<li id="CMP-HIL-017(1)" data-kind="clause">Open the source once per loop or spread.
+For <code>for await</code>, prefer <code>Symbol.asyncIterator</code> and otherwise use the synchronous protocol.
+Keep the iterator returned by that call.</li>
+<li id="CMP-HIL-017(2)" data-kind="clause">Advance before entering the body.
+Test <code>done</code> before delivering an item.
+On an early exit from an active iteration, call the iterator's <code>return</code> if available.
+Normal exhaustion needs no close.</li>
+<li id="CMP-HIL-017(3)" data-kind="clause">For asynchronous consumption of a synchronous iterator, resolve the value and then suspend for the result object.
+On rejection of a live item, close the synchronous iterator and preserve the rejection.</li>
+<li id="CMP-HIL-017(4)" data-kind="clause">Iterators, generators and the well-known symbols work the same across modules.
+A user's own symbol is compared by identity, never by its description.
+<code>yield*</code> passes on a result object of the other iterator as it is.</li>
+</ol>
+</section>
+<section id="CMP-HIL-018" data-kind="rule">
+<h3>CMP-HIL-018 — Generators</h3>
+<ol>
+<li id="CMP-HIL-018(1)" data-kind="clause">A call creates an iterator with a resume closure.
+Retain the parameter bindings.
+Only the first <code>next</code> starts the body.</li>
+<li id="CMP-HIL-018(2)" data-kind="clause">Save the position, receiver, locals and their initialization state in the frame as needed.
+A generic function keeps the type arguments of its class and of its call in the frame's type.
+Distinguish running from done.
+A synchronous re-entry throws without advancing.
+An escaping exception closes the generator.</li>
+<li id="CMP-HIL-018(3)" data-kind="clause">A resume carries an operation and a value.
+At the start or after completion, <code>throw</code> raises its argument and <code>return</code> completes with it.
+A completed <code>next</code> gives <code>done</code> with <code>undefined</code>.</li>
+<li id="CMP-HIL-018(4)" data-kind="clause">Preserve handlers, pending completions and cleanup destinations across a yield.
+A <code>finally</code> can itself yield before the original exit completes.</li>
+<li id="CMP-HIL-018(5)" data-kind="clause">During <code>yield*</code>, forward requests to the delegate until it finishes.
+If <code>throw</code> is absent, attempt close before raising a type error.
+If <code>return</code> is absent, propagate the return, awaiting its value for async delegation.</li>
+<li id="CMP-HIL-018(6)" data-kind="clause">Each async generator request has a separate result promise.
+Append it to the iterator's queue.
+Only an empty queue starts a drain.</li>
+<li id="CMP-HIL-018(7)" data-kind="clause">Keep the head linked until it settles.
+One drain handles requests in arrival order, including requests made by the running body.
+A rejected <code>return</code> argument becomes a throw at the suspension.
+All consumers of a linked async generator share the iterator's request queue, including callers from another library.</li>
+</ol>
+</section>
+<section id="CMP-HIL-019" data-kind="rule">
+<h3>CMP-HIL-019 — Resource scopes</h3>
+<ol>
+<li id="CMP-HIL-019(1)" data-kind="clause">Acquire resources one at a time and protect the remainder of the scope after each acquisition.
+Dispose in reverse order on every exit, including failure to acquire a later resource.</li>
+<li id="CMP-HIL-019(2)" data-kind="clause">Save the disposal method and receiver at acquisition.
+For <code>await using</code>, prefer <code>Symbol.asyncDispose</code>.
+The synchronous fallback discards its result but still takes an asynchronous turn.</li>
+<li id="CMP-HIL-019(3)" data-kind="clause">When disposal throws during propagation of another exception, raise <code>SuppressedError</code> with the disposal error first and the prior error as the suppressed value.</li>
+</ol>
+</section>
+<section id="CMP-HIL-020" data-kind="rule">
+<h3>CMP-HIL-020 — Tasks and settlement</h3>
+<ol>
+<li id="CMP-HIL-020(1)" data-kind="clause">Represent a promise as a task with a result type.
+Refuse a nested task result.</li>
+<li id="CMP-HIL-020(2)" data-kind="clause">A different result type requires a view of the same task.
+Arrange any structural witness before awaiting.
+Check the result when it becomes available.</li>
+<li id="CMP-HIL-020(3)" data-kind="clause"><code>Promise.resolve</code> retains a compatible task's identity.
+For an open value, distinguish an existing task from a plain value or a user implementation of <code>PromiseLike&lt;T&gt;</code> before resolving it.</li>
+<li id="CMP-HIL-020(4)" data-kind="clause">Call the executor synchronously after creating the pending task.
+Resolve, reject and an escaping executor exception share a single claim.
+Only the first can determine the outcome.</li>
+<li id="CMP-HIL-020(5)" data-kind="clause">Check the winning result.
+Reject self-resolution by task identity.
+To adopt another task, forward its eventual value or rejection.</li>
+<li id="CMP-HIL-020(6)" data-kind="clause">Before treating a possibly open object as plain, test the actual <code>then</code> member.
+A hidden callable <code>then</code> traps at resolution.
+Test dictionary properties.
+Ignore ordinary Map entries.
+A member named <code>then</code> alone does not establish the contract in clause 8.</li>
+<li id="CMP-HIL-020(7)" data-kind="clause">Read a possible <code>then</code> getter during resolution.
+If the getter throws, reject the resolving promise with the thrown value.
+A non-callable result leaves the object a plain value.</li>
+<li id="CMP-HIL-020(8)" data-kind="clause">At levels 2 through 4 accept the library interface <code>PromiseLike&lt;T&gt;</code>, an implementing class and a type assignable to that interface.
+Keep the original object until resolution.
+Apply this rule to <code>await</code>, <code>Promise.resolve</code>, an async return, an executor's resolve function, a reaction result and each input to <code>Promise.all</code>, <code>Promise.allSettled</code>, <code>Promise.race</code> and <code>Promise.any</code>.
+Keep the existing task and plain-value paths for operands known to need no user method.</li>
+<li id="CMP-HIL-020(9)" data-kind="clause">Read <code>then</code> once per resolution.
+Save the callable and receiver.
+Call it in its own job with fresh resolve and reject functions (CMP-HIL-021).
+Ignore the return value.
+The first call of either function wins, even while adoption is pending.
+A throw before either call rejects the promise.
+Ignore a later throw or call.</li>
+<li id="CMP-HIL-020(10)" data-kind="clause">Apply resolution again to the winner's fulfillment argument, including another <code>PromiseLike</code>.
+Reject with the original reason without resolving it.
+Preserve object identity in either case.</li>
+</ol>
+</section>
+<section id="CMP-HIL-021" data-kind="rule">
+<h3>CMP-HIL-021 — Job order</h3>
+<ol>
+<li id="CMP-HIL-021(1)" data-kind="clause">A source <code>await</code> suspends the caller, including for an already settled task or a plain value.
+An open operand is evaluated once before choosing how to suspend.</li>
+<li id="CMP-HIL-021(2)" data-kind="clause">Adopt a returned task or user <code>PromiseLike</code> after leaving the function's handlers and cleanup.
+A plain return needs no adoption jobs.</li>
+<li id="CMP-HIL-021(3)" data-kind="clause">In executor resolution, queue the adoption job first.
+For another task that job registers the reaction which forwards the outcome.</li>
+<li id="CMP-HIL-021(4)" data-kind="clause">Queue a reaction on its input task.
+Joining that input inside the reaction takes no extra turn.</li>
+<li id="CMP-HIL-021(5)" data-kind="clause">Observe the handler's actual return even through a <code>void</code> signature.
+A returned promise can determine the next settlement.</li>
+<li id="CMP-HIL-021(6)" data-kind="clause">A throw in the success handler rejects the next promise.
+The failure handler of the same <code>then</code> handles only the input failure.
+A failing <code>finally</code> replaces the prior outcome.</li>
+<li id="CMP-HIL-021(7)" data-kind="clause">For an iterable promise group, register each reaction before requesting the next item.
+Keep results by input index.
+An iterator failure does not undo earlier registrations.</li>
+<li id="CMP-HIL-021(8)" data-kind="clause">For a user <code>PromiseLike</code>, read the member synchronously and queue the call after jobs already ready.
+The call's resolving functions act directly on the destination promise.
+Queue its waiting reactions at settlement in registration order.
+A separate job to copy the result would change that order.</li>
+</ol>
+</section>
+<section id="CMP-HIL-022" data-kind="rule">
+<h3>CMP-HIL-022 — Library and intrinsic calls</h3>
+<ol>
+<li id="CMP-HIL-022(1)" data-kind="clause">Use the library target established by binding.
+Select the implementation by operation, receiver and arguments.
+A user member with the same spelling has its own target.</li>
+<li id="CMP-HIL-022(2)" data-kind="clause">Use UTF-16 code units for string length, indexing, slicing, comparison and default text sorting.
+Use the unit regular expression operations of INTRINSIC-014 for patterns.
+Point operations and iteration may consume two units.</li>
+<li id="CMP-HIL-022(3)" data-kind="clause">Bind a runtime helper to its exported file, name and signature.
+Check arity, value passing, argument and result types, including callback signatures.
+A mismatch prevents emission.</li>
+<li id="CMP-HIL-022(4)" data-kind="clause">Only an eligible ambient declaration matching the intrinsic row may select it.
+Check the symbol, modifiers, type parameters, parameters and result.
+Generic rows require a definition in the checked runtime library.</li>
+<li id="CMP-HIL-022(5)" data-kind="clause">Convert operands according to the row and use its intrinsic identifier.
+Check integer arguments for range and integrality.
+Translate between byte views and byte storage where required.</li>
+<li id="CMP-HIL-022(6)" data-kind="clause">For an intrinsic returning a success or failure record, test success before extracting the value.</li>
+<li id="CMP-HIL-022(7)" data-kind="clause">A reference to <code>Number</code>, <code>String</code> or <code>Boolean</code> used as a function equals every other reference to the same one, also after it was stored, passed, returned or taken from another module.</li>
+<li id="CMP-HIL-022(8)" data-kind="clause">Convert an integer outside the safe range to text in a base other than ten by division in binary64, which leaves zeros in the places the number does not determine.
+Base ten uses the ordinary text of the number.</li>
+<li id="CMP-HIL-022(9)" data-kind="clause"><code>toPrecision</code> and <code>toExponential</code> of <code>NaN</code> or an infinity give its ordinary text before the digit count is checked.
+<code>toFixed</code> checks the digit count first.
+Without a digit count <code>toExponential</code> uses the shortest digits that identify the number.</li>
+</ol>
+</section>
+<section id="CMP-HIL-023" data-kind="rule">
+<h3>CMP-HIL-023 — Projects and references</h3>
+<ol>
+<li id="CMP-HIL-023(1)" data-kind="clause">Check reference identities, declarations, type rules and dependency digests before use.
+Reject conflicting or reserved identities, missing pins and conflicting versions, including a mismatched runtime.</li>
+<li id="CMP-HIL-023(2)" data-kind="clause">Resolve imports in the project and the supplied module scopes.
+Keep the bound declaration with its module.
+Report unresolved specifiers at the import.</li>
+<li id="CMP-HIL-023(3)" data-kind="clause">Visit dependencies before their consumers.
+Reuse a previously linked object with the same name and digest.
+Include runtime files required by code, imports, types or tasks.
+The runtime object has no references.</li>
+<li id="CMP-HIL-023(4)" data-kind="clause">Both a value import and a side-effect import request the defining file's initialization entry when present.
+Order these calls by dependency.</li>
+<li id="CMP-HIL-023(5)" data-kind="clause">For metadata inspection, read declaration scopes from the references and check the project.
+Publish no code or symbols.</li>
+<li id="CMP-HIL-023(6)" data-kind="clause">Before emission, follow initialization requests from the main file, selected host entries and providers.
+If two libraries have reachable initializers with side effects, one must depend on the other directly or indirectly.
+Refuse the link if the dependency graph leaves their order unspecified.
+Supplying an object as a reference alone does not request its initialization.</li>
+</ol>
+</section>
+<section id="CMP-HIL-024" data-kind="rule">
+<h3>CMP-HIL-024 — Initialization and publication</h3>
+<ol>
+<li id="CMP-HIL-024(1)" data-kind="clause">Allocate and publish module state in <code>&lt;init&gt;</code> before executing the library body.
+For an executable, put the entry work in <code>main</code>.</li>
+<li id="CMP-HIL-024(2)" data-kind="clause">Run the required imports before their consumer.
+In a library, defer effectful files and their dependents until requested.
+Mark a deferred cycle started before entering its dependencies so it runs once.</li>
+<li id="CMP-HIL-024(3)" data-kind="clause">A pending top-level await delays dependent modules.
+Start independent imports without waiting for it.
+Join pending imports before entering the main file.</li>
+<li id="CMP-HIL-024(4)" data-kind="clause">Derive published declarations from the checked sources.
+Check native interfaces and compute the library construction plan before writing declarations.</li>
+<li id="CMP-HIL-024(5)" data-kind="clause">Give an exported ordinary symbol a stable token identity from the module, file and exported name.
+Its description cannot identify it across modules.</li>
+<li id="CMP-HIL-024(6)" data-kind="clause">Record exported definitions in the library object.
+Resolve each import to its original binding, including overloads, classes and re-exports.
+A read observes the same state and initialization checks as a local read.</li>
+<li id="CMP-HIL-024(7)" data-kind="clause">Emit with the requested module identity and source catalog.
+Complete any provision, type rule and composition data.
+Verify the completed image and its symbol links against the chosen dependencies before releasing it.</li>
+</ol>
+</section>
+<section id="CMP-HIL-025" data-kind="rule">
+<h3>CMP-HIL-025 — Native boundaries</h3>
+<ol>
+<li id="CMP-HIL-025(1)" data-kind="clause">Read the native contract from the declaring file, including a linked declaration.
+Check that static and instance declarations agree.
+Preserve the defining module's type identity.</li>
+<li id="CMP-HIL-025(2)" data-kind="clause">For a typed host call, match the HIL target's symbol, static or instance form, library, version and grants to the native import.</li>
+<li id="CMP-HIL-025(3)" data-kind="clause">For a direct native call, fit the receiver and supplied arguments to the contract.
+Check arity and supply absence only for permitted omissions.
+Copy array arguments across the boundary.
+Check required reference results and reference elements of returned arrays before exposing the copy.</li>
+</ol>
+</section>
+<section id="CMP-HIL-026" data-kind="rule">
+<h3>CMP-HIL-026 — Debug information</h3>
+<ol>
+<li id="CMP-HIL-026(1)" data-kind="clause">Keep source spans in every build.
+Only a debug build also keeps source names, written types and lexical scopes.
+It evaluates the same program, but keeps storage and tests that an ordinary build may optimize away.
+Record generator declarations for variables that survive suspension.</li>
+<li id="CMP-HIL-026(2)" data-kind="clause">Attribute emitted statements to the innermost operation with a source span.
+Preserve the distinction between a yield and a return when attaching a span, and keep the span when a yield, return or cleanup is rewritten.
+A helper made for one operation carries that operation's span.
+A shared helper with no single origin has none.</li>
+<li id="CMP-HIL-026(3)" data-kind="clause">Describe source variables by their actual locations.
+Follow paths through receivers, closure environments, cells and saved frames.
+Keep compiler temporaries out of the source variable list.</li>
+<li id="CMP-HIL-026(4)" data-kind="clause">Describe module variables by file and state slot.
+The source catalog and variable records must agree on file identity.</li>
+</ol>
+</section>
+<section id="CMP-HIL-027" data-kind="rule">
+<h3>CMP-HIL-027 — Reference execution</h3>
+<ol>
+<li id="CMP-HIL-027(1)" data-kind="clause">For every admitted operation, preserve the JavaScript result, effects and order given by <code>Caldril.Hil.Run</code> unless a required check fails.
+Execute it on the actual operands.
+<code>Claim</code>, <code>Narrow</code> and <code>View</code> pass their operand through.
+These operations check no types in the interpreter.</li>
+<li id="CMP-HIL-027(2)" data-kind="clause">Link the modules and run the requested entries with their dependencies.
+Drain pending work for top-level await and again before returning.
+Distinguish an uncaught exception or an execution limit from a normal return.</li>
+<li id="CMP-HIL-027(3)" data-kind="clause">Take queued jobs in first-in, first-out order before advancing to the next timer.
+Order timers by due time and then registration order.</li>
+</ol>
+</section>
+<section id="CMP-HIL-028" data-kind="rule">
+<h3>CMP-HIL-028 — Comparison by generated programs</h3>
+<ol>
+<li id="CMP-HIL-028(1)" data-kind="clause">Derive the program from a seed.
+Combine values, storage locations, ways of passing a value and observations.
+Retain the seed to reproduce the source.</li>
+<li id="CMP-HIL-028(2)" data-kind="clause">A batch may share declarations and a checker.
+Run each sample with only its own modules and entry.</li>
+<li id="CMP-HIL-028(3)" data-kind="clause">Check each sample's HIL and obtain its reference output before applying the level 2 and 4 bans.
+Report invalid input, missing implementations, interpreter failures and escaped compiler invariant failures separately.
+A direct sample admitted at both levels shares one VM run.</li>
+<li id="CMP-HIL-028(4)" data-kind="clause">For a published sample, interpret the local import.
+At each admitted level build the library, compile the client against the published module and run them together.</li>
+<li id="CMP-HIL-028(5)" data-kind="clause">Run with the same random seed as the reference and capture console writes in order.
+Apply the smaller VM heap budget to samples marked for it.</li>
+<li id="CMP-HIL-028(6)" data-kind="clause">A match requires a normal VM return and exact equality with the interpreter’s output text.
+Record a trap separately.
+Check whether the program threw or a required type condition actually failed.</li>
+<li id="CMP-HIL-028(7)" data-kind="clause">Reduce a difference by trying shorter variants.
+Require the same level, outcome kind and reason and confirm the variant in isolation.</li>
+<li id="CMP-HIL-028(8)" data-kind="clause">Record the seed, components and outcome for each level.
+Save the source and result of a discrepancy.
+<code>--show</code> reconstructs a seed and <code>--replay</code> reads the saved seed list.</li>
+</ol>
+</section>
+</section>
+<section id="4TK28X4P6N" data-kind="section">
+<h2>Design, not built: a library decorator <code>@around</code></h2>
+<p><strong>Design only.
+This is not implemented and is not a rule in force.</strong>
+Levels 2 through 4 refuse every decorator.</p>
+<section id="3JJ4APY3RS" data-kind="section">
+<h3>Reference behaviour and scope</h3>
+<p>The proposal would admit just the standard library's <code>@around({ before, after, failed })</code> at levels 2 through 4. At level 1 this would be an ordinary standard decorator returning a wrapper.
+That wrapper defines the behaviour at every level.</p>
+<p>The first version would allow one decorator on a public synchronous instance method with one concrete signature.
+A decorator returning nothing can still save the original method and later call it outside the wrapper.
+That is why this design admits neither stacking nor arbitrary decorators.</p>
+<p>The compiler would resolve the library export by identity.
+The argument would be an object literal with plain keys.
+Each hook must be a named function whose binding cannot be reassigned or a function written there that captures nothing.
+The compiler would refuse all other forms, including computed keys, getters, spreads and calls that choose a function.
+These can run code during class definition or select a different hook on each evaluation.
+Binding a hook at compile time must preserve module initialization order and errors from a premature read.</p>
+</section>
+<section id="7NXQ0BENJH" data-kind="section">
+<h3>Entry and dispatch</h3>
+<p>The compiler would emit direct calls to the hooks at the entry to the member.
+The caller evaluates its arguments as usual.
+Entry sees the actual receiver and argument list, including the count, before defaults, destructuring and rest packing.
+Putting the first hook at the first statement would miss errors during parameter initialization.</p>
+<p>The hooks belong to the member.
+Recursion through it enters again.
+A borrowed method uses the receiver of the actual call.
+A call through <code>super</code> enters the base member with the derived receiver.
+An override that omits the call to <code>super</code> bypasses the base hooks and warrants a warning.</p>
+</section>
+<section id="GZXQA3V9GV" data-kind="section">
+<h3>Completion</h3>
+<ol>
+<li>Call <code>before</code> with the actual <code>this</code> and the arguments by position.
+If it throws, propagate that error immediately.
+The body and the other hooks of this decorator do not run.</li>
+<li>Invoke the original method once with the same receiver and arguments.
+Observe its final completion after any <code>finally</code>.
+Only this invocation, including parameter initialization, is inside the handler for <code>failed</code>.</li>
+<li>On success call <code>after</code> and pass the original result back to the caller.
+If <code>after</code> throws, the caller gets its error.</li>
+<li>If the method throws, run <code>failed</code> and rethrow the method's error.
+If <code>failed</code> throws, its error replaces the first.</li>
+</ol>
+<p>Ignore every hook's return value.
+Hooks cannot replace the arguments or result.
+Ordinary side effects on shared objects remain visible.</p>
+</section>
+<section id="HN7B2J0NDZ" data-kind="section">
+<h3>Limits and checks before implementation</h3>
+<p>First check that entry can distinguish <code>m()</code> from <code>m(undefined)</code> and that repeated reads of the same method give the same function.
+Compare both behaviours with the level 1 wrapper before building the feature.</p>
+<p>Getters, setters and auto-accessors would each need their own rules, including the distinction between initialization and later access.
+A future <code>@aroundAsync</code> would need rules for promise identity, job order and rejection.
+A synchronous return alone cannot establish settlement.
+Classes and generators are out of scope.
+Calling a generator creates an iterator before its body runs.
+The design offers no way to skip a call, repeat it or convert its arguments or result.</p>
+</section>
+</section>
+</article>

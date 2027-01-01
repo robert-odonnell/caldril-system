@@ -1,0 +1,2 @@
+enum Opt<T> { None, Some }
+fn main() -> i32 { return 0; }

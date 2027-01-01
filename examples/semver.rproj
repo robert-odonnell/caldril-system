@@ -1,0 +1,5 @@
+module: semver
+language: typescript
+main: semver.ts
+files:
+  semver.ts
