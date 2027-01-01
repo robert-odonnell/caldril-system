@@ -1,0 +1,109 @@
+# Builds the packaged toolchain (rl run package.build) for Linux and Windows, compiles and runs the examples with it, and
+# attaches the archives to the run. Start it by hand, or push a tag v<version>: a tag also makes a draft release with the
+# archives, which a person reviews and publishes. It runs no test suites.
+name: packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, rid: linux-x64, exe: '' }
+          - { os: windows-2025-vs2026, rid: win-x64, exe: .exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Fetch the components the toolchain is built from
+        run: git submodule update --init --depth 1 components/caldril-{compiler,contracts,rdpg,shapes,vm}
+      - name: Name the archive
+        run: |
+          version="$([[ $GITHUB_REF == refs/tags/v* ]] && echo "${GITHUB_REF_NAME#v}" || git rev-parse --short=12 HEAD)"
+          echo "NAME=caldril-$version-${{ matrix.rid }}" >> "$GITHUB_ENV"
+
+      - name: Install the Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://github.com/robert-odonnell/roberts-launcher/releases/download/v0.1.0/rl-0.1.0-linux-x64.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/rl-0.1.0-linux-x64/rl" /usr/local/bin/rl
+          bash scripts/setup/linux.sh
+      - uses: actions/setup-dotnet@v6
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/package/build.sh --config release
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package/build.ps1 -Config release
+
+      - name: Compile and run the examples
+        working-directory: examples
+        run: |
+          bin="$GITHUB_WORKSPACE/bin"
+          out="$RUNNER_TEMP/examples"
+          mkdir -p bin "$out"
+          "$bin/caldril-compile${{ matrix.exe }}" compile dispatch/Carriers.rproj --output bin/Carriers.rhil
+          for example in familytree semver dispatch; do
+            "$bin/caldril-compile${{ matrix.exe }}" compile "$example.rproj" --output "$out/$example.rmod"
+            (cd "$out" && timeout 60 "$bin/caldril-run${{ matrix.exe }}" "$example.rmod" --allow console:read,write --allow spawn:invoke \
+              --allow clock:invoke,delegate --allow fs:read,write </dev/null) | tee "$out/$example.txt"
+            [[ -s "$out/$example.txt" ]] || { echo "::error::$example printed nothing"; exit 1; }
+          done
+
+      - name: Pack
+        run: |
+          [[ "$(ls bin/sdk/nuget/*.nupkg | wc -l)" -eq 7 ]] || { echo "::error::the SDK packages are not all there"; exit 1; }
+          mkdir -p archives
+          cp LICENSE bin/
+          mv bin "$NAME"
+          if [[ $RUNNER_OS == Windows ]]; then
+            7z a -tzip -mx=7 "archives/$NAME.zip" "$NAME" >/dev/null
+          else
+            tar --owner=0 --group=0 --numeric-owner --sort=name -czf "archives/$NAME.tar.gz" "$NAME"
+          fi
+          ls -l archives
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.rid }}
+          path: archives/
+          if-no-files-found: error
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd archives && sha256sum caldril-* > "caldril-${GITHUB_REF_NAME#v}-SHA256SUMS")
+          gh release create "$GITHUB_REF_NAME" archives/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Caldril ${GITHUB_REF_NAME#v}" --generate-notes
