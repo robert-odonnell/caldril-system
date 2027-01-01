@@ -7,6 +7,8 @@ The [developer guide](https://caldril.dev/guide) shows how to run it locally.
 To run guest TypeScript inside a .NET, C or C++ app, see the
 [Caldril embedding package](https://github.com/robert-odonnell/caldril-embedding). One NuGet file includes the compiler,
 standard library and VM for Windows x64 and Linux x64.
+[Install the SDK](https://caldril.dev/embedding) or
+[try an approval in two .NET processes](https://caldril.dev/durable#approval).
 
 This repository contains the Caldril system described by [`spec`](spec/README.html):
 
