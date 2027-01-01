@@ -281,8 +281,8 @@ eng/verify-linux.sh
 ```
 
 It runs the documentation, conformance and intrinsic-table checks, then
-`eng/build-linux.sh`, which packages `bin` as the Windows build does (with
-self-contained `linux-x64` `caldril-compile` and `caldril-index`, and `libcaldril_host.so` beside
+`eng/build-linux.sh`, which packages `bin` as the Windows build does (with `caldril-compile` as a
+native `linux-x64` program, `caldril-index` as a self-contained one, and `libcaldril_host.so` beside
 the tools, which find it through `$ORIGIN`), then `eng/test-linux.sh`, which builds and tests the
 VM with GCC 15 under `components/caldril-vm/out/build/linux-gcc` and restores, builds and tests
 rdpg, shapes, the compiler and the hosting library against it, then the packaged example

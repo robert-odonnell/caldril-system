@@ -4,9 +4,10 @@
 #
 #   eng/build-linux.sh [--configuration Debug|Release]
 #
-# The VM is built by GCC 15 through the linux-gcc CMake preset. caldril-compile and caldril-index
-# are self-contained single-file linux-x64 applications, so they need no
-# installed .NET runtime. bin/ also holds caldril-disassemble, caldril-run, caldril-trace and caldril-debug,
+# The VM is built by GCC 15 through the linux-gcc CMake preset. caldril-compile
+# is a native linux-x64 program in Release; caldril-index, and a Debug caldril-compile, are
+# self-contained single-file applications. None needs an installed .NET runtime.
+# bin/ also holds caldril-disassemble, caldril-run, caldril-trace and caldril-debug,
 # libcaldril_host.so beside them (the tools' RPATH is $ORIGIN), and the
 # relocatable std directory with the TypeScript runtime library,
 # Caldril.TypeScript.Runtime.rhil.
@@ -96,17 +97,19 @@ rm -rf "$staging"
 mkdir -p "$staging"
 
 cd "$root/components/caldril-compiler"
-# Restore must resolve the same ReadyToRun tools that publish will use.
-ready_to_run=()
-if [[ "$configuration" == Release ]]; then
-  ready_to_run=(-p:PublishReadyToRun=true)
-fi
 for tool in "${managed_tools[@]}"; do
   project="src/csharp/tools/$tool/$tool.csproj"
-  run dotnet restore "$project" --runtime "$runtime_identifier" "${ready_to_run[@]}"
+  form=(-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true)
+  if [[ "$configuration" == Release ]]; then
+    form+=(-p:PublishReadyToRun=true)
+    # A command-line compile is one short process, so it gains most from having nothing to compile at start.
+    [[ "$tool" != caldril-compile ]] || form=(-p:NativeTool=true -p:CopyOutputSymbolsToPublishDirectory=false)
+  fi
+  # Restore must resolve the same ReadyToRun or native tools that publish will use.
+  run dotnet restore "$project" --runtime "$runtime_identifier" "${form[@]}"
   run dotnet publish "$project" --configuration "$configuration" \
     --runtime "$runtime_identifier" --self-contained true --output "$staging/$tool" \
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "${ready_to_run[@]}" --no-restore
+    "${form[@]}" --no-restore
 done
 
 mkdir -p "$staging/caldril-compile/std"
