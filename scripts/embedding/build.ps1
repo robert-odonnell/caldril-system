@@ -3,7 +3,7 @@ param(
     [ValidateSet('native', 'pack', 'test')]
     [string] $Mode = 'native',
     [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')]
-    [string] $Version = '0.1.0-preview.1'
+    [string] $Version = '0.1.0-preview.3'
 )
 
 Set-StrictMode -Version Latest
@@ -17,6 +17,7 @@ if (!(Test-Path -LiteralPath "$embed/Caldril/Caldril.csproj")) {
 }
 $out = Join-Path $embed 'out'
 $feed = Join-Path $out 'feed'
+$optional = @('Caldril.Durable', 'Caldril.Durable.Memory', 'Caldril.Durable.Files', 'Caldril.Durable.Sql')
 $compiler = Join-Path $root 'components/caldril-compiler'
 $project = Join-Path $compiler 'src/csharp/tools/Caldril.Compiler.Native'
 $serviceGen = Join-Path $root 'components/caldril-contracts/tools/Caldril.ServiceGen'
@@ -43,7 +44,12 @@ function Get-InterfaceStamp {
     $inputs = @(
         "$project/caldril_compiler.h", "$embed/native/include/caldril.h", "$embed/native/include/caldril.hpp",
         "$root/components/caldril-vm/include/caldril/caldril_host.h", "$embed/native/src/embed.cpp",
-        "$project/Compiler.cs", "$project/Exports.cs", "$serviceGen/Embedding/GuestModule.cs"
+        "$project/Compiler.cs", "$project/Exports.cs", "$serviceGen/Embedding/GuestModule.cs",
+        "$root/components/caldril-vm/src/host_abi/caldril_host.cpp",
+        "$root/components/caldril-vm/src/runtime/vm/machine_image.cpp",
+        "$root/components/caldril-vm/src/runtime/vm/image_heap.cpp",
+        "$root/components/caldril-vm/src/runtime/vm/image_fibers.cpp",
+        "$root/components/caldril-vm/src/runtime/vm/image_stream.h"
     )
     $text = foreach ($file in $inputs) { [IO.File]::ReadAllText($file).ReplaceLineEndings([string][char]10) }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text -join [char]0)
@@ -107,11 +113,68 @@ function New-EmbeddingPackage {
         '-p:UseAppHost=false', '-o', "$out/tool") $compiler
     Invoke-Logged dotnet @("$out/tool/caldril-servicegen.dll", '--contracts', "$embed/examples/contracts",
         '--embedding', "$out/generated") $compiler
-    $example = Get-Content -LiteralPath "$embed/examples/dotnet/Example.csproj" -Raw
-    $example.Replace('0.1.0-preview.1', $Version) | Set-Content -LiteralPath "$out/generated/Example.csproj" -NoNewline
-    Invoke-Logged dotnet @('pack', "$embed/Caldril/Caldril.csproj", '-c', 'Release', "-p:PackageVersion=$Version",
-        '-o', $feed) $compiler
-    Write-Host "Created $feed/Caldril.$Version.nupkg"
+    foreach ($sample in 'dotnet/Example.csproj', 'durable/Approval.csproj') {
+        $example = Get-Content -LiteralPath "$embed/examples/$sample" -Raw
+        $fileName = Split-Path -Leaf $sample
+        $example.Replace('0.1.0-preview.3', $Version) | Set-Content -LiteralPath "$out/generated/$fileName" -NoNewline
+    }
+    foreach ($id in (@('Caldril') + $optional)) {
+        Invoke-Logged dotnet @('pack', "$embed/$id/$id.csproj", '-c', 'Release', "-p:Version=$Version",
+            "-p:PackageVersion=$Version", '-o', $feed) $compiler
+        Write-Host "Created $feed/$id.$Version.nupkg"
+    }
+}
+
+function Test-DurablePackages([string] $TempRoot, [string[]] $RestoreOptions) {
+    $checks = Join-Path $TempRoot 'protocol'
+    $images = Join-Path $checks 'machine-images'
+    $durable = Join-Path $checks 'durable'
+    $null = New-Item -ItemType Directory -Path $images, $durable
+    Copy-Item -LiteralPath "$embed/Directory.Build.props" -Destination $checks
+    foreach ($name in 'machine-images', 'durable') {
+        Get-ChildItem -LiteralPath "$embed/tests/$name" -File |
+            Where-Object Extension -In '.csproj', '.cs', '.ts' |
+            Copy-Item -Destination "$checks/$name"
+    }
+    foreach ($id in $optional) {
+        Copy-Item -LiteralPath "$feed/$id.$Version.nupkg" -Destination "$TempRoot/feed"
+    }
+    $sample = "$TempRoot/store/examples/durable/Approval.csproj"
+    [IO.Compression.ZipFile]::ExtractToDirectory("$feed/Caldril.Durable.Files.$Version.nupkg", "$TempRoot/store")
+    foreach ($projectFile in "$images/Images.csproj", "$durable/DurableChecks.csproj", $sample) {
+        Invoke-Logged dotnet (@('restore', $projectFile, "-p:CaldrilVersion=$Version") + $RestoreOptions) $TempRoot
+        Invoke-Logged dotnet @('build', $projectFile, '-c', 'Release', '--no-restore', "-p:CaldrilVersion=$Version") $TempRoot
+    }
+
+    # Each segment runs in a fresh process. Compare the exact trace and all counters.
+    $imageRunner = "$images/bin/Release/net10.0/Images.dll"
+    $guests = "$TempRoot/guests"
+    Invoke-Logged dotnet @($imageRunner, 'package', $guests) $TempRoot
+    $reference = & dotnet $imageRunner package $guests 99
+    if ($LASTEXITCODE) { throw 'The uninterrupted guest failed.' }
+    $actual = foreach ($stop in 2, 3, 0) {
+        & dotnet $imageRunner package $guests $stop
+        if ($LASTEXITCODE) { throw "Image handoff failed at $stop." }
+    }
+    if (($actual -join '|') -cne ($reference -join '|')) { throw 'The handoff changed the trace or accounting.' }
+
+    $runner = "$durable/bin/Release/net10.0/DurableChecks.dll"
+    Invoke-Logged dotnet @($runner, 'memory', 'files') $TempRoot
+    foreach ($step in 'start', 'claim', 'recover', 'finish') {
+        & dotnet $runner worker files example $step "$TempRoot/store-checks"
+        $exitCode = $LASTEXITCODE
+        $expected = switch ($step) { 'start' { 61 } 'claim' { 62 } default { 0 } }
+        if ($exitCode -ne $expected) { throw "Worker $step exited with $exitCode, expected $expected." }
+    }
+    $app = Join-Path (Split-Path -Parent $sample) 'bin/Release/net10.0/Approval.dll'
+    foreach ($action in 'start', 'approve', 'approve') {
+        $output = & dotnet $app $action expense "$TempRoot/approvals"
+        if ($LASTEXITCODE -or ($action -eq 'approve' -and $output -notcontains 'Approved total = 1234')) {
+            throw "Approval example failed. $output"
+        }
+        $output | Write-Host
+    }
+    Write-Host 'Passed image handoff, durable execution and worker restart tests.'
 }
 
 function Test-EmbeddingPackage {
@@ -164,6 +227,8 @@ function Test-EmbeddingPackage {
     Invoke-Logged ctest @('--test-dir', "$temp/build", '--build-config', 'Release', '--timeout', '90',
         '--no-tests=error', '--output-on-failure', '--verbose') $temp
 
+    Test-DurablePackages $temp $isolated
+
     # The host's own Native AOT publish also needs the SDK's ILCompiler
     # and runtime packs. Restore those using the normal SDK sources.
     $aot = Join-Path $temp 'aot'
@@ -181,6 +246,23 @@ function Test-EmbeddingPackage {
         }
     }
     Invoke-Logged -FilePath (Join-Path $aot (Get-ExecutableName 'Example')) -WorkingDirectory $temp
+    # Save from managed .NET, then resume and redeliver in two fresh Native AOT processes.
+    $approval = "$temp/store/examples/durable"
+    $data = Join-Path $temp 'approvals'
+    Invoke-Logged dotnet @("$approval/bin/Release/net10.0/Approval.dll", 'start', 'aot-handoff', $data) $temp
+    $published = Join-Path $temp 'approval-aot'
+    Invoke-Logged dotnet (@('publish', "$approval/Approval.csproj", '-c', 'Release', '-r', $rid,
+        '-o', $published, '-p:PublishAot=true', '-p:InvariantGlobalization=true',
+        "-p:RestoreAdditionalProjectSources=$sources", "-p:RestorePackagesPath=$temp/cache",
+        "-p:CaldrilVersion=$Version", '-p:NuGetAudit=false') + $nativeFlags) $temp
+    $app = Join-Path $published (Get-ExecutableName 'Approval')
+    foreach ($status in 'Accepted', 'Duplicate') {
+        $output = & $app decline aot-handoff $data
+        if ($LASTEXITCODE -or $output -notcontains $status -or $output -notcontains 'Approved total = 0') {
+            throw "Native AOT approval handoff failed. $output"
+        }
+        $output | Write-Host
+    }
     Write-Host "Passed package consumers for $rid."
 }
 

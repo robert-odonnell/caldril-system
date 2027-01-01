@@ -316,6 +316,7 @@ Version 5.3 adds <code>function-origin</code>.
 Given a machine and module and function indices, <code>rill_function_module_name</code> uses the standard text buffer to return the declaring source library (<code>RMOD-ORIGINS-001</code>), or the loaded module name for a local function.
 <code>rill_module_name</code> continues to name the loaded image.
 A host checks the feature before resolving the verb, and no existing verb or struct changes.
+Version 5.4 adds <code>machine-image</code> for deferred service calls and machine images (<code>CONTRACT-HOST-016</code>).
 Version 4.3 has <code>service-waits</code>: the waiting operations of a service contract (<code>CONTRACT-HOST-005</code>).
 An earlier library ignores that list, and lets other fibers run during every request the host answers later.</p>
 </li>
@@ -626,6 +627,45 @@ If there is no memory for a record, the record may be reduced or lost, and the t
 Isolates share nothing, so a failure crosses the boundary as text.
 An exit is read only when a parent joins, which may be late or never; the stream reports the failure when it happens, with its source locations.</p>
 </section>
+<section id="CONTRACT-HOST-016" data-kind="rule">
+<h3>CONTRACT-HOST-016 — Deferred service calls and machine images</h3>
+<ol>
+<li id="CONTRACT-HOST-016(1)" data-kind="clause">A host may start one isolate with <code>rill_machine_begin_deferred</code>.
+It supplies the program, service contracts, grants, seed and budgets before starting.
+In this mode the VM admits service requests under the usual rights and scheduling rules but leaves delivery to the host.
+It calls neither the service handler nor its cancellation callback.
+After a blocked step with one outstanding call, <code>rill_machine_pending</code> gives the host its local ID, service, contract, version, operation, waiting flag and request bytes.
+<code>rill_machine_complete</code> accepts that ID once and supplies either response bytes or a positive error code to the original call.
+A late or repeated completion cannot answer a different call.</li>
+<li id="CONTRACT-HOST-016(2)" data-kind="clause">Only the host may request a pause, after the step returns blocked.
+The VM must refuse if the machine has other outstanding calls, another wake source, an open resource or a native frame.
+It refuses images above the host's size limit or the format limit of 512 MiB.
+A refused pause leaves the machine usable and explains the refusal in its diagnostic.
+A successful <code>rill_machine_request_pause</code> freezes the machine and lends the image bytes to the host until it confirms, cancels or destroys the machine.
+A frozen machine cannot step or accept a reply.
+Confirmation ends execution on that machine. Cancellation returns it to the same blocked call.</li>
+<li id="CONTRACT-HOST-016(3)" data-kind="clause">An image records logical values and identities.
+It preserves the pending call, frames, handlers, reachable heap and aliases, scheduler, random state, work spent, heap use and peaks.
+It gives the host no authority. A fresh machine must obtain its grants from the restoring host.
+<code>rill_machine_restore</code> checks the image version, integrity, bounds and references, exact module identities and entry, ABI and build, service contracts, current rights, seed, budgets and accounting before returning a blocked machine.
+A host must discard a machine on failed restore.
+Completing a restored call neither issues the request again nor charges again for admission.</li>
+<li id="CONTRACT-HOST-016(4)" data-kind="clause">A host may separately reserve the cost of a step with <code>rill_machine_step_reserved</code>.
+The positive slice must fit in the reservation.
+If a charge would exceed it, the VM first asks the host for the shortfall on the driving thread.
+The host must reserve any extra work it offers and must not re-enter the machine.
+If the host cannot supply enough, the VM refuses the debit and ends the drive.
+A reservation never increases the guest's allowance.</li>
+<li id="CONTRACT-HOST-016(5)" data-kind="clause">The host owns persistence and the decision to resume.
+It copies the bytes while the machine is frozen, confirms only after publication, and cancels only after it knows publication cannot succeed.
+If a write has an unknown outcome, it must resolve that outcome before continuing on the original machine.
+The host must verify the source of an image before restore.
+A checksum alone cannot establish that the host published the image or that it still names the current wait.</li>
+</ol>
+<p><strong>Why.</strong>
+A blocked call gives the host a place to release the worker and later deliver the answer.
+Keeping publication separate lets the host use its own storage, retry and lease policies.</p>
+</section>
 </section>
 <section id="GJKEM1AW9R" data-kind="section">
 <h2>Conformance</h2>
@@ -655,13 +695,13 @@ An exit is read only when a parent joins, which may be late or never; the stream
 <tr id="0TAPAD1QMG" data-kind="table-row"><td>CONTRACT-HOST-004(6)</td><td><code>native_interface_tests::trap text: a program's message and name are escaped and bounded</code>, <code>trap_raise_tests::a trap report lists at most 64 frames and 16 notes, and fixes the names it prints</code></td><td>structural</td></tr>
 <tr id="TJ7WT30RQH" data-kind="table-row"><td>CONTRACT-HOST-004(7)</td><td><code>SteppedDriveTests.ATrappedExitExposesStructuredFrames</code>, <code>trap_raise_tests::a trap report lists at most 64 frames and 16 notes, and fixes the names it prints</code>, <code>trap_raise_tests::trap details keep the exit name and message with JSON escaping and the report bound</code></td><td>structural</td></tr>
 <tr id="DY9M8BHFCS" data-kind="table-row"><td>CONTRACT-HOST-004(8)</td><td><code>module_file_tests::machine load refusals retain diagnostic file labels</code>, <code>module_file_tests::prepared program load refusals retain diagnostic file labels</code>, <code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code></td><td>structural</td></tr>
-<tr id="58EPCSX5F3" data-kind="table-row"><td>CONTRACT-HOST-004(9)</td><td><code>entry_name_tests::a name two exports share is refused with both</code>, <code>entry_name_tests::an entry is named exactly, then as a program's export, then alone</code>, <code>RunToolEntryTests.ALibrarysExportRunsByItsNameWithOrWithoutItsFile</code>, <code>RunToolEntryTests.ANameThatFitsNoOneEntryIsRefusedBeforeAnythingRuns</code>, <code>RunToolEntryTests.AProgramsExportRunsAfterItsTopLevelCode</code></td><td>structural</td></tr>
+<tr id="58EPCSX5F3" data-kind="table-row"><td>CONTRACT-HOST-004(9)</td><td><code>entry_name_tests::a linked export keeps its relative name only when unambiguous</code>, <code>entry_name_tests::a name two exports share is refused with both</code>, <code>entry_name_tests::an entry is named exactly, then as a program's export, then alone</code>, <code>entry_name_tests::an export of a library runs after the files with provide and its own file</code>, <code>LinkedOriginTests.ProvidersUseSourceKeysAndTheHostCanNameALinkedFile</code>, <code>RunToolEntryTests.ALibrarysExportRunsAfterTheFilesItNeeds</code>, <code>RunToolEntryTests.ALibrarysExportRunsByItsNameWithOrWithoutItsFile</code>, <code>RunToolEntryTests.ALibrarysFilesWithProvideRunBeforeItsExport</code>, <code>RunToolEntryTests.ANameThatFitsNoOneEntryIsRefusedBeforeAnythingRuns</code>, <code>RunToolEntryTests.AnExportWhoseFileThrowsDoesNotRun</code>, <code>RunToolEntryTests.AProgramsExportRunsAfterItsTopLevelCode</code></td><td>structural</td></tr>
 <tr id="29X1Z36D4H" data-kind="table-row"><td>CONTRACT-HOST-005</td><td><code>GreeterExampleTests.AProgramCallsAServiceDefinedInDotNet</code>, <code>HostAbiConformanceTests.AHostDefinedServiceAnswersItsOwnContract</code>, <code>HostAbiConformanceTests.PrintReachesTheHostConsoleService</code>, <code>HostAbiConformanceTests.TheStandardServicesWorkThroughTheirOwnLibrary</code>, <code>ServiceTurnTests.APublishedContractCannotBeRegisteredWithOtherWaits</code></td><td>structural and executable</td></tr>
 <tr id="4RTB43T9QF" data-kind="table-row"><td>CONTRACT-HOST-006(1)</td><td><code>abi_fault_tests::native callback contexts expire and their counters saturate per machine</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>structural and executable</td></tr>
 <tr id="GJ6BDZFBB8" data-kind="table-row"><td>CONTRACT-HOST-006(2)</td><td><code>native_interface_tests::the 3.0 stepped drive still reports only its own step work</code></td><td>structural</td></tr>
 <tr id="2N0E52XKY1" data-kind="table-row"><td>CONTRACT-HOST-006(3)</td><td><code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>executable</td></tr>
 <tr id="F0F0F4JC99" data-kind="table-row"><td>CONTRACT-HOST-006(4)</td><td><code>HostAbiConformanceTests.AProgramCodeReportsProgramCodeAndItsDisplayName</code>, <code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code></td><td>executable</td></tr>
-<tr id="16CYSVSY32" data-kind="table-row"><td>CONTRACT-HOST-006(5)</td><td>no test cites this clause</td><td>missing</td></tr>
+<tr id="16CYSVSY32" data-kind="table-row"><td>CONTRACT-HOST-006(5)</td><td><code>DebuggerTests.TheLinkedFileAndItsLibraryStayVisibleWhileStepping</code>, <code>HostAbiConformanceTests.TextBuffersVersionFeaturesAndStructSizesFollowTheAbi</code>, <code>MachineImageTests.ANewMachineRequiresTheSameGrantsAndAllowanceAndKeepsTheCallAndCharges</code></td><td>structural and executable</td></tr>
 <tr id="AZ0D2WVJJF" data-kind="table-row"><td>CONTRACT-HOST-006(6)</td><td><code>BudgetTests.EveryLimitIsFiniteByDefaultAndEachOneSetIsTheMachines</code>, <code>HostAbiConformanceTests.BudgetSizesEndAtAFieldAndARefusedSizeChangesNothing</code></td><td>structural and executable</td></tr>
 <tr id="AC4WTMEEE8" data-kind="table-row"><td>CONTRACT-HOST-007(1)</td><td>no evidence required — the obligation is stated elsewhere</td><td>reference</td></tr>
 <tr id="1A9RQEH645" data-kind="table-row"><td>CONTRACT-HOST-007(2)</td><td><code>HostAbiConformanceTests.LoadedModuleBytesAreCopiedAndRootTraceRunsOnCallingThread</code></td><td>executable</td></tr>
@@ -689,7 +729,7 @@ An exit is read only when a parent joins, which may be late or never; the stream
 <tr id="Q40G70JJGD" data-kind="table-row"><td>CONTRACT-HOST-009(5)</td><td><code>native_interface_tests::a finished unjoined context holds its credit until drive exit</code>, <code>native_interface_tests::independent contexts reserve credit before start and return unused credit at join</code></td><td>structural</td></tr>
 <tr id="MBS6FPY5D6" data-kind="table-row"><td>CONTRACT-HOST-010(1)</td><td><code>ModuleFilesTests.LoadsRenamedFilesAndNamesThemWhenRefused</code>, <code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code>, <code>SteppedDriveTests.AShareSelectorRefusesBothLegacyDrivesAndAllowsARetryWithLimits</code></td><td>structural</td></tr>
 <tr id="8K5HMZWD6D" data-kind="table-row"><td>CONTRACT-HOST-010(2)</td><td><code>BudgetTests.EveryLimitIsFiniteByDefaultAndEachOneSetIsTheMachines</code></td><td>structural</td></tr>
-<tr id="TZPH5R5RS8" data-kind="table-row"><td>CONTRACT-HOST-010(3)</td><td><code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>SteppedDriveTests.AHardStopEndsARunTheProgramWillNotEndAndCountsItsSteps</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
+<tr id="TZPH5R5RS8" data-kind="table-row"><td>CONTRACT-HOST-010(3)</td><td><code>PreparedProgramTests.APreparedMachineUsesTheFixedShareOnItsOptInDrive</code>, <code>ServiceTurnTests.CancellationWhileAwaitingAReplyStopsTheDriveAndReleasesTheMachine</code>, <code>SteppedDriveTests.AHardStopEndsARunTheProgramWillNotEndAndCountsItsSteps</code>, <code>SteppedDriveTests.TheStepLimitAndTheAccountingCountAnIntrinsicsWork</code></td><td>structural</td></tr>
 <tr id="SME6RHVGHD" data-kind="table-row"><td>CONTRACT-HOST-010(4)</td><td><code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code>, <code>ThreadTests.SeparateMachinesOnSeparateThreadsComputeAlike</code></td><td>structural</td></tr>
 <tr id="VQCZ7AJS0A" data-kind="table-row"><td>CONTRACT-HOST-010(5)</td><td>no test cites this clause</td><td>missing</td></tr>
 <tr id="CY9MRQ2C2Q" data-kind="table-row"><td>CONTRACT-HOST-010(6)</td><td><code>NativesTests.APolicyReadsHostInputAndReturnsATypedDecision</code></td><td>structural</td></tr>
@@ -712,6 +752,11 @@ An exit is read only when a parent joins, which may be late or never; the stream
 <tr id="4CPN5ETZZX" data-kind="table-row"><td>CONTRACT-HOST-015(5)</td><td><code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code>, <code>TrapStreamTests.SteppingReportsObservedAndUnobservedTrapsWhileTheRootStillRuns</code></td><td>structural</td></tr>
 <tr id="8N7E9ABCNJ" data-kind="table-row"><td>CONTRACT-HOST-015(6)</td><td><code>TrapStreamTests.ThreadedTrapsReachTheManagedHandlerOnceEvenIfItThrows</code></td><td>structural</td></tr>
 <tr id="62YSWMWD65" data-kind="table-row"><td>CONTRACT-HOST-015(7)</td><td><code>abi_fault_tests::a trap stream falls back when it cannot allocate a record</code>, <code>TrapStreamTests.JoinedRecordsPrecedeTheirParentsAndKeepSourceFrames</code></td><td>structural</td></tr>
+<tr id="RQY4VXMQWP" data-kind="table-row"><td>CONTRACT-HOST-016(1)</td><td><code>MachineImageTests.ADeferredCallRemainsPendingUntilTheHostCompletesItOnce</code>, <code>MachineImageTests.ANewMachineRequiresTheSameGrantsAndAllowanceAndKeepsTheCallAndCharges</code></td><td>structural</td></tr>
+<tr id="ED5A1Q20B8" data-kind="table-row"><td>CONTRACT-HOST-016(2)</td><td><code>MachineImageTests.ADeferredCallRemainsPendingUntilTheHostCompletesItOnce</code></td><td>structural</td></tr>
+<tr id="K7E5NS8TWE" data-kind="table-row"><td>CONTRACT-HOST-016(3)</td><td><code>MachineImageTests.ANewMachineRequiresTheSameGrantsAndAllowanceAndKeepsTheCallAndCharges</code></td><td>structural</td></tr>
+<tr id="JAQYE7P6WD" data-kind="table-row"><td>CONTRACT-HOST-016(4)</td><td><code>MachineImageTests.ExtraWorkNeedsAReservationBeforeTheMachineCanContinue</code></td><td>structural</td></tr>
+<tr id="AZ867NAYME" data-kind="table-row"><td>CONTRACT-HOST-016(5)</td><td><code>MachineImageTests.ADeferredCallRemainsPendingUntilTheHostCompletesItOnce</code>, <code>MachineImageTests.ANewMachineRequiresTheSameGrantsAndAllowanceAndKeepsTheCallAndCharges</code></td><td>structural</td></tr>
 </tbody>
 </table>
 </section>

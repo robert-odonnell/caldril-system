@@ -378,7 +378,7 @@
     {
       "id": "embedding.build",
       "title": "Build and check the Caldril embedding package",
-      "description": "Build the native compiler and VM for this host, pack both platforms into a single NuGet file or run clean .NET, C and C++ consumers from that file.",
+      "description": "Build the compiler and VM, pack Caldril with optional durability packages or test clean .NET, C and C++ consumers and worker restarts.",
       "ps1": "scripts/embedding/build.ps1",
       "sh": "scripts/embedding/build.sh",
       "platforms": ["windows", "linux"],
@@ -387,7 +387,7 @@
       "tags": ["build", "hosting"],
       "options": [
         { "name": "mode", "type": "enum", "values": ["native", "pack", "test"], "default": "native" },
-        { "name": "version", "type": "string", "default": "0.1.0-preview.1" }
+        { "name": "version", "type": "string", "default": "0.1.0-preview.3" }
       ]
     },
     {

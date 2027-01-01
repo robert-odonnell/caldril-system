@@ -11,7 +11,7 @@ on:
         description: Version of the Caldril embedding package
         required: true
         type: string
-        default: 0.1.0-preview.1
+        default: 0.1.0-preview.3
   push:
     tags: ['v*']
 
@@ -133,7 +133,7 @@ jobs:
         with:
           name: embedding-linux-x64-assets
           path: components/caldril-embedding/out/assets/linux-x64
-      - name: Pack one NuGet file for both platforms
+      - name: Pack Caldril and the optional durability packages for both platforms
         id: pack
         shell: pwsh
         env:
@@ -171,7 +171,7 @@ jobs:
         with:
           name: Caldril-NuGet
           path: components/caldril-embedding/out/feed
-      - name: Run .NET, Native AOT, C and C++ hosts from the package
+      - name: Test durable handoff and .NET, Native AOT, C and C++ package consumers
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.embedding-package.outputs.version }}

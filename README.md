@@ -300,10 +300,16 @@ Emscripten host. `Rdpg.Framework.Tests` targets .NET Framework and runs on Windo
 ## Embed TypeScript in your app
 
 The [.NET, C and C++ examples](https://github.com/robert-odonnell/caldril-embedding/tree/main/examples)
-are in `components/caldril-embedding`. After pulling this change in an existing checkout,
-run `git submodule update --init components/caldril-embedding`.
+are in `components/caldril-embedding`. After pulling the system repository,
+run `git submodule update --init --recursive` to check out the matching compiler, VM and SDK.
 
-To build the `Caldril` NuGet package, use the same system revision and the same
+For a program that waits on a service, use the stepped machine in `Caldril`
+to save and restore the guest. The optional `Caldril.Durable` packages coordinate
+replies, leases, limits and retries across workers. See the
+[durable execution guide](https://github.com/robert-odonnell/caldril-embedding/blob/main/DURABLE.md)
+and [approval example](https://github.com/robert-odonnell/caldril-embedding/tree/main/examples/durable).
+
+To build the NuGet packages, use the same system revision and the same
 line endings on Windows and Linux. The compiler embeds the standard library's
 source text. For fresh build checkouts, the following command keeps the original
 line endings on both platforms.
@@ -317,13 +323,13 @@ git -c core.autocrlf=false clone --recurse-submodules https://github.com/robert-
    x64 Visual C++ tools.
 2. Bring both output directories together under `components/caldril-embedding/out/assets/`, keeping
    `win-x64/` and `linux-x64/` separate. Run `rl run embedding.build -- --mode pack`.
-3. Copy the same `.nupkg` to `components/caldril-embedding/out/feed/` on both platforms. Run
+3. Copy all five `.nupkg` files to `components/caldril-embedding/out/feed/` on both platforms. Run
    `rl run embedding.build -- --mode test` on each one. This restores an empty consumer
-   cache, runs the packaged examples, checks service grants and budgets, then publishes
+   cache, runs the packaged examples, checks service grants, budgets and process restarts, then publishes
    and runs a Native AOT host.
 
-Use the same `--version` for pack and test to override `0.1.0-preview.1`. The
-`packages` workflow also builds and tests this file. Download the `Caldril-NuGet`
+Use the same `--version` for pack and test to override `0.1.0-preview.3`. The
+`packages` workflow also builds and tests these packages. Download the `Caldril-NuGet`
 artifact after both consumer jobs pass. NuGet publication is manual.
 
 ## Host SDK
