@@ -1,5 +1,9 @@
 # Caldril
 
+Try the [TypeScript playground](https://caldril.dev/) to compile a program in your browser,
+run it with a chosen instruction limit and download the resulting `.rmod` file.
+The [developer guide](https://caldril.dev/guide) shows how to run it locally.
+
 This repository contains the Caldril system described by [`spec`](spec/README.html):
 
 - [`vm`](components/caldril-vm/README.md) is the standalone RMOD v10 runtime and toolchain written
@@ -12,6 +16,8 @@ This repository contains the Caldril system described by [`spec`](spec/README.ht
   an object's members, and which of them a copy, a listing or a check may show.
 - [`contracts`](components/caldril-contracts/README.md) declares the intrinsic table and the world-service
   contracts, from which the compiler's and the VM's copies are generated.
+- [`caldril-com`](components/caldril-com/README.md) hosts the project overview at [caldril.com](https://caldril.com/).
+- [`caldril-dev`](components/caldril-dev/README.md) contains the [playground, guides and execution explorer](https://caldril.dev/).
 
 A TypeScript library builds to a [HIL object file](spec/40-compiler/29-hil-object-files.html) (`.rhil`).
 The compiler links the program, its libraries and the runtime code it uses before

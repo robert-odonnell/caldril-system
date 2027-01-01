@@ -18,3 +18,11 @@
 	path = components/caldril-shapes
 	url = https://github.com/robert-odonnell/caldril-shapes.git
 	branch = main
+[submodule "components/caldril-com"]
+	path = components/caldril-com
+	url = https://github.com/robert-odonnell/caldril-com.git
+	branch = main
+[submodule "components/caldril-dev"]
+	path = components/caldril-dev
+	url = https://github.com/robert-odonnell/caldril-dev.git
+	branch = main
