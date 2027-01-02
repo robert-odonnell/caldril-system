@@ -9,6 +9,7 @@ OPTIONS=(
   "--count|int|How many programs to select (default: 6000)"
   "--sets|string|Comma-separated sets of programs (default: every set but joins-next)"
   "--only|string|Only the programs whose id begins with this, e.g. closures/undefTyped"
+  "--compiler-options|string|Options of caldril-compile for the programs, in one text, e.g. --level 4 --called-only"
   "--level|enum|The level to compile at (default: 3)|2 3 4"
   "--bin-path|path|The toolchain whose host and runtime library to use (default: bin)"
   "--out|path|Where to write the programs and the answers (default: a temporary directory)"
@@ -33,4 +34,5 @@ for name in count sets only level out against; do
   value="opt_$name"
   [[ -z "${!value}" ]] || command+=("--$name" "${!value}")
 done
+[[ -z "$opt_compiler_options" ]] || command+=("--compiler-options=$opt_compiler_options")
 rl_run "${command[@]}"

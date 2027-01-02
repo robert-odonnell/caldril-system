@@ -6,6 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 rl_usage "Run the full test run" "Builds bin/, the VM's Release tools and the compiler, then runs every program that is compared with Node, the HIL and VM tests and the compiler's front-end suite, and prints one table of Pass and Fail. Tests that already passed on the same inputs run again. Takes the machine-wide lock on heavy work."
 OPTIONS=(
   "--count|int|Only so many programs, selected from every form (default: every program)"
+  "--compiler-options|string|Options of caldril-compile for the programs, in one text, e.g. --level 4 --called-only; the test suites compile with their own"
   "--out|path|Where to write the logs and answers (default: a temporary directory)"
   "--cores|int|How many processors to use (default: half of them)"
   "--no-build|switch|Test the existing builds"
@@ -25,4 +26,5 @@ fi
 command=(node "$RL_ROOT/scripts/full/test.mjs" --cores "$rl_core_count")
 [[ -z "$opt_count" ]] || command+=(--count "$opt_count")
 [[ -z "$opt_out" ]] || command+=(--out "$opt_out")
+[[ -z "$opt_compiler_options" ]] || command+=("--compiler-options=$opt_compiler_options")
 rl_run "${command[@]}"

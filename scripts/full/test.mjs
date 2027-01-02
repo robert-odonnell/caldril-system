@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const { values: given } = parseArgs({ options: {
-  cores: { type: "string" }, count: { type: "string" }, out: { type: "string" },
+  cores: { type: "string" }, count: { type: "string" }, "compiler-options": { type: "string", default: "" }, out: { type: "string" },
 } });
 const compiler = fileURLToPath(new URL("../../components/caldril-compiler/", import.meta.url));
 const bin = fileURLToPath(new URL("../../bin/", import.meta.url));
@@ -30,7 +30,7 @@ const rows = {}, failures = [], broken = [];
 async function programs() {
   const counts = join(out, "counts.json");
   rmSync(counts, { force: true });
-  const code = await run("programs.log", process.execPath, ["tests/node-programs/run.mjs", "--bin", bin, "--out", out, "--at-once", String(cores), ...(given.count ? ["--count", given.count] : ["--all"])]);
+  const code = await run("programs.log", process.execPath, ["tests/node-programs/run.mjs", "--bin", bin, "--out", out, "--at-once", String(cores), ...(given.count ? ["--count", given.count] : ["--all"]), `--compiler-options=${given["compiler-options"]}`]);
   if (!existsSync(counts)) { broken.push(`The programs ended with ${code} and no result: programs.log`); return; }
   const { Programs, Pass, Fail, failed } = JSON.parse(readFileSync(counts, "utf8"));
   rows["Programs"] = { Total: Programs, Pass, Fail, Skipped: 0 };

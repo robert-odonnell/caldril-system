@@ -3,6 +3,9 @@ param(
     # Only so many programs, selected from every form (default: every program).
     [int] $Count,
 
+    # Options of caldril-compile for the programs, in one text, e.g. '--level 4 --called-only'; the test suites compile with their own.
+    [string] $CompilerOptions,
+
     # Where to write the logs and answers (default: a temporary directory).
     [string] $Out,
 
@@ -32,5 +35,6 @@ if (-not $NoBuild) {
 }
 $arguments = @((Join-Path $PSScriptRoot 'test.mjs'), '--cores', "$coreCount")
 if ($Count) { $arguments += @('--count', "$Count") }
+if ($CompilerOptions) { $arguments += "--compiler-options=$CompilerOptions" }
 if ($Out) { $arguments += @('--out', $Out) }
 Invoke-Logged -FilePath 'node' -Arguments $arguments

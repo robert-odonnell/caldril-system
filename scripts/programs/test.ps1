@@ -12,6 +12,9 @@ param(
     # Only the programs whose id begins with this, e.g. closures/undefTyped.
     [string] $Only,
 
+    # Options of caldril-compile for the programs, in one text, e.g. '--level 4 --called-only'.
+    [string] $CompilerOptions,
+
     # The level to compile at.
     [ValidateSet('2', '3', '4')]
     [string] $Level = '3',
@@ -53,5 +56,6 @@ if ($All) { $arguments += '--all' }
 if ($Sets) { $arguments += @('--sets', $Sets) }
 if ($Only) { $arguments += @('--only', $Only) }
 if ($Out) { $arguments += @('--out', $Out) }
+if ($CompilerOptions) { $arguments += "--compiler-options=$CompilerOptions" }
 if ($Against) { $arguments += @('--against', $Against) }
 Invoke-Logged -FilePath 'node' -Arguments $arguments
