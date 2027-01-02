@@ -393,6 +393,13 @@ A fresh event can carry a reference to a callback. Account for every possible ca
 Reject the alternative if that object can change the callback, the event escapes or an unknown call can retain the reference.
 Check the actual value written against every possible original receiver. Keep a type parameter distinct from its constraint and a refined scalar distinct from its storage kind.
 Keep the ordinary checks on hidden members, readonly fields and method signatures.</li>
+<li id="CMP-HIL-006(53)" data-kind="clause">A private view of optional data fields can use the original writable string dictionary.
+Prove the storage at each allocation and follow every alias of the table, including a field of a local class and the arguments to known helpers.
+Check each store against the original dictionary. Include every value that can reach the key and account for a missing key as <code>undefined</code>.
+A read that needs a narrower type must fit it on every path. A store, a presence test or a scalar <code>typeof</code> test can justify the next read of that same key on that receiver.
+An intervening operation that could change the entry ends the proof.
+A use that observes the actual value, such as <code>String</code> on a scalar, can take it without the narrowing.
+Keep the refusal for a readonly source, an escape or an unknown writer.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">
