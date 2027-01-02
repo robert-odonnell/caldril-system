@@ -367,6 +367,8 @@ Do not read an unused field, invoke a getter early or throw at an assertion. Pre
 When the asserted object itself escapes, require evidence for the whole view, including its write permissions.
 Check a fresh spread against each destination that can name a hidden field. Only the outer object is new.
 Fitting a union through one arm cannot justify a field that would select another, incompatible arm in a membership test.
+For an exact record a required literal tag can select one arm when every arm declares the tag as a required literal.
+The whole record must fit the selected arm and that arm must name every key the record can contain.
 An uninterrupted chain of private constant bindings can carry the evidence to the final return in the same function.
 Do not reuse that evidence after the object escapes or a write can change it.</li>
 <li id="CMP-HIL-006(49)" data-kind="clause">A write through a looser view can use the original storage when every possible receiver permits the write and the algebra proves the incoming value fits its slot.
@@ -379,6 +381,7 @@ Check the parameters and result against the supplied tag, attributes, children a
 An intrinsic name is a string. A component is a function whose signature must fit the factory's callback parameter.
 Evaluate each expression once in source order. Pass a fresh object for named attributes, or <code>null</code> when there are none, followed by the children in order.
 For nullable props, check supplied attributes against the object type. Reserve storage for omitted optional fields without creating keys.
+For a tagged union of props, apply the same whole-record and hidden-key checks as for a fresh copy.
 The factory or a later holder can assign those fields. Keep an omitted child out of the argument list and check that its parameter accepts <code>undefined</code>.
 For a tuple rest parameter, check the number and position of the remaining children, including any required final positions after a repeated item.
 An item type allowed at one position gives no permission at another. If those positions cannot be proved, leave the element refused.
@@ -611,8 +614,10 @@ Reaching the declaration and giving the binding its first usable value can be di
 <li id="CMP-HIL-013(4)" data-kind="clause">A read needing a declaration or an assigned value must check the corresponding state.
 A zero in an uninitialized slot cannot supply that value.
 This includes a read through a namespace import, also of the reading file itself.
-At level 4, refuse a startup call that can reach a read of a pending module binding through known functions, even within one file.
-Check at the call site in initialization order. Creating an iterator runs the generator's parameter steps and leaves its body for iteration.</li>
+At level 4 with <code>--rewrite-hil</code>, refuse a startup call that can reach a read of a pending module binding through known functions, even within one file.
+Ordinary compilation keeps the runtime check on such indirect reads.
+Check at the call site in initialization order. Creating an iterator runs the generator's parameter steps and leaves its body for iteration.
+Check a known generator body when an operation consumes its iterator, including through constant aliases.</li>
 <li id="CMP-HIL-013(5)" data-kind="clause">Make a closure with the environment of this activation.
 Link recursive references through their reserved function slots so repeated reads obtain the same closure.</li>
 <li id="CMP-HIL-013(6)" data-kind="clause">Give a captured, changing <code>for</code> binding a fresh cell before the first test and before each update.
