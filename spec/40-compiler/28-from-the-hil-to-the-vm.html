@@ -261,6 +261,8 @@ Prove that all uses stay within the conversion and preserve the object's identit
 Check every use before committing any part of the conversion.
 Evaluate keys and values once, in order. Preserve the result of deleting an absent key, the distinction between own and inherited properties and the order of keys after deletion and reinsertion.
 <code>Object.keys</code> returns a snapshot and lists integer indices before ordinary names.
+At a final return, a private dictionary can supply a fresh ordinary object when no other reference can escape.
+Check every possible write against the returned fields and preserve the absence of deleted optional fields. Keep the refusal if a required field could be missing or later code could still observe the dictionary.
 Where any of these conditions cannot be met, including a reference that escapes to an unknown consumer, keep the refusal.</li>
 <li id="CMP-HIL-006(23)" data-kind="clause">A fresh fixed-size buffer observed only through its byte length may use an ordinary buffer.
 An atomic load can use an ordinary indexed read when the entire integer view is private to the load, its constructor takes a length, and the index is proved in range.
@@ -340,9 +342,12 @@ Reject an escaping arguments object, dynamic calls and unproved parameter aliase
 <li id="CMP-HIL-006(46)" data-kind="clause">A local data literal can establish the actual fields of an object passed through <code>any</code>, <code>unknown</code> or a second writable type.
 Keep every alias on the same object. Compare their identities and use the actual current value after writes through either view.
 Use a field's declared type only when its presence and all possible writes establish it. Otherwise allow only observations that preserve the actual value.
-A private function can use evidence from every direct call when the supplied literals cannot change or escape before the use.</li>
+A private function can use evidence from every direct call when the supplied literals cannot change or escape before the use.
+Reading a plain primitive field or passing the same input again to the same read-only parameter preserves that evidence.</li>
 <li id="CMP-HIL-006(47)" data-kind="clause">A spread or rest pattern whose declared type omits members can copy the complete proved set of enumerable own data properties.
 Take the snapshot at the original spread site. Preserve key order, hidden fields, and the position of each key when a later source replaces its value.
+When different callers supply different keys, copy the keys present on that call. Each possible last write to a declared field must fit it, and every required field must be supplied.
+A fresh <code>Object.assign</code> target can use the same rule when the target has no other owner and copying cannot invoke a setter or change a prototype.
 For object rest, evaluate the selected bindings in order, then omit exactly the keys taken by the pattern from the new copy.
 For <code>Object.values</code> and <code>Object.entries</code>, include the hidden values in key order only when every possible value fits the result. Check the value position of an entry independently of its key.
 The copy has its own identity. Changes to its properties and to the original's properties remain independent.</li>
