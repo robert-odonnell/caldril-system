@@ -338,8 +338,9 @@ Reject an escaping arguments object, dynamic calls and unproved parameter aliase
 Keep every alias on the same object. Compare their identities and use the actual current value after writes through either view.
 Use a field's declared type only when its presence and all possible writes establish it. Otherwise allow only observations that preserve the actual value.
 A private function can use evidence from every direct call when the supplied literals cannot change or escape before the use.</li>
-<li id="CMP-HIL-006(47)" data-kind="clause">A spread whose declared type omits members can copy the complete proved set of own data properties.
+<li id="CMP-HIL-006(47)" data-kind="clause">A spread or rest pattern whose declared type omits members can copy the complete proved set of enumerable own data properties.
 Take the snapshot at the original spread site. Preserve key order, hidden fields, and the position of each key when a later source replaces its value.
+For object rest, evaluate the selected bindings in order, then omit exactly the keys taken by the pattern from the new copy.
 The copy has its own identity. Changes to its properties and to the original's properties remain independent.</li>
 </ol>
 </section>
