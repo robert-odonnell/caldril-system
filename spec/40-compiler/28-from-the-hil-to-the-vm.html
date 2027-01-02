@@ -610,7 +610,9 @@ Refuse a capture whose type arguments the closure cannot keep.</li>
 Reaching the declaration and giving the binding its first usable value can be different events.</li>
 <li id="CMP-HIL-013(4)" data-kind="clause">A read needing a declaration or an assigned value must check the corresponding state.
 A zero in an uninitialized slot cannot supply that value.
-This includes a read through a namespace import, also of the reading file itself.</li>
+This includes a read through a namespace import, also of the reading file itself.
+At level 4, refuse a startup call that can reach a read of a pending module binding through known functions, even within one file.
+Check at the call site in initialization order. Creating an iterator runs the generator's parameter steps and leaves its body for iteration.</li>
 <li id="CMP-HIL-013(5)" data-kind="clause">Make a closure with the environment of this activation.
 Link recursive references through their reserved function slots so repeated reads obtain the same closure.</li>
 <li id="CMP-HIL-013(6)" data-kind="clause">Give a captured, changing <code>for</code> binding a fresh cell before the first test and before each update.
@@ -619,7 +621,9 @@ Closures of an earlier turn retain its cell.</li>
 <li id="CMP-HIL-013(7)" data-kind="clause">In a child isolate, a library's module binding is the child's own, freshly initialized (<code>VM-ISO-009(2)</code>); never send the caller's value for it.
 Refuse a binding whose initializer does not run in the child.</li>
 <li id="CMP-HIL-013(8)" data-kind="clause">A <code>var</code> belongs to its function, not to a turn of a loop.
-Closures made in different turns share its one cell.</li>
+Closures made in different turns share its one cell.
+Before assignment a hoisted <code>var</code> supplies <code>undefined</code> when the binding accepts it.
+Otherwise a read must check for the first assignment, including a read of a module binding from a closure.</li>
 </ol>
 </section>
 <section id="CMP-HIL-014" data-kind="rule">
