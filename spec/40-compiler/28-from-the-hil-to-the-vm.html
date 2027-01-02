@@ -311,7 +311,7 @@ List array indices in numeric order, then the remaining names in insertion order
 Skip inherited names shadowed at an earlier depth. No operation may change the keys during iteration.</li>
 <li id="CMP-HIL-006(36)" data-kind="clause">A private object literal with declared accessors can pass a shared dictionary of its data to the original accessor bodies.
 Call those bodies at each read and write. Prove any bounds needed by the bodies for every input.</li>
-<li id="CMP-HIL-006(37)" data-kind="clause">The option does not expand the accepted source formats or regular expression syntax.
+<li id="CMP-HIL-006(37)" data-kind="clause">The option adds <code>.tsx</code> under clause 50. Regular expression syntax is unchanged.
 Keep refusals for dynamic import, decorators, prototype changes, runtime property interception or definition and mutation of globals.
 Declared accessors and private data dictionaries are separate cases.</li>
 <li id="CMP-HIL-006(38)" data-kind="clause">For a private class factory that only counts constructions, allocate fresh state per factory call.
@@ -369,6 +369,12 @@ Do not reuse that evidence after the object escapes or a write can change it.</l
 Otherwise a private call may use a single dictionary for the argument and all its aliases if no reference outside the conversion can still observe the object.
 Check ownership separately for each argument, including repeated calls, loop iterations and captured names.
 Retain the refusal if a proof is incomplete or a required check cannot be made without changing the result.</li>
+<li id="CMP-HIL-006(50)" data-kind="clause">At levels 2 through 4, <code>--rewrite-hil</code> can turn a classic JSX element into an ordinary factory call.
+The factory must be a known local function or constant. Check its parameters and result against the supplied tag, attributes, children and result use.
+An intrinsic name is a string. A component is a function whose signature must fit the factory's callback parameter.
+Evaluate each expression once in source order. Pass a fresh object for named attributes, or <code>null</code> when there are none, followed by the children in order.
+Leave dynamic factories, spreads, fragments, incompatible arguments and automatic runtimes refused.
+Every element must have a proved replacement before a module can be published. A checked library needs no JSX runtime at its callers.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">

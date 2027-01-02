@@ -179,6 +179,7 @@ A specifier that names a file which is not listed, that has several possible sou
 A configuration file that cannot be used is a diagnostic naming it, which the error cap never omits, and the sources it governs resolve no specifier through the project.</li>
 <li id="CMP-DRIVER-008(8)" data-kind="clause"><code>caldril-compile</code> has the <code>compile</code>, <code>link</code> and <code>fix</code> commands, and links the toolchain's TypeScript runtime library and what <code>--reference</code> and the manifest name.
 When the first argument is a <code>.ts</code> or <code>.rproj</code> path, <code>caldril-compile</code> accepts it as shorthand for the <code>compile</code> command.
+With <code>--rewrite-hil</code> this also applies to <code>.tsx</code>.
 <code>caldril-compile</code> and <code>caldril-index</code> compile and index TypeScript alone, and refuse Caldril sources and Caldril projects.
 From a clean caldril-system checkout including submodules, <code>rl run toolchain.install</code> installs the Release package under <code>~/.local</code> on Linux or <code>%LOCALAPPDATA%\Programs\Caldril</code> on Windows; <code>--prefix &lt;dir&gt;</code> selects another prefix.
 The six commands in <code>bin</code> use <code>share/caldril/current</code>, switched only after the complete package is in <code>share/caldril/&lt;full caldril-system commit&gt;</code>.
@@ -278,7 +279,8 @@ Inspection and compilation at the same level give the same warnings.</li>
 HIL maps bytecode locations to source byte positions.
 Debug compilation applies the same level and input checks as ordinary compilation.</li>
 <li id="CMP-HIL-001(8)" data-kind="clause"><code>compile</code> accepts <code>--rewrite-hil</code> once, for a source file or project, including <code>--metadata</code>.
-It enables the equivalent forms in CMP-HIL-006(21–47) at the selected level.
+It enables the equivalent forms in CMP-HIL-006(21–50) at the selected level.
+With this option a source or a project can include <code>.tsx</code> files. The ordinary TypeScript checks still apply.
 Where the proof affects binding or flow, check the equivalent tree again with the same TypeScript options.
 Keep the original diagnostics if the proof or the second check fails.
 The project API exposes the same choice as <code>TypeScriptProject.RewriteHil</code>.
