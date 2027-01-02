@@ -124,6 +124,9 @@ An importer treats a signature without the record as unproved, whatever module i
 A use that does not depend on the promise is allowed.
 The published signature also records how the implementation takes a rest parameter; an importer packs the arguments into a fresh array only with that record, and refuses the call without it.</li>
 <li id="CMP-HIL-004(5)" data-kind="clause">To prove a view, account for ownership, hidden hooks, method requirements and writes possible through either type.
+A write to a slot of type <code>T</code> must fit the caller's <code>T</code> even when both storage layouts use its constraint.
+For a field of <code>T</code>, follow the write through local aliases, nested fields and helper parameters. Check the value supplied at each call against the actual field.
+Removing a shared object from a list leaves the same obligation on its fields.
 A read-only use can remove a write obligation.
 An undecided comparison leaves a doubt.
 From level 2 check each type argument, written or inferred, against its constraint in the same way: refuse a call through which a writer could reach the caller's array with a wider item type, also inside a record, a container or a callback.
