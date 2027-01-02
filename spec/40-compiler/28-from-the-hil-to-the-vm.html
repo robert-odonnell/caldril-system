@@ -380,6 +380,12 @@ Check every use of this reference through private aliases, direct calls and meth
 Allow reads, removals and reorderings, including <code>splice</code> without insertions. A tuple keeps its length obligations.
 Retain the refusal for an insertion, an indexed store, an assignment to length, an escape or an unproved use.
 For an asserted method receiver, check the saved value at the method read before evaluating arguments. A missing receiver throws a catchable TypeError there.</li>
+<li id="CMP-HIL-006(52)" data-kind="clause">Check a wider writable view against the operations that can receive this reference.
+Follow private bindings, parameters and nested data members. An independent object can reach a different set of writes through the same type.
+A fresh event can carry a reference to a callback. Account for every possible callback, and for every use of any object holding the callback.
+Reject the alternative if that object can change the callback, the event escapes or an unknown call can retain the reference.
+Check the actual value written against every possible original receiver. Keep a type parameter distinct from its constraint and a refined scalar distinct from its storage kind.
+Keep the ordinary checks on hidden members, readonly fields and method signatures.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">
