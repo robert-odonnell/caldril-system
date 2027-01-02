@@ -375,6 +375,11 @@ An intrinsic name is a string. A component is a function whose signature must fi
 Evaluate each expression once in source order. Pass a fresh object for named attributes, or <code>null</code> when there are none, followed by the children in order.
 Leave dynamic factories, spreads, fragments, incompatible arguments and automatic runtimes refused.
 Every element must have a proved replacement before a module can be published. A checked library needs no JSX runtime at its callers.</li>
+<li id="CMP-HIL-006(51)" data-kind="clause">An array passed under a wider element type can retain its identity if the algebra proves the items fit as shared values.
+Check every use of this reference through private aliases, direct calls and methods that return the same array.
+Allow reads, removals and reorderings, including <code>splice</code> without insertions. A tuple keeps its length obligations.
+Retain the refusal for an insertion, an indexed store, an assignment to length, an escape or an unproved use.
+For an asserted method receiver, check the saved value at the method read before evaluating arguments. A missing receiver throws a catchable TypeError there.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">
