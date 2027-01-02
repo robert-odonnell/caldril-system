@@ -213,6 +213,8 @@ prints the commands it runs, so it doubles as documentation of them; `--help`
 | `docs.check`, `conformance.check` | `scripts/docs/check`, `scripts/conformance/check` | the documentation gates |
 | `repo.build`, `repo.verify`, `repo.clean` | `scripts/repo/*` | everything, the clean-clone gate, delete build output |
 | `verify.affected` | `scripts/verify/affected` | the checks a change needs; `-- --list` only shows them |
+| `programs.test` | `scripts/programs/test` | compare generated programs with Node: 6,000 of them, every one with `-- --all` |
+| `full.test` | `scripts/full/test` | every generated program, the HIL and VM tests and the front-end suite, in one table of Pass and Fail |
 | `repo.validate-registry` | `scripts/repo/validate-registry` | check the registry against the scripts |
 
 [`rl`](https://github.com/robert-odonnell/roberts-launcher), the launcher, runs any of them by id with

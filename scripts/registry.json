@@ -828,6 +828,53 @@
       ]
     },
     {
+      "id": "programs.test",
+      "title": "Compare generated programs with Node",
+      "description": "Generates TypeScript programs, compiles and runs them and compares what each prints with what it prints on Node, then prints Pass and Fail for each set (components/caldril-compiler/tests/node-programs). The compiler is the one of this checkout; the host and the runtime library come from bin/ (package.build or dev.build). Takes the machine-wide lock on heavy work, except with --only.",
+      "ps1": "scripts/programs/test.ps1",
+      "sh": "scripts/programs/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["dotnet", "node"],
+      "longRunning": true,
+      "tags": ["compiler", "test"],
+      "options": [
+        { "name": "all", "type": "switch", "description": "Every program, not a selection from every form." },
+        { "name": "count", "type": "int", "default": 6000, "description": "How many programs to select." },
+        { "name": "sets", "type": "string", "description": "Comma-separated sets of programs; every set but joins-next by default." },
+        { "name": "only", "type": "string", "description": "Only the programs whose id begins with this, e.g. closures/undefTyped." },
+        { "name": "level", "type": "enum", "values": ["2", "3", "4"], "default": "3", "description": "The level to compile at." },
+        { "name": "bin-path", "type": "path", "description": "The toolchain whose host and runtime library to use (default: bin)." },
+        { "name": "out", "type": "path", "description": "Where to write the programs and the answers (default: a temporary directory)." },
+        { "name": "against", "type": "path", "description": "The answers.jsonl of an earlier run: list what matched Node then and does not now." },
+        { "name": "cores", "type": "int", "description": "How many processors to use (default: half of them)." },
+        { "name": "no-build", "type": "switch", "description": "Use the existing build of the compiler." }
+      ],
+      "examples": [
+        { "title": "A selection of 6,000", "args": {} },
+        { "title": "Every program", "args": { "all": true } }
+      ]
+    },
+    {
+      "id": "full.test",
+      "title": "Run the full test run",
+      "description": "Builds bin/, the VM's Release tools and the compiler, then runs every program that is compared with Node, the HIL and VM tests and the compiler's front-end suite, and prints one table of Pass and Fail. Tests that already passed on the same inputs run again. Takes the machine-wide lock on heavy work.",
+      "ps1": "scripts/full/test.ps1",
+      "sh": "scripts/full/test.sh",
+      "platforms": ["windows", "linux"],
+      "requires": ["cmake", "ninja", "msvc", "gcc-15", "dotnet", "node"],
+      "longRunning": true,
+      "tags": ["compiler", "vm", "test", "check"],
+      "options": [
+        { "name": "count", "type": "int", "description": "Only so many programs, selected from every form (default: every program)." },
+        { "name": "out", "type": "path", "description": "Where to write the logs and answers (default: a temporary directory)." },
+        { "name": "cores", "type": "int", "description": "How many processors to use (default: half of them)." },
+        { "name": "no-build", "type": "switch", "description": "Test the existing builds." }
+      ],
+      "examples": [
+        { "title": "Before a release", "args": {} }
+      ]
+    },
+    {
       "id": "repo.verify",
       "title": "Run the clean-clone gate",
       "description": "The VM and .NET test suites in both tiers (everyday and weekly), the packaged build and the packaged examples; it takes the machine-wide lock on heavy work. For phase gates and the weekly run, not for a change (verify.affected): eng/verify-windows.ps1 on Windows, eng/verify-linux.sh on Linux.",

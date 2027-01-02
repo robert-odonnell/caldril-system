@@ -182,6 +182,15 @@ rl_heavy() {
     "$what, process $$, since $(date +%H:%M), in $RL_ROOT" "$holder" "$RL_ROOT/$RL_SCRIPT" "$@"
 }
 
+# rl_cores "<n>": keeps this script and what it starts on that many processors, half of them when empty. Sets rl_core_count.
+rl_cores() {
+  local all
+  all="$(nproc)"
+  rl_core_count="${1:-$(((all + 1) / 2))}"
+  [[ "$rl_core_count" -ge 1 && "$rl_core_count" -le "$all" ]] || rl_die "--cores is a number from 1 to $all, not '$rl_core_count'"
+  [[ "$rl_core_count" -eq "$all" ]] || ! command -v taskset >/dev/null 2>&1 || taskset -cp "0-$((rl_core_count - 1))" $$ >/dev/null
+}
+
 # CMake's spelling of a registry configuration.
 rl_cmake_config() {
   case "$1" in

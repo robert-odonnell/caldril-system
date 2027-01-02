@@ -73,6 +73,16 @@ function Assert-Command {
     }
 }
 
+# How many processors a run may use: as many as asked for, half of them when 0.
+function Get-CoreCount {
+    param([int] $Asked)
+
+    $all = [Environment]::ProcessorCount
+    if ($Asked -eq 0) { return [int][Math]::Ceiling($all / 2) }
+    if ($Asked -lt 1 -or $Asked -gt $all) { throw "-Cores is a number from 1 to $all, not $Asked." }
+    $Asked
+}
+
 # CMake's spelling of a registry configuration.
 function ConvertTo-CMakeConfiguration {
     param([Parameter(Mandatory)] [string] $Config)

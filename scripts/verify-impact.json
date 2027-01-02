@@ -53,7 +53,7 @@
     [["components/caldril-compiler", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Programs/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/Exercism/**", "components/caldril-compiler/tests/Caldril.TypeScript.Frontend.Tests/HostPrograms/**"], ["compiler.test[corpus]"]],
     [["spec/60-contracts-and-host-profiles/service-wire-vectors.json"], ["@docs", "hosting.test", "wasm.test"]],
     [["LICENSE", "**/LICENSE", "spec/**", "engineering/**", ".kn/**", "**/*.md", "**/README.html"], ["@docs"]],
-    [["scripts/registry.json", "scripts/verify-impact.json", "scripts/verify/**", "scripts/dev/**", "scripts/lib/**"], ["@selector"]],
+    [["scripts/registry.json", "scripts/verify-impact.json", "scripts/full/**", "scripts/programs/**", "scripts/verify/**", "scripts/dev/**", "scripts/lib/**"], ["@selector"]],
     [["eng/documents.ps1", "eng/check-docs.ps1", "scripts/docs/**"], ["@docs"]],
     [["eng/fixtures/wasm-sdk/**", "eng/write-sdk-manifest.py", "scripts/sdk/**"], ["wasm.test", "hosting.test"]],
     [["scripts/ts/*tscheck*", "scripts/ts/check-analysis.*"], ["compiler.test[grammarcheck]"]],
