@@ -245,7 +245,7 @@ This lets existing programs use the selected level when a forbidden operation ha
 Keep the original source locations, values, order of evaluation and side effects.
 Leave source files, the toolchain runtime and referenced objects unchanged.
 Verify the resulting HIL and apply all the bans at the same level before lowering or publication.
-An exclusion without a proved replacement retains its diagnostic.
+An exclusion without a proved replacement retains its diagnostic. If a shape query reaches its work limit, leave that candidate unchanged and continue with the other candidates.
 <ul>
 <li>From level 2, use strict equality for two operands of the same primitive kind among number, string, boolean and bigint.
 For direct string calls, replace <code>trimLeft</code> and <code>trimRight</code> with <code>trimStart</code> and <code>trimEnd</code>.
@@ -328,6 +328,7 @@ For an indexed read, use the presence test only for the same receiver and the sa
 An array index may be converted to a number for the read. The loop binding keeps the string.</li>
 <li id="CMP-HIL-006(44)" data-kind="clause">At level 4, where every use observes the actual value, preserve a missing array element or dictionary entry as <code>undefined</code>.
 Evaluate the access once. For a dictionary, rule out an inherited property before treating a missing key as absent.
+When destructuring, carry the value out of the item-reading region through its binding. Preserve absence for comparisons, truth tests and branches that accept it.
 An erased primitive assertion may pass the saved value to such observers, including through private constant aliases.
 For a non-null assertion followed by member reads, test the saved value at each actual dereference, inside its original control flow and exception handler.</li>
 <li id="CMP-HIL-006(45)" data-kind="clause">From level 2, a private function whose calls are all known may receive the supplied argument count as an internal parameter.
@@ -341,6 +342,7 @@ A private function can use evidence from every direct call when the supplied lit
 <li id="CMP-HIL-006(47)" data-kind="clause">A spread or rest pattern whose declared type omits members can copy the complete proved set of enumerable own data properties.
 Take the snapshot at the original spread site. Preserve key order, hidden fields, and the position of each key when a later source replaces its value.
 For object rest, evaluate the selected bindings in order, then omit exactly the keys taken by the pattern from the new copy.
+For <code>Object.values</code> and <code>Object.entries</code>, include the hidden values in key order only when every possible value fits the result. Check the value position of an entry independently of its key.
 The copy has its own identity. Changes to its properties and to the original's properties remain independent.</li>
 </ol>
 </section>
