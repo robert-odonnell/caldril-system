@@ -380,6 +380,11 @@ An intrinsic name is a string. A component is a function whose signature must fi
 Evaluate each expression once in source order. Pass a fresh object for named attributes, or <code>null</code> when there are none, followed by the children in order.
 For nullable props, check supplied attributes against the object type. Reserve storage for omitted optional fields without creating keys.
 The factory or a later holder can assign those fields. Keep an omitted child out of the argument list and check that its parameter accepts <code>undefined</code>.
+The result can be a scalar or a plain data record. Its fields may include other such records and arrays, including an array of children of the same type.
+Keep the returned record and its members by identity. Check its destination as a shared value, even when the factory just made the record.
+For a record, require the same declared type at the factory and at <code>JSX.Element</code> when both are known. A component returning a record and a child passed as a record must keep that contract too.
+When the JSX type is open, the factory can supply the record type for an exact return or binding, a checked child, or a direct observation of the value or one of its declared fields.
+If a child needs a new result type to supply its parent, replace the two together or leave both unchanged.
 Leave dynamic factories, spreads, fragments, incompatible arguments and automatic runtimes refused.
 Every element must have a proved replacement before a module can be published. A checked library needs no JSX runtime at its callers.</li>
 <li id="CMP-HIL-006(51)" data-kind="clause">An array passed under a wider element type can retain its identity if the algebra proves the items fit as shared values.
