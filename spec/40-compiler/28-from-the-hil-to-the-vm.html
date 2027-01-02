@@ -342,7 +342,7 @@ Reject an escaping arguments object, dynamic calls and unproved parameter aliase
 <li id="CMP-HIL-006(46)" data-kind="clause">A local data literal can establish the actual fields of an object passed through <code>any</code>, <code>unknown</code> or a second writable type.
 Keep every alias on the same object. Compare their identities and use the actual current value after writes through either view.
 Use a field's declared type only when its presence and all possible writes establish it. Otherwise allow only observations that preserve the actual value.
-A private function can use evidence from every direct call when the supplied literals cannot change or escape before the use.
+A private function can use evidence from every direct call when the supplied literals cannot escape and every intervening change preserves the facts used.
 Reading a plain primitive field or passing the same input again to the same read-only parameter preserves that evidence.</li>
 <li id="CMP-HIL-006(47)" data-kind="clause">A spread or rest pattern whose declared type omits members can copy the complete proved set of enumerable own data properties.
 Take the snapshot at the original spread site. Preserve key order, hidden fields, and the position of each key when a later source replaces its value.
@@ -351,6 +351,20 @@ A fresh <code>Object.assign</code> target can use the same rule when the target 
 For object rest, evaluate the selected bindings in order, then omit exactly the keys taken by the pattern from the new copy.
 For <code>Object.values</code> and <code>Object.entries</code>, include the hidden values in key order only when every possible value fits the result. Check the value position of an entry independently of its key.
 The copy has its own identity. Changes to its properties and to the original's properties remain independent.</li>
+<li id="CMP-HIL-006(48)" data-kind="clause">Follow incoming values through local bindings and direct calls, and check the outgoing uses of every alias.
+Two allocations of the same type have separate identities. A copy starts a new identity and keeps references to the same nested values.
+For an assertion such as <code>shape as Named</code>, ask the shape algebra about each field at the point of use.
+Reading a saved field establishes facts about that value alone. A later read must remain valid after every possible intervening write.
+Do not read an unused field, invoke a getter early or throw at an assertion. Preserve a missing field as <code>undefined</code> wherever all its uses admit the actual value.
+When the asserted object itself escapes, require evidence for the whole view, including its write permissions.
+Check a fresh spread against each destination that can name a hidden field. Only the outer object is new.
+Fitting a union through one arm cannot justify a field that would select another, incompatible arm in a membership test.
+An uninterrupted chain of private constant bindings can carry the evidence to the final return in the same function.
+Do not reuse that evidence after the object escapes or a write can change it.</li>
+<li id="CMP-HIL-006(49)" data-kind="clause">A write through a looser view can use the original storage when every possible receiver permits the write and the algebra proves the incoming value fits its slot.
+Otherwise a private call may use a single dictionary for the argument and all its aliases if no reference outside the conversion can still observe the object.
+Check ownership separately for each argument, including repeated calls, loop iterations and captured names.
+Retain the refusal if a proof is incomplete or a required check cannot be made without changing the result.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">
