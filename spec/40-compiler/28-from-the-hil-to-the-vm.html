@@ -139,6 +139,7 @@ Include the effects of callees.</li>
 <h3>CMP-HIL-005 — Absence and checks</h3>
 <ol>
 <li id="CMP-HIL-005(1)" data-kind="clause">A read whose consumer handles absence must receive <code>undefined</code> for a missing item or key.
+This includes a private constant in an array binding pattern when its uses only inspect the value. Keep the item check when a consumer requires a present item.
 For example, <code>xs[i] ?? d</code> can select <code>d</code>. A length proof alone cannot prove that an optional capture participated in a regular expression match.</li>
 <li id="CMP-HIL-005(2)" data-kind="clause">Keep a range, key or presence proof only while the facts it needs survive.
 Shortening an array can invalidate a bound even when the index stays fixed.</li>
@@ -323,10 +324,11 @@ Where a block cannot own the binding, declare it once at function entry after pa
 Keep all initializers, defaults and assignments at their original sites. Redeclarations and closures over successive turns share the same binding.
 Keep the refusal for an exported binding, an observable change to initialization or an unresolved scope.</li>
 <li id="CMP-HIL-006(43)" data-kind="clause">From level 2, a <code>for in</code> loop over ordinary data with no enumerable inherited names may iterate a snapshot of its own enumerable string keys.
+For a fresh <code>Object.assign</code> result, the target and sources can establish this even when the intersection type alone cannot. Rule out assignments that change the prototype.
 Evaluate the input once and preserve key order. Skip a removed key before assigning the loop binding. Ignore keys added after the snapshot.
 For an indexed read, use the presence test only for the same receiver and the same key while both are still current.
 An array index may be converted to a number for the read. The loop binding keeps the string.</li>
-<li id="CMP-HIL-006(44)" data-kind="clause">At level 4, where every use observes the actual value, preserve a missing array element or dictionary entry as <code>undefined</code>.
+<li id="CMP-HIL-006(44)" data-kind="clause">From level 2, where every use observes the actual value, preserve a missing array element or dictionary entry as <code>undefined</code>.
 Evaluate the access once. For a dictionary, rule out an inherited property before treating a missing key as absent.
 When destructuring, carry the value out of the item-reading region through its binding. Preserve absence for comparisons, truth tests and branches that accept it.
 An erased primitive assertion may pass the saved value to such observers, including through private constant aliases.
