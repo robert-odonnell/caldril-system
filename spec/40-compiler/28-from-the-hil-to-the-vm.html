@@ -370,9 +370,12 @@ Otherwise a private call may use a single dictionary for the argument and all it
 Check ownership separately for each argument, including repeated calls, loop iterations and captured names.
 Retain the refusal if a proof is incomplete or a required check cannot be made without changing the result.</li>
 <li id="CMP-HIL-006(50)" data-kind="clause">At levels 2 through 4, <code>--rewrite-hil</code> can turn a classic JSX element into an ordinary factory call.
-The factory must be a known local function or constant. Check its parameters and result against the supplied tag, attributes, children and result use.
+The factory must be a known local function or constant. A constant used as the factory or component must be initialized on every path to the element.
+Check the parameters and result against the supplied tag, attributes, children and result use.
 An intrinsic name is a string. A component is a function whose signature must fit the factory's callback parameter.
 Evaluate each expression once in source order. Pass a fresh object for named attributes, or <code>null</code> when there are none, followed by the children in order.
+For nullable props, check supplied attributes against the object type. Reserve storage for omitted optional fields without creating keys.
+The factory or a later holder can assign those fields. Keep an omitted child out of the argument list and check that its parameter accepts <code>undefined</code>.
 Leave dynamic factories, spreads, fragments, incompatible arguments and automatic runtimes refused.
 Every element must have a proved replacement before a module can be published. A checked library needs no JSX runtime at its callers.</li>
 <li id="CMP-HIL-006(51)" data-kind="clause">An array passed under a wider element type can retain its identity if the algebra proves the items fit as shared values.
