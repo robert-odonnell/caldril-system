@@ -314,6 +314,33 @@ Both class declarations must exist. Check the selected base and every inherited 
 <li id="CMP-HIL-006(40)" data-kind="clause">When a nested counted loop must enter its outer body and immediately initialize its inner counter, both counters may use single enclosing lexical bindings.
 Keep the inner reset on every entry and the targets of labelled breaks and continues. Prove that earlier code cannot observe either binding and check the transformed tree again.
 Without a debugger, a <code>debugger</code> statement has no effect. A debug compilation keeps its level refusal.</li>
+<li id="CMP-HIL-006(41)" data-kind="clause">From level 2, evaluate both operands of <code>==</code> or <code>!=</code> once, left to right.
+Two references compare by identity. A null or undefined operand equals either absent value and no present value.
+For unions of strings, numbers and booleans, compare two strings as text and otherwise use the numerical values.
+Preserve the result for NaN. Keep the refusal where a conversion could call user code or lose precision.</li>
+<li id="CMP-HIL-006(42)" data-kind="clause">From level 3, local <code>var</code> declarations in lists, patterns, branches and loop heads may use lexical bindings.
+Where a block cannot own the binding, declare it once at function entry after parameter initialization.
+Keep all initializers, defaults and assignments at their original sites. Redeclarations and closures over successive turns share the same binding.
+Keep the refusal for an exported binding, an observable change to initialization or an unresolved scope.</li>
+<li id="CMP-HIL-006(43)" data-kind="clause">From level 2, a <code>for in</code> loop over ordinary data with no enumerable inherited names may iterate a snapshot of its own enumerable string keys.
+Evaluate the input once and preserve key order. Skip a removed key before assigning the loop binding. Ignore keys added after the snapshot.
+For an indexed read, use the presence test only for the same receiver and the same key while both are still current.
+An array index may be converted to a number for the read. The loop binding keeps the string.</li>
+<li id="CMP-HIL-006(44)" data-kind="clause">At level 4, where every use observes the actual value, preserve a missing array element or dictionary entry as <code>undefined</code>.
+Evaluate the access once. For a dictionary, rule out an inherited property before treating a missing key as absent.
+An erased primitive assertion may pass the saved value to such observers, including through private constant aliases.
+For a non-null assertion followed by member reads, test the saved value at each actual dereference, inside its original control flow and exception handler.</li>
+<li id="CMP-HIL-006(45)" data-kind="clause">From level 2, a private function whose calls are all known may receive the supplied argument count as an internal parameter.
+Count an explicit <code>undefined</code> and omit an unsupplied argument. Keep the original evaluation order and function length.
+A fixed read of <code>arguments[i]</code> may read an unchanged corresponding parameter only when it carries the original argument value.
+Reject an escaping arguments object, dynamic calls and unproved parameter aliases.</li>
+<li id="CMP-HIL-006(46)" data-kind="clause">A local data literal can establish the actual fields of an object passed through <code>any</code>, <code>unknown</code> or a second writable type.
+Keep every alias on the same object. Compare their identities and use the actual current value after writes through either view.
+Use a field's declared type only when its presence and all possible writes establish it. Otherwise allow only observations that preserve the actual value.
+A private function can use evidence from every direct call when the supplied literals cannot change or escape before the use.</li>
+<li id="CMP-HIL-006(47)" data-kind="clause">A spread whose declared type omits members can copy the complete proved set of own data properties.
+Take the snapshot at the original spread site. Preserve key order, hidden fields, and the position of each key when a later source replaces its value.
+The copy has its own identity. Changes to its properties and to the original's properties remain independent.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">
