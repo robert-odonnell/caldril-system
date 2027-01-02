@@ -266,7 +266,8 @@ Check every possible write against the returned fields and preserve the absence 
 For each key, join the types of the values written through every alias. Use the result type of an update.
 A computed write contributes to each key it can name. Without a finite set of keys it contributes to all of them.
 An enumeration must include every value that may be present, even when a later deletion removes its key.
-The algebra may widen a growing union of literals to the corresponding primitive type. A wider type must still prove the required fit.
+The algebra may summarize a growing union of literals by its primitive type. If that summary is too wide, it may prove the fit from the exact set of writes.
+A write of the whole primitive type still requires a place that takes the whole type.
 Where any of these conditions cannot be met, including a reference that escapes to an unknown consumer, keep the refusal.</li>
 <li id="CMP-HIL-006(23)" data-kind="clause">A fresh fixed-size buffer observed only through its byte length may use an ordinary buffer.
 An atomic load can use an ordinary indexed read when the entire integer view is private to the load, its constructor takes a length, and the index is proved in range.
