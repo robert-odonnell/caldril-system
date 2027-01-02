@@ -240,6 +240,80 @@ Where a caller is not known, as with an exported function, the constraint must b
 <li id="CMP-HIL-006(20)" data-kind="clause"><code>new Array&lt;string&gt;(n).join(separator)</code> stays in: with nothing else reading the array, it writes the separator n − 1 times.
 Check the length first and evaluate the separator once.
 Every other read, copy or iteration of an item that was never written stays refused, or traps.</li>
+<li id="CMP-HIL-006(21)" data-kind="clause">With <code>--rewrite-hil</code>, after TypeScript checks the source, a level refusal may be replaced by equivalent operations on the project's own HIL.
+This lets existing programs use the selected level when a forbidden operation has a known equivalent.
+Keep the original source locations, values, order of evaluation and side effects.
+Leave source files, the toolchain runtime and referenced objects unchanged.
+Verify the resulting HIL and apply all the bans at the same level before lowering or publication.
+An exclusion without a proved replacement retains its diagnostic.
+<ul>
+<li>From level 2, use strict equality for two operands of the same primitive kind among number, string, boolean and bigint.
+For direct string calls, replace <code>trimLeft</code> and <code>trimRight</code> with <code>trimStart</code> and <code>trimEnd</code>.
+Replace <code>substr(start)</code> with <code>slice(start)</code> or use <code>slice(start, start + count)</code> when both arguments are nonnegative integer constants with an exact sum.</li>
+<li>From level 3, a simple <code>var</code> binding can become <code>let</code> when its scope, initialization and identity on every turn are preserved.</li>
+<li>At level 4, for a fixed typed array, evaluate the receiver, index and value once in order. Guard an unproved store by checking that the saved index is integral, nonnegative and below that view's length.
+Keep the assignment result on a miss and the VM bounds check on a hit.</li>
+</ul></li>
+<li id="CMP-HIL-006(22)" data-kind="clause">From level 2, <code>--rewrite-hil</code> may use one ordered dictionary for a local plain data object and all its aliases.
+This gives a field added by <code>Object.assign</code> or removed by <code>delete</code> a representation that can change its set of keys.
+Prove that all uses stay within the conversion and preserve the object's identity across aliases.
+Check every use before committing any part of the conversion.
+Evaluate keys and values once, in order. Preserve the result of deleting an absent key, the distinction between own and inherited properties and the order of keys after deletion and reinsertion.
+<code>Object.keys</code> returns a snapshot and lists integer indices before ordinary names.
+Where any of these conditions cannot be met, including a reference that escapes to an unknown consumer, keep the refusal.</li>
+<li id="CMP-HIL-006(23)" data-kind="clause">A fresh fixed-size buffer observed only through its byte length may use an ordinary buffer.
+An atomic load can use an ordinary indexed read when the entire integer view is private to the load, its constructor takes a length, and the index is proved in range.
+Keep the refusal for an unknown backing store, an out-of-range index or a shared reference.</li>
+<li id="CMP-HIL-006(24)" data-kind="clause">For primitive comparisons or arithmetic use the explicit conversions required by the actual operand kinds.
+Keep a comparison between two strings textual and keep nullish equality distinct from numeric equality.
+Use a saved value for each input. A conversion that could invoke user code requires evidence of the actual method and receiver.
+At level 4 an optional numeric lookup may substitute <code>NaN</code> for a missing element when its only use converts it to a number.</li>
+<li id="CMP-HIL-006(25)" data-kind="clause">Follow a local alias through a different declared type only when every use is known.
+Keep one dictionary through a change of view and make an independent snapshot for a copy. Never use the asserted type to justify a read.
+An observation such as <code>typeof</code> must see the value as stored, including a missing value.
+For a known class, dispatch an accessor at each read in source order.</li>
+<li id="CMP-HIL-006(26)" data-kind="clause">A sole unmodified rest parameter holds the same sequence as the implicit arguments of an ordinary function.
+Use that sequence for length and element reads when the difference in identity and methods is unobservable.
+A pure inspection of a parameter must see undefined for an omitted argument. A detached strict method likewise has an undefined receiver.
+For a private callable with separate data, send calls to the original function and field reads to its data.</li>
+<li id="CMP-HIL-006(27)" data-kind="clause">Replace a mutable tuple by an array when all its uses admit a common element type and variable length.
+Treat a read of a possibly removed element as optional.
+A gap observed only by numeric iteration and length may use one numeric missing value per hole, provided the collection cannot escape and no presence test can see the difference.</li>
+<li id="CMP-HIL-006(28)" data-kind="clause">Check the current value at the operation that requires it.
+Preserve the evaluation of arguments, the point at which an invalid call or property read throws, the exception type and the enclosing handlers.
+Where a predicate, overload or assertion is insufficient, retain the actual result type and inspect that result, or keep the refusal.</li>
+<li id="CMP-HIL-006(29)" data-kind="clause">A private instance whose method is replaced by an arrow can use that callback for subsequent calls on that instance.
+Keep the original method for earlier calls and other instances. A plain object used as a class keeps the methods it actually has.
+For a conversion with a known primitive result, call the corresponding unmodified local conversion method exactly once.</li>
+<li id="CMP-HIL-006(30)" data-kind="clause">An entry module can await a private, non-rejecting job at its end.
+Start the job at the original call and preserve the order of the remaining synchronous work.
+For a local object whose <code>then</code> only resolves to a primitive, use an explicit promise continuation.
+Keep the resolver job separate from the continuation that observes its value.</li>
+<li id="CMP-HIL-006(31)" data-kind="clause">An initialized <code>var</code> with the name of a catch parameter assigns that parameter.
+Use a separate local for the assigned value only if no use can see the hoisted binding or a different value of the parameter.</li>
+<li id="CMP-HIL-006(32)" data-kind="clause">A closed application may widen a function result to what the implementation returns.
+Check all calls and their uses before changing the signature. Preserve object identity and any possible absence, including a missing reverse enum lookup.
+Do not change a published library signature this way.</li>
+<li id="CMP-HIL-006(33)" data-kind="clause">A call that only inspects an argument can perform those same inspections directly on a saved primitive or a fresh record.
+Prove the actual implementation and every member read. The <code>String</code> interface alone does not make a primitive string a boxed object.</li>
+<li id="CMP-HIL-006(34)" data-kind="clause">For <code>JSON.parse</code> of a known literal without a reviver, the literal can establish which keys, elements and primitive kinds a use will see.
+Still parse at run time. Use the runtime's maps and arrays, convert truth values element by element and preserve exceptions for missing receivers.
+Keep the refusal when an input or a use cannot be proved.</li>
+<li id="CMP-HIL-006(35)" data-kind="clause">A <code>for in</code> loop over a private object with a fixed set of enumerable keys can iterate a list of those keys.
+List array indices in numeric order, then the remaining names in insertion order, at each depth.
+Skip inherited names shadowed at an earlier depth. No operation may change the keys during iteration.</li>
+<li id="CMP-HIL-006(36)" data-kind="clause">A private object literal with declared accessors can pass a shared dictionary of its data to the original accessor bodies.
+Call those bodies at each read and write. Prove any bounds needed by the bodies for every input.</li>
+<li id="CMP-HIL-006(37)" data-kind="clause">The option does not expand the accepted source formats or regular expression syntax.
+Keep refusals for dynamic import, decorators, prototype changes, runtime property interception or definition and mutation of globals.
+Declared accessors and private data dictionaries are separate cases.</li>
+<li id="CMP-HIL-006(38)" data-kind="clause">For a private class factory that only counts constructions, allocate fresh state per factory call.
+Test class identity using that state. Keep each constructed instance's own field value even after a later construction advances the counter.</li>
+<li id="CMP-HIL-006(39)" data-kind="clause">A literal boolean choice between local classes used as a constant base can select the corresponding binding.
+Both class declarations must exist. Check the selected base and every inherited member use on a fresh tree with the original source positions.</li>
+<li id="CMP-HIL-006(40)" data-kind="clause">When a nested counted loop must enter its outer body and immediately initialize its inner counter, both counters may use single enclosing lexical bindings.
+Keep the inner reset on every entry and the targets of labelled breaks and continues. Prove that earlier code cannot observe either binding and check the transformed tree again.
+Without a debugger, a <code>debugger</code> statement has no effect. A debug compilation keeps its level refusal.</li>
 </ol>
 </section>
 <section id="CMP-HIL-007" data-kind="rule">

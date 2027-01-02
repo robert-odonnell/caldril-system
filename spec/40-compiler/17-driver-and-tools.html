@@ -277,6 +277,12 @@ Inspection and compilation at the same level give the same warnings.</li>
 <li id="CMP-HIL-001(7)" data-kind="clause">With --debug, emit a debug module and its .rdbg companion.
 HIL maps bytecode locations to source byte positions.
 Debug compilation applies the same level and input checks as ordinary compilation.</li>
+<li id="CMP-HIL-001(8)" data-kind="clause"><code>compile</code> accepts <code>--rewrite-hil</code> once, for a source file or project, including <code>--metadata</code>.
+It enables the equivalent forms in CMP-HIL-006(21–40) at the selected level.
+Where the proof affects binding or flow, check the equivalent tree again with the same TypeScript options.
+Keep the original diagnostics if the proof or the second check fails.
+The project API exposes the same choice as <code>TypeScriptProject.RewriteHil</code>.
+The default is off. Neither <code>link</code> nor <code>fix</code> accepts this option.</li>
 </ol>
 </section>
 <section id="CMP-HIL-002" data-kind="rule">
